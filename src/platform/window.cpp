@@ -322,6 +322,11 @@ void Window::setCursorCaptured(bool captured) {
     haveLastCursor_ = false;  // the next delta starts from here
     glfwSetInputMode(handle_, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     if (glfwRawMouseMotionSupported() == GLFW_TRUE) glfwSetInputMode(handle_, GLFW_RAW_MOUSE_MOTION, captured ? GLFW_TRUE : GLFW_FALSE);
+    // On Wayland, GLFW (3.4 to at least 3.5.1) runs a timer for animated cursors that puts the window's cursor image back every few ms
+    // without looking at the cursor mode, and it starts that timer for any theme cursor with a frame delay, even a single frame. With a
+    // theme like that the cursor stayed on screen while captured. With no cursor set, the timer has nothing to draw and stops; the shape
+    // comes back when the cursor is let go.
+    glfwSetCursor(handle_, captured ? nullptr : cursors_[static_cast<std::size_t>(currentCursor_)]);
 }
 
 void Window::takeCursorDelta(double& dx, double& dy) {
@@ -375,6 +380,7 @@ void Window::setIcon(const std::vector<Image>& images) {
 void Window::setCursor(CursorType type) {
     if (type == currentCursor_) return;
     currentCursor_ = type;
+    if (captured_) return;  // no cursor while captured (see setCursorCaptured); this shape is put on when the cursor is let go
     // A null cursor (platform without that shape) restores the default arrow.
     glfwSetCursor(handle_, cursors_[static_cast<std::size_t>(type)]);
 }
