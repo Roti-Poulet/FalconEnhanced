@@ -756,18 +756,61 @@ void FeatureWorld::set(int x, int y, int z, Block block) {
     setHeight(x, z, y);
 }
 
+namespace {
+
+// The generator's surface estimate for one column, kept across chunks and across the eight neighbour passes of a chunk.
+// The estimate reads the density functions and nothing a decoration wrote, so it is the same number however often it
+// is asked for and whatever order the chunks are decorated in: a cache here cannot change a block, only save the walk.
+// A chunk's eight neighbour passes ask for about 1,300 columns, and two chunks near each other share six of their nine
+// neighbours, so most of those were worked out for the chunk decorated just before.
+//
+// The table is direct-mapped and a slot holds a whole chunk's 256 columns: many more slots than the pipeline has
+// chunks in flight, and a collision only costs the recomputation of the one column that was asked for.
+class SurfaceColumnCache {
+public:
+    [[nodiscard]] int surface(const worldgen::OverworldGenerator& generator, int x, int z) {
+        const int cx = floorDiv(x, 16), cz = floorDiv(z, 16);
+        const std::uint32_t hash = static_cast<std::uint32_t>(cx) * 0x9E3779B1u ^ static_cast<std::uint32_t>(cz) * 0x85EBCA77u;
+        Slot& slot = slots_[(hash >> 16) & (kSlots - 1)];
+        if (slot.generator != &generator || slot.cx != cx || slot.cz != cz) {
+            slot.generator = &generator;
+            slot.cx = cx;
+            slot.cz = cz;
+            slot.known.fill(0);
+        }
+        // (a chunk's local column: FeatureWorld indexes its own blocks the same way, x & 15 for a negative x too)
+        const std::size_t column = static_cast<std::size_t>((z & 15) * 16 + (x & 15));
+        if ((slot.known[column >> 6] & (std::uint64_t{1} << (column & 63))) == 0) {
+            slot.heights[column] = static_cast<std::int16_t>(generator.surfaceHeightAt(x, z) + 1);
+            slot.known[column >> 6] |= std::uint64_t{1} << (column & 63);
+        }
+        return slot.heights[column];
+    }
+
+private:
+    static constexpr std::size_t kSlots = 256;
+    struct Slot {
+        const worldgen::OverworldGenerator* generator = nullptr;
+        int cx = 0, cz = 0;
+        std::array<std::int16_t, 256> heights{};
+        std::array<std::uint64_t, 4> known{};
+    };
+    std::array<Slot, kSlots> slots_{};
+};
+
+thread_local SurfaceColumnCache g_surfaceColumns;
+
+}  // namespace
+
+// (see SurfaceColumnCache: the estimator behind FeatureWorld::height for a column of another chunk)
+int surfaceColumnHeight(const worldgen::OverworldGenerator& generator, int x, int z) { return g_surfaceColumns.surface(generator, x, z); }
+
 int FeatureWorld::height(int kind, int x, int z) const {
     if (!inside(x, z)) {
         // A neighbouring column: the generator's own estimate of the highest solid terrain block (it knows no plants and no
-        // water, which is what a heightmap placement means on the surface anyway). It costs a whole density column, and a
-        // chunk's features ask for the same neighbour columns over and over (every step, on every pass), so the answer is
-        // kept for the rest of this chunk's decoration.
-        const std::int64_t key = (static_cast<std::int64_t>(x) << 32) ^ static_cast<std::int64_t>(static_cast<std::uint32_t>(z));
-        const auto it = neighbourHeights_.find(key);
-        if (it != neighbourHeights_.end()) return it->second;
-        const int surface = generator_.surfaceHeightAt(x, z) + 1;
-        neighbourHeights_.emplace(key, static_cast<std::int16_t>(surface));
-        return surface;
+        // water, which is what a heightmap placement means on the surface anyway). It costs a whole density column, which is
+        // why the answer is kept across chunks (SurfaceColumnCache).
+        return surfaceColumnHeight(generator_, x, z);
     }
     const std::size_t col = static_cast<std::size_t>((z & 15) * 16 + (x & 15));
     if (!heightKnown_[static_cast<std::size_t>(kind * 256 + col)]) {
@@ -1353,7 +1396,7 @@ const std::vector<worldgen::BiomeId>& neighbourBiomes(const Features::Impl& impl
     }
     if (cache.size() >= 1024) cache.clear();  // (a long journey: the oldest answers go)
     const int midX = cx * 16 + 8, midZ = cz * 16 + 8;
-    const int surface = impl.generator->surfaceHeightAt(midX, midZ);
+    const int surface = features::surfaceColumnHeight(*impl.generator, midX, midZ) - 1;
     Entry entry{&impl, cx, cz, {}};
     for (int y : {kMinY + 8, surface, surface + 40}) {
         const worldgen::BiomeId id = impl.generator->biomeAt(midX, y, midZ);

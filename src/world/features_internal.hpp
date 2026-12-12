@@ -207,8 +207,6 @@ private:
     // cache (a HashMap from a quart pos), and the biome filter asks for the same quart over and over (every feature of
     // every step that lands in it), each answer costing the climate noises.
     mutable std::unordered_map<std::int64_t, worldgen::BiomeId> biomeQuarts_;
-    // The surface height of the neighbouring columns this chunk's features asked about (see FeatureWorld::height).
-    mutable std::unordered_map<std::int64_t, std::int16_t> neighbourHeights_;
 };
 
 // The table itself. One per world (shared by the threads that decorate chunks; everything here is read-only after
@@ -317,6 +315,9 @@ void resolvePredicateStates(BlockPredicate& predicate, const BlockRegistry& regi
 // A block state out of the game's JSON: a plain id, a {id, properties} object, or a weighted provider (which draws from
 // `random`). Air when the entry is of a kind this port does not read.
 [[nodiscard]] Block stateOf(const nlohmann::json& entry, const BlockRegistry& registry, DecorationRandom& random);
+// The generator's surface estimate for one column (+1), kept across the chunks this thread decorates: it is what
+// FeatureWorld::height answers for a column of another chunk (see features.cpp).
+[[nodiscard]] int surfaceColumnHeight(const worldgen::OverworldGenerator& generator, int x, int z);
 // The log kind a tree's trunk provider is (worldgen/lod_trees.hpp numbering: 1 oak ... 7 dark oak), 0 for another block.
 [[nodiscard]] int treeKindOf(std::string_view blockName);
 
