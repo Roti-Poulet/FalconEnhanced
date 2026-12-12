@@ -887,9 +887,9 @@ void GameSession::sendRemoteTick(const PlayerInput& input, bool riding, const Bo
     if (netLogging()) {
         static int logged = 0;
         if (++logged % 10 == 0) {
-            log::line("net: tick %.3f %.3f %.3f, motion %.4f %.4f %.4f, onGround %d collision %d flying %d riding %d ready %d loaded %d\n", player_.x, player_.y, player_.z,
+            log::line("net: tick %.3f %.3f %.3f, motion %.4f %.4f %.4f, onGround %d collision %d flying %d riding %d ready %d loaded %d glide %d\n", player_.x, player_.y, player_.z,
                       player_.vx, player_.vy, player_.vz, player_.onGround ? 1 : 0, player_.horizontalCollision ? 1 : 0, player_.flying ? 1 : 0, riding ? 1 : 0, ready_ ? 1 : 0,
-                      loadedSent_ ? 1 : 0);
+                      loadedSent_ ? 1 : 0, player_.fallFlying ? 1 : 0);
         }
     }
     // Nothing is sent before the server has put the player somewhere (its first teleport, which the client has answered): before

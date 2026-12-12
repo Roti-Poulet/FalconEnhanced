@@ -1073,6 +1073,11 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     }
 
     applyLook(active);
+    // The clicks come before the tick, as they do in the game: Minecraft.tick() runs handleKeybinds (which is where a dig, a use, an
+    // attack and a block placement are sent) and only then ticks the world, whose player tick ends with the movement packet. That order
+    // is on the wire for a server to read, and Grim's Post check flags a digging/use/attack packet that follows the movement of the same
+    // tick (the lab's place_break row got "Post (x20) player digging" from exactly that): the vanilla client never sends one.
+    if (active || keepTicking) interact(dt, active);
     // The game's clock runs while the player steers and while the inventory is open; the pause menu and the others stop it.
     if (active || keepTicking) tickPlayer(frameSeconds, active);  // (a pinned camera, for screenshots, freezes the player, not the world)
     if (active || keepTicking) tickHud(frameSeconds);
@@ -1081,7 +1086,6 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         lastSaveTicks_ = playerAgeTicks_;
         save();
     }
-    interact(dt, active);
 }
 
 bool GameSession::keyIs(const char* action, int key) const { return keyIs(action, KeyId::keyboard(key)); }

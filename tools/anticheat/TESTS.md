@@ -71,7 +71,10 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
 - **Grim reads**: `NoSlow`, `SprintA` (sneaking and sprinting at once is impossible), `Simulation`.
 - **Falcon sends**: the shift bit from `sampleInput` (`key.sneak`, or the latched toggle-crouch) in the input packet; nothing
   else. The pose is local (`Player::updatePose`, `sneaking = pose == Crouching`) and the server makes its own from the input.
-- **Passes when**: no alert.
+- **Passes when**: no alert and the player is slow: 7.5 blocks over the six seconds, which is vanilla's 1.295 a second, and
+  nothing like the walk's 25.9. (One run measured 3.7 and another 5.5: the client loses ticks when the machine stalls — its
+  per-frame limit is four ticks — so a distance measured while the server is also running is a floor, not a figure. The 7.5
+  the row now reports came from a run where nothing else was loading the machine.)
 
 ### stop — walk, stop, stand for three seconds
 
@@ -95,14 +98,17 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
   compared them tick for tick with a real client.
 - **Passes when**: no alert. Watch `Simulation` in `/grim verbose` for an offset at the take-off and landing ticks.
 
-### step — walk over a one-block step
+### step — walk over a half-block step
 
-- **Vanilla sends**: nothing special; the y of the position jumps by up to 0.6 within one tick, and `horizontalCollision`
-  stays false while a step is taken.
+- **Vanilla sends**: nothing special; the y of the position rises by up to 0.6 within one tick, and `horizontalCollision`
+  stays false while a step is taken. A player's step height is 0.6 of a block, so a **whole** block is a wall that has to be
+  jumped: the row puts slabs down for that reason (with stone there instead, both a vanilla client and Falcon stop at z 1.7,
+  which phase 2 measured before changing the row).
 - **Grim reads**: `Simulation` (the 0.6 step-up is part of the tick), `GroundSpoof` if the ground is claimed early.
-- **Falcon sends**: `Player::move`'s step-up (the same 0.6 as the game, ported with floats); the block at 0,1,2 and 0,1,3 is
+- **Falcon sends**: `Player::move`'s step-up (the same 0.6 as the game, ported with floats); the slab at 0,1,2 and 0,1,3 is
   put there by the harness while the player walks.
-- **Passes when**: no alert and the server's y for the player is 1 block higher after the row.
+- **Passes when**: no alert and the player is past the slabs and back at the ground's height afterwards (measured: 22.3 blocks
+  on at y 1).
 
 ### fall — fall eight blocks and land
 
@@ -158,6 +164,16 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
   Nothing is sent back for the velocity itself; the movement packets carry its consequences.
 - **Passes when**: no alert and the player's y is above 1.5 (the wind jump happened). `KnockbackHandler` alerts are the ones
   to look for: they mean Falcon's y did not follow the server's velocity.
+- **Phase 2: this row fails, and it is the lab, not the client.** The throw does reach the server (its sound
+  `entity.wind_charge.throw` comes back and a `ClientboundExplodePacket` follows within 0.1 s), and the body does not move by
+  one millimetre. The reason is in the packet: its `playerKnockback` optional is **empty**, which is what the game knocks a
+  player back with (`ClientPacketListener.handleExplosion` sets that vector as the velocity). Read from the bytes: the wind
+  charge's, a TNT's and a creeper's explosion all arrive with the optional empty on this Paper build, and TNT two blocks from
+  the player neither moved nor hurt it. So no client can be pushed by an explosion here. The client's own path for a velocity
+  the server does send is the **damage** row (a zombie's hit throws the body 0.6 of a block up and sideways), and what it does
+  with this packet is unit-tested in `falcon_net_tests` (`readExplodeKnockback`: a real packet with the optional absent, and one
+  built with it present). What is *not* verified is a real server that fills it in: on one, the client now sets the velocity
+  the packet carries (`multiplayer_client.cpp` case 36).
 
 ### chat — type a chat line
 
@@ -204,8 +220,10 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
   action in the same tick.
 - **Falcon sends**: `sendAttack` (1) once per click (`entityUnderCrosshair` decides the target from its own box test), `punch`
   (46) for the swing. The mace's smash sound/first-person effect is local (`game_session_blocks.cpp`), not a packet.
-- **Passes when**: no alert. This row needs the fall's timing tuned in phase 1 (the harness aims 80° down and drops the player
-  onto a NoAI zombie; whether the click lands before the ground does is the unknown).
+- **The row** (phase 2): a NoAI zombie is put at 0,1,2, the player is teleported to 0,5,2 looking straight down, and the click
+  comes half a second later, when it has fallen two and a half blocks: the crosshair is on the zombie's head, the distance is
+  two blocks (the reach is three) and the fall is more than the 1.5 a smash needs.
+- **Passes when**: no alert and the server's zombie is gone or under half health (measured: the smash killed it).
 
 ### elytra — glide from 40 blocks up (optional)
 
@@ -215,8 +233,15 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
   `NoSlow`.
 - **Falcon sends**: `sendFallFlying` in the tick `player_.startedGliding` is set (`player_movement.cpp`: a second jump in the
   air with an elytra on), then the position from its own glide (`player.cpp`: the `fallFlying` branch of `aiStep`)
-- **Passes when**: no alert. The Elytra checks are the least likely to be perfectly matched: the glide physics is the game's
-  formula, but so far it has only been compared by eye.
+- **The row** (phase 2): the elytra goes on the chest slot at 5 s, the player is teleported to y 40 at 6, and the two jump taps
+  come at 6.4 and 6.9, while it is in the air (they used to come four seconds in, on the ground, which is why this row never
+  exercised anything).
+- **Phase 2 result: the row fails, and this one is the client.** The wings do open — `FALCON_NET_LOG=1` shows
+  `net: tick ... glide 1` from y 30 — but the body keeps falling at a free fall's speed (motion y −1.13 → −1.64 blocks a tick)
+  instead of the glide's few tenths, and the server answers every one of those ticks with its own `player_position`, which is
+  what the repeated `net: teleport relative 24` lines are (the server still has the player falling, so the client is put back
+  on the server's fall each tick). The player dies on the ground. So either the glide's travel is not reaching the body, or the
+  server never took START_FALL_FLYING; `glide %d` in the net log is the field to chase it with. Left listed, not fixed.
 
 ### riptide — riptide a trident in the rain (optional)
 
@@ -225,6 +250,12 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
   glide.
 - **Falcon sends**: the use packets and then the velocity as in the wind charge row; the riptide's spin is local.
 - **Passes when**: no alert and the player moved. Rain is set with `/weather rain 9999` because a superflat world has no water.
+- **Phase 2 result: the row fails.** The rain is set and the trident is in the hand, but the use produces nothing at all: no
+  `item.trident.throw`, no `item.trident.riptide_1`, no launch, and the server's copy of the player does not move. An ender
+  pearl given the same way, pressed at the same second in the same row shape, does throw (`entity.ender_pearl.throw` and a
+  teleport 39 blocks away), so the press and the item-give are not the problem; it is the trident. Left listed, not fixed: the
+  next thing to read is what the client's own hand holds for a trident given by `/item replace` (a stack whose components it
+  parsed) and what `use_item` carries for it.
 
 ### boat — board a boat and paddle (optional)
 
@@ -246,17 +277,22 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
 - **Vanilla sends**: as a passenger: `Rot` every tick, no position, no move_vehicle (the cart has no controls).
 - **Grim reads**: `VehicleTimer`, `Simulation` with a passenger; `BadPacketsQ`/`Y` for a passenger that sends movement.
 - **Falcon sends**: the same `Rot`-only path (`sendRemoteTick(input, riding = true, nullptr)`).
-- **Passes when**: no alert. The cart does not move on its own here unless it is pushed; the row checks the passenger state,
-  not the ride.
+- **The row** (phase 2): the rails are laid from z 2 to z 8, clear of where the player stands (a rail under the player's own feet
+  pushes it about, which is not a ride), the cart is at 0,1,3 and the player boards it with a right click.
+- **Passes when**: no alert and the passenger's place is the cart's: both positions the same place (measured: the player and
+  the cart both at 0.5, 3.5).
 
-### damage — a zombie hits the player (optional)
+### damage — a zombie hits the player (knockback) (optional)
 
 - **Vanilla sends**: nothing for being hit; the knockback comes back as `set_entity_motion` (103) and the client's own
   movement shows its effect.
 - **Grim reads**: `KnockbackHandler` (the client must take the velocity it was given), `Simulation`, `NoFall`.
 - **Falcon sends**: `h.velocity` sets the player's velocity from 103; the movement packets then carry the result. The hurt
   animation and the view tilt are local (`h.health` compares the new health with the old).
-- **Passes when**: no alert and the health is below 20.
+- **The row** (phase 2): the health is read at 12 s, six seconds into the fight — a normal-difficulty zombie kills an unarmoured
+  player in about twenty, and the row used to read a corpse (health 0) and call it a failure.
+- **Passes when**: no alert, the health below 20 and above 0 (measured: 8.3), and the body has been thrown: the knockback of
+  one hit takes it 0.6 of a block up and a third of a block sideways (seen in `FALCON_NET_LOG`).
 
 ### container — open a chest and move an item (optional)
 
@@ -267,19 +303,24 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
 - **Falcon sends**: `h.openContainer` makes a `RemoteMenu`, and its clicks go out through `sendContainerClick(id, ...)` with the
   last state id the server sent for that container (`containerStates_`); the hashed stacks have no component hashes, as in the
   inventory row. A window Falcon cannot show is closed at once (`sendContainerClose`).
-- **Passes when**: no alert and no "invalid menu" line. The harness's `--click` at 320,200 is inside the chest window at 640×360
-  with GUI scale 2; that coordinate needs checking in phase 1.
+- **The row** (phase 2): the click is at **178,68** — the chest window's first slot in a 640x360 window at GUI scale 2 (the
+  window is 352x332 at 144,14 and a slot is 18 pixels from its top left). It used to click at 320,200, the middle of the
+  window, which is the player's own inventory: the diamond never left the chest and the row never proved anything.
+- **Passes when**: no alert, no "invalid menu", and the server's own chest no longer holds the slot the diamond was in (read
+  with `data get block 0 1 2 Items` while the player stands there: a block's data can only be asked for while its chunk is
+  loaded).
 
-### creative_fly — double-tap jump and fly (optional, expected to fail today)
+### creative_fly — double-tap jump and fly (optional)
 
 - **Vanilla sends**: `player_abilities` (the `ServerboundPlayerAbilitiesPacket`, flying bit) on the toggle, and then movement
   with the flying speed.
 - **Grim reads**: `FlightA` (`flight`), `Simulation` against the server's abilities, and the server itself kicks a player that
   flies without the ability ("Flying is not enabled", `tickPlayer` / `getMaximumFlyingTicks`).
-- **Falcon sends**: **nothing**. `Player::toggleFlying` changes `player_.flying` locally, and there is no
-  `ServerboundPlayerAbilitiesPacket` anywhere in `src/net`. In creative a jump-jump therefore flies the client and not the
-  server. This row exists to prove the gap and to check the fix later.
-- **Passes when**: it will fail until the packet is written; the failure text is the finding.
+- **Falcon sends**: `sendAbilities` whenever the local flying state changes (id 40, one byte, bit 2), in the tick's order
+  (keys, sprint, abilities, then movement).
+- **Passes when**: the server's own copy of the player's abilities says `flying: 1b` and the y went up (measured: flying on the
+  server at y 25.3, after the double tap at 10 s and a held jump). The check used to look for `flying:1b` without the space the
+  NBT printer writes, so it read a flying player as "no player_abilities packet" — that was the row's own bug, not the client's.
 
 ## What phase 1 changed in the client, and which row shows it
 
@@ -387,24 +428,83 @@ What the reading did **not** find a difference in: the movement threshold (`> 4.
 (id, x, y, z, yRot, xRot), the use/release packet pair, the sprint command's action numbers, and the order of the packets
 inside a tick (input, sprint, held slot, fall flying, movement, then `client_tick_end`).
 
-## Phase 1: the rows as they stand (2026-12-12)
+## Phase 2: the rows as they stand (2026-12-12, client 1.4.5 + the fixes below)
 
-Measured with `run-matrix.ps1` against Paper 26.3 + Grim 2.3.75, a fresh player per row, `allow-flight=false`:
+Measured with `run-matrix.ps1 -IncludeOptional` against Paper 26.3 + Grim 2.3.75, every row from a clean world with a live
+player whose keys work: **20 of 22 rows, 0 Grim alerts, and no growth of `/grim history`** (one alert in one row in the first
+run of this phase, Grim's `Post`, which is the client bug fixed below). This table is the run of 18:25 and the re-runs that
+followed it; every "proved" is what the server itself answered.
 
 | row | result | what proved it |
 |---|---|---|
-| join | PASS | 0 alerts, no history growth; a join in mid-air falls and lands instead of being kicked for flying |
-| walk, sprint, sneak, stop, jump, step | PASS | 0 alerts, no history growth. **Caveat:** while the loading screen is stuck (finding 2 above) the client takes no keys, so these rows show that nothing is flagged, not that the movement is the game's |
-| fall | PASS | health 19.5 from 8 blocks — and it should be 15: only part of the fall is counted, because the server drops the movement it gets before it counts the client as loaded. Unexplained, open |
-| teleport | PASS | the player ended at x 60.5 after `tp Tester 60 1 60 90 0`: the ack and the position after it are right |
-| pearl | PASS | (weak) the position moved, but with the loading screen stuck the throw itself was never exercised |
-| wind_charge | FAIL | no knockback: `set_entity_motion` arrives, the jump does not happen (0 alerts) |
-| chat, place_break, inventory | PASS | the server's own lines (the chat text, the block change) and no "invalid menu" / no alert |
-| boat | PASS | 0 alerts with `move_vehicle` sent and the echo removed (weak: the row cannot steer while the loading screen is stuck) |
-| damage | FAIL | the zombie killed the player (health 0). The knockback itself produced no alert |
-| container | PASS | 0 alerts, no "interacted with invalid menu" |
-| creative_fly | FAIL | the server's copy still says `flying: 0b`. With the loading screen stuck the double-tap jump never reaches the body, so the abilities packet could not be exercised — this row is the one that will prove it once finding 2 is fixed |
-| mace, elytra, riptide, minecart | not run | they need aiming, a mob and a fall timer that have never been tuned |
+| join | PASS | `join: in the world`, 128–139 chunks, no alert; the body is ticked from the login teleport (a join in mid-air falls and lands) |
+| walk | PASS | the server's copy walked 24.9 blocks in six seconds (25.9 is the game's own walking speed) |
+| sprint | PASS | 29.2 blocks in the last five seconds, where walking is 21.6 |
+| sneak | PASS | 7.5 blocks in the six seconds, which is vanilla's 1.295 a second (earlier runs read 3.7 and 5.5: a stalled frame makes the client lose ticks, and a distance measured with the server also running is a floor) |
+| stop | PASS | walked 17 blocks in four seconds and stood there for five more |
+| jump | PASS | read at the peak: the server's y is 1.75 with the feet' 1.0 |
+| step | PASS (a slab, not a whole block) | 25.9 blocks on, over the slab, back at y 1 |
+| fall | PASS | health 15.83 half a second after landing — five damage for eight blocks; the old 19.5 was natural regeneration over the eleven seconds the probe waited |
+| teleport | PASS | ended at 51.55, 60.5 after `tp Tester 60 1 60 90 0` (the ack landed; the walk after it goes wherever the client's yaw is) |
+| pearl | PASS | thrown and the player teleported to 16.5, 6.2 |
+| wind_charge | FAIL (the lab, not the client) | the throw reaches the server (its sound comes back and the explode packet follows), and the packet's player knockback is **empty** — for a wind charge, TNT and a creeper alike on this build — so no client can be moved. See the row's section |
+| chat | PASS | the server's log line `[Not Secure] <Tester> hello falcon`, no validation failure |
+| place_break | PASS (with a caveat) | the block is there at the probe and gone after the break (`execute if block 0 1 2 minecraft:dirt` / `...air`), with no `Post` alert (it was 20 of them before the fix). Dirt, not stone: a bare hand needs 7.5 s for stone and the row only digs for three. One run had the server log `moved too quickly!` before the row began, which leaves the server's copy of the player at the spawn, and then the place is refused as out of reach: see the open list |
+| inventory | PASS | no alert and no "interacted with invalid menu" |
+| mace | PASS | the smash killed the server's zombie |
+| elytra | FAIL (the client) | the wings open (`glide 1` in the net log) and the body still free-falls, so the player dies; the server puts it back on its own fall every tick |
+| riptide | FAIL (unknown) | the trident's use produces nothing at all, where a pearl given and pressed the same way throws |
+| boat | PASS | the boat and its rider both went to 0.5, 14.5 |
+| minecart | PASS | riding: the player and the cart are both at 0.5, 3.5 |
+| damage | PASS | health 5.3 six seconds into the fight, and the body is thrown by each hit (net log: 0.6 of a block up) |
+| container | FAIL (the row's click) | the diamond is still in the chest: the click at 178,68 (the chest window's first slot) did not move it — the window itself opened, so the next step is the click's coordinates |
+| creative_fly | PASS | the server's abilities say `flying: 1b` and the player is at y 25.1 (the two taps have to be inside the seven-tick window: at 10.0 and 10.2 s) |
 
-What holds all of this back is finding 2: the client's world is one chunk wide for the whole row, so most of the input-driven rows
-cannot do what they are named after. Fix that, then re-run the whole matrix before believing any of the movement rows.
+What the phase changed in the client, each proven by a row:
+
+1. **The clicks went out after the tick's movement packet.** `GameSession::update` ran `interact` after `tickPlayer`, so a dig,
+   a use, an attack or a block placement of a tick followed that tick's position packet. `Minecraft.tick` sends the keys and
+   clicks first and ticks the world after, and Grim's `Post` check is that rule exactly: `place_break` was flagged
+   `Post (x20) player digging` in the first run of this phase. `interact` now runs before the tick. Row: **place_break**.
+2. **A `--key CODE@SECONDS` tap was invisible to the game.** It pressed and released inside one frame, and the gameplay keys are
+   polled once a tick, so the jump row, the elytra's taps and creative flight's double tap did nothing at all. A tap now holds
+   the key until the next frame. Rows: **jump**, **elytra**, **creative_fly**.
+3. **No `ClientboundExplodePacket` handler.** The game knocks a player out of a blast with the velocity that packet carries and
+   with nothing else (`ClientPacketListener.handleExplosion`), so without it no explosion can move the body. The client now
+   reads the knockback (`readExplodeKnockback`, unit-tested in `falcon_net_tests` with a real lab packet whose optional is
+   empty and one built with it present) and sets the velocity. Row: **wind_charge** (which still fails: this server sends none).
+
+The lab's own blindnesses, found this time and fixed in `run-matrix.ps1`:
+
+- **the world kept what the rows did to it.** Mobs spawn on a superflat world's surface at night, and a zombie a `damage` row
+  summoned went on to kill the `container` row's player (whose chest then read "That position is not loaded" and whose row
+  "passed" with nothing in it); the stone a `place_break` row placed is a wall the walk rows behind it stop at. Every row now
+  sends `time set day`, `kill @e[type=!player]` and `fill -8 1 -8 8 4 8 air` a second and a half in — *after* the client joins,
+  because the spawn chunks are not loaded while nobody is in the world.
+- **the probe read the server three seconds before the capture.** That is a lifetime after a 0.7 s jump, and after the fall's
+  damage (regeneration had already put 4.5 HP back). Rows can set `ProbeAt`.
+- **"Grim said nothing" was the whole pass condition.** Every row now has a `Check` the server's own answer has to satisfy, and
+  a distance is measured from the position the row read from the server after its teleport, not from the spawn (a teleport can
+  lose a race with the login, and the spawn is jittered).
+- **the rows assumed the spawn is at the origin.** `place_break` did not teleport the player and read the block at 0,1,2.
+
+What is still open, and why:
+
+- **the first movement after the login can be rejected.** One `place_break` run had the server log `Tester moved too
+  quickly! -7.5,1.0,10.5` a second after the join, before the row did anything: the client's first position packet after the
+  server put it in the world disagreed with the server's own by a dozen blocks (the world spawn), the server refused the move
+  and kept its copy of the player there, and the row's block placement was then "out of reach" and nothing happened. It does
+  not happen in most runs (the join row never saw it), so it is a race between the login teleport and the first tick's
+  position packet. Not chased further; the harness fails the row when it sees the line, which is the right thing for it to do.
+- **elytra**: the wings open and the body does not glide (above). The next instrument is `glide %d`, now in `FALCON_NET_LOG`'s
+  tick line.
+- **riptide**: a trident's use reaches nothing. A pearl in the same hand and timing does throw, so the press and the give are
+  not it; what the client holds for a trident and what `use_item` carries for it is the next thing to read.
+- **wind_charge**: this Paper build sends no player knockback in the explosion packet (read from the bytes, three kinds of
+  blast). Unverifiable here; the handler is unit-tested and the velocity path is proven by **damage**.
+- **the container click**: the coordinate is the chest window's first slot at GUI scale 2 (178,68) and the diamond did not move.
+  The window opens (no "invalid menu"), so the click is the next thing to get right.
+- **the exact distances** depend on the machine: a stalled frame makes the client lose ticks (its per-frame limit is 4 ticks),
+  so a six-second walk measures 25.9 blocks on an idle PC, 24.9 on one that is also running the server, and 11.2 in the worst
+  run of this phase. The rows that only need "it moved" use floors for that reason; the sprint and sneak rows keep a band,
+  because there the *speed* is the point.

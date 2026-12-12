@@ -200,6 +200,18 @@ struct PlayerAfterTeleport {
 // motion the player had is turned by where it was looking less where it looks now (Vec3.xRot then Vec3.yRot).
 [[nodiscard]] PlayerAfterTeleport resolveTeleport(const Teleport& packet, const PlayerAfterTeleport& current);
 
+// The player's own push out of a blast, from ClientboundExplodePacket (36). The game delivers an explosion's knockback to a player through this packet
+// and not through set_entity_motion (`ClientPacketListener.handleExplosion` sets the velocity the packet carries), so this is what makes a wind charge
+// jump, a creeper throw the player about, or TNT do either. An absent optional means the blast never reached the player: nothing is applied then. The
+// packet's fields, in the order the server writes them (ClientboundExplodePacket.STREAM_CODEC, read from the 26.3 server jar): the centre (three
+// doubles), the radius (a float), the number of blocks it broke (a varint), then the optional the knockback is in. The particles and the sound after it
+// are not read: nothing of them is shown yet.
+struct ExplodeKnockback {
+    double vx = 0.0, vy = 0.0, vz = 0.0;
+    bool present = false;
+};
+[[nodiscard]] ExplodeKnockback readExplodeKnockback(const Bytes& body);
+
 // One operation of a server's boss bar (ClientboundBossEventPacket), which is what feeds BossHealthOverlay: the packet names a bar by its UUID and then says
 // one thing about it -- that it is new (with its name, how far along it is, its colour, its notches and its flags), that it is gone, or that one of those
 // changed. Only the fields of the operation that was sent are set; the numbers are the game's own (BossEvent.BossBarColor and BossBarOverlay by ordinal, so

@@ -1926,6 +1926,11 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             }
             break;
         }
+        case 36: {  // explode (ClientboundExplodePacket): blasts nothing here, it carries the knockback a wind charge, TNT or a creeper gives the player
+            const ExplodeKnockback push = readExplodeKnockback(p.body);
+            if (push.present && h.velocity) h.velocity(push.vx, push.vy, push.vz);
+            break;
+        }
         case 43: {  // hurt_animation
             const int id = r.varint();
             if (const auto it = players_.find(id); it != players_.end() && r.ok) it->second.hurtTime = 10;
@@ -2420,6 +2425,23 @@ PlayerAfterTeleport resolveTeleport(const Teleport& packet, const PlayerAfterTel
     out.vx = (packet.relative & 32) ? mx + packet.dx : packet.dx;
     out.vy = (packet.relative & 64) ? my + packet.dy : packet.dy;
     out.vz = (packet.relative & 128) ? mz + packet.dz : packet.dz;
+    return out;
+}
+
+ExplodeKnockback readExplodeKnockback(const Bytes& body) {
+    ExplodeKnockback out;
+    Reader r(body);
+    (void)r.f64();  // the centre of the blast
+    (void)r.f64();
+    (void)r.f64();
+    (void)r.f32();   // its radius
+    (void)r.varint();  // how many blocks it broke (the game's own count, for a statistic)
+    if (r.boolean() && r.ok) {  // the optional: absent when the blast did not reach this player
+        out.vx = r.f64();
+        out.vy = r.f64();
+        out.vz = r.f64();
+        out.present = r.ok;
+    }
     return out;
 }
 

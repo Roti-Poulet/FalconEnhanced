@@ -14,7 +14,9 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -1192,6 +1194,41 @@ void test_teleport_resolution() {
     }
 }
 
+// ClientboundExplodePacket's player knockback: the fields before it are the centre (three doubles), the radius (a float) and the count of broken
+// blocks (a varint), so the optional is at byte 29. The two byte sequences below were taken from this lab's Paper 26.3 server: the first is a wind
+// charge burst that did not reach the player (the optional absent), the second the same packet with a push in it.
+void test_explode_knockback() {
+    const auto close = [](double a, double b) { return std::abs(a - b) < 1.0E-4; };
+    {   // a wind charge's burst at 0.48, 1.25, 0.95, radius 1.2, no blocks broken, and no knockback for this player
+        const Bytes body = {0x3f, 0xde, 0x73, 0xf3, 0x06, 0xd2, 0x1b, 0x9b, 0x3f, 0xf4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0xe3,
+                            0x30, 0x4d, 0xf4, 0xb1, 0x1f, 0x3b, 0x3f, 0x99, 0x99, 0x9a, 0x00, 0x00, 0x00, 0x1e, 0x01, 0x3f, 0x93, 0x81,
+                            0xb3, 0x30, 0x1a, 0xad, 0xc8, 0x3f, 0xf1, 0x46, 0x23, 0x22, 0xff, 0xed, 0xb0, 0xbf, 0xb4, 0x1a, 0x49, 0x1f,
+                            0x14, 0x11, 0x2f, 0x22, 0xf1, 0x0d, 0x00, 0x01};
+        const ExplodeKnockback kb = readExplodeKnockback(body);
+        CHECK(!kb.present);  // (nothing to apply: the blast did not reach the player)
+    }
+    {   // the same packet with the optional present: the push is the three doubles after it
+        Bytes body = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x80, 0x00, 0x00, 0x07, 0x01};
+        const auto putDouble = [&body](double v) {  // (the protocol's doubles are big-endian, the machine's may not be)
+            std::uint8_t raw[8];
+            std::memcpy(raw, &v, sizeof raw);
+            for (int i = 7; i >= 0; --i) body.push_back(raw[i]);
+        };
+        putDouble(-1.25);  // vx
+        putDouble(0.5);    // vy
+        putDouble(3.0);    // vz
+        const ExplodeKnockback kb = readExplodeKnockback(body);
+        CHECK(kb.present);
+        CHECK(close(kb.vx, -1.25) && close(kb.vy, 0.5) && close(kb.vz, 3.0));
+    }
+    {   // a packet that stops before the optional (a server that sends nothing more): no knockback, and no reading past the end
+        const Bytes body = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x80, 0x00, 0x00, 0x00};
+        CHECK(!readExplodeKnockback(body).present);
+    }
+}
+
 int main() {
     test_varints();
     test_reader_runs_out();
@@ -1214,6 +1251,7 @@ int main() {
     test_chunk_batch();
     test_boss_bars();
     test_teleport_resolution();
+    test_explode_knockback();
 #ifdef _WIN32
     test_encrypted_connection();
 #endif

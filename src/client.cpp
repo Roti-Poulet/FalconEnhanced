@@ -792,7 +792,12 @@ int Client::run() {
     FrameQueue frameQueue;          // keeps an uncapped window from queueing frames far ahead of the graphics card
 
     bool lastFocused = window.focused();
+    // The scripted keys: a tap (--key CODE@SECONDS) is let go of one frame after it is pressed, so that the tick of the frame it lands in
+    // sees it down - the gameplay keys are polled once a tick, and a press and a release inside one frame would be gone before that.
+    std::vector<std::pair<int, long long>> tapReleases;  // (the key, the frame its release is due)
+    long long frameCount = 0;
     while (!window.shouldClose()) {
+        ++frameCount;
         window.pollEvents();
 
         // Coming back from another window: the time the game spent in the background is not time the world lived through. The clock starts afresh, so the
@@ -1046,16 +1051,40 @@ int Client::run() {
                 }
             }
         }
+        // A tap (--key CODE@SECONDS) is a press and a release in the same frame, which the game never sees: a key of the gameplay is not
+        // read from the events, it is polled once a tick (isDown), and the press is already gone by then. The release is therefore held
+        // back to the next frame, so the tick that runs after this one finds the key down, as it would for a finger on it. A key a script
+        // presses for several frames (CODE@SECONDS+ ... CODE@SECONDS-) is untouched: it stays down until its own release.
+        for (auto it = tapReleases.begin(); it != tapReleases.end();) {
+            if (it->second <= frameCount) {
+                window.setSimulatedKey(it->first, false);
+                window.onKey(it->first, 0, 0);
+                it = tapReleases.erase(it);
+            } else {
+                ++it;
+            }
+        }
         for (ScriptedKey& k : scriptedKeys) {
             if (k.seconds >= 0.0 && millis >= k.seconds * 1000.0) {
                 k.seconds = -1.0;
                 if (k.press) {
-                    window.setSimulatedKey(k.key, !k.release);  // (a held key stays down until its release)
+                    window.setSimulatedKey(k.key, true);  // (down from here: a held key until its own release, a tap until the next frame)
                     window.onKey(k.key, 1, 0);
                 }
                 if (k.release) {
-                    window.setSimulatedKey(k.key, false);
-                    window.onKey(k.key, 0, 0);
+                    if (k.press) {  // this is a tap: let go of it next frame, so the tick sees it
+                        bool queued = false;
+                        for (auto& pending : tapReleases) {
+                            if (pending.first == k.key) {
+                                pending.second = frameCount + 1;
+                                queued = true;
+                            }
+                        }
+                        if (!queued) tapReleases.emplace_back(k.key, frameCount + 1);
+                    } else {
+                        window.setSimulatedKey(k.key, false);
+                        window.onKey(k.key, 0, 0);
+                    }
                 }
             }
         }
