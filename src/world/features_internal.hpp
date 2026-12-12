@@ -203,6 +203,12 @@ private:
     const worldgen::OverworldGenerator& generator_;
     const BlockRegistry& registry_;
     std::array<bool, kSectionCount> touched_{};
+    // The biomes asked for while this chunk is decorated, by quart position: the game's BiomeManager keeps exactly this
+    // cache (a HashMap from a quart pos), and the biome filter asks for the same quart over and over (every feature of
+    // every step that lands in it), each answer costing the climate noises.
+    mutable std::unordered_map<std::int64_t, worldgen::BiomeId> biomeQuarts_;
+    // The surface height of the neighbouring columns this chunk's features asked about (see FeatureWorld::height).
+    mutable std::unordered_map<std::int64_t, std::int16_t> neighbourHeights_;
 };
 
 // The table itself. One per world (shared by the threads that decorate chunks; everything here is read-only after

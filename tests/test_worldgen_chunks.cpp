@@ -408,6 +408,26 @@ void performanceReport(const GameData& gd, const falcon::BlockRegistry& registry
     std::printf("  memory: shared tables %.1f MB, per-thread scratch %.1f MB; working set grew %.1f MB when the generator was created and %.1f MB more with 3 threads running\n",
                 static_cast<double>(gen->sharedMemoryBytes()) / 1048576.0, static_cast<double>(gen->perThreadScratchBytes()) / 1048576.0,
                 static_cast<double>(afterCreate - std::min(afterCreate, before)) / 1048576.0, static_cast<double>(afterThreads - std::min(afterThreads, afterCreate)) / 1048576.0);
+
+    // The decoration on its own (the game's placed features): a 3 x 3 of chunks generated, then each decorated once, which is
+    // what the client's chunk pipeline pays for a chunk beyond the terrain.
+    if (!gd.root.empty()) {
+        const falcon::Decorator decorator(*gen, registry, 777, gd.root);
+        std::vector<std::shared_ptr<falcon::Chunk>> decorated;
+        std::vector<falcon::worldgen::ChunkExtras> chunkExtras;
+        for (int i = 0; i < 9; ++i) {
+            falcon::worldgen::ChunkExtras extras;
+            decorated.push_back(gen->generate(1400 + i % 3, 1500 + i / 3, extras));
+            chunkExtras.push_back(extras);
+        }
+        // (a second chunk a few chunks away, so the measurement is on chunks that no earlier test warmed)
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto t2 = std::chrono::steady_clock::now();
+            for (int i = 0; i < 9; ++i) decorator.decorate(*decorated[static_cast<std::size_t>(i)], 1400 + i % 3, 1500 + i / 3, chunkExtras[static_cast<std::size_t>(i)]);
+            const double perChunk = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t2).count() / 9.0;
+            std::printf("  decoration: %.1f ms per chunk (the game's placed features, seed 777)%s\n", perChunk, pass == 0 ? " (first pass)" : "");
+        }
+    }
 }
 
 

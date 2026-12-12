@@ -759,8 +759,15 @@ void FeatureWorld::set(int x, int y, int z, Block block) {
 int FeatureWorld::height(int kind, int x, int z) const {
     if (!inside(x, z)) {
         // A neighbouring column: the generator's own estimate of the highest solid terrain block (it knows no plants and no
-        // water, which is what a heightmap placement means on the surface anyway).
-        return generator_.surfaceHeightAt(x, z) + 1;
+        // water, which is what a heightmap placement means on the surface anyway). It costs a whole density column, and a
+        // chunk's features ask for the same neighbour columns over and over (every step, on every pass), so the answer is
+        // kept for the rest of this chunk's decoration.
+        const std::int64_t key = (static_cast<std::int64_t>(x) << 32) ^ static_cast<std::int64_t>(static_cast<std::uint32_t>(z));
+        const auto it = neighbourHeights_.find(key);
+        if (it != neighbourHeights_.end()) return it->second;
+        const int surface = generator_.surfaceHeightAt(x, z) + 1;
+        neighbourHeights_.emplace(key, static_cast<std::int16_t>(surface));
+        return surface;
     }
     const std::size_t col = static_cast<std::size_t>((z & 15) * 16 + (x & 15));
     if (!heightKnown_[static_cast<std::size_t>(kind * 256 + col)]) {
@@ -775,7 +782,16 @@ int FeatureWorld::height(int kind, int x, int z) const {
     return heights_[static_cast<std::size_t>(kind * 256 + col)];
 }
 
-worldgen::BiomeId FeatureWorld::biomeAt(int x, int y, int z) const { return generator_.biomeAt(x, y, z); }
+worldgen::BiomeId FeatureWorld::biomeAt(int x, int y, int z) const {
+    // BiomeManager.getBiome: the quart the position falls in (the game caches by quart too, see biomeQuarts_).
+    const std::int64_t key = (static_cast<std::int64_t>(x >> 2) & 0x3FFFFFF) | ((static_cast<std::int64_t>(y >> 2) & 0xFFFF) << 26) |
+                             ((static_cast<std::int64_t>(z >> 2) & 0x3FFFFFF) << 42);
+    const auto it = biomeQuarts_.find(key);
+    if (it != biomeQuarts_.end()) return it->second;
+    const worldgen::BiomeId biome = generator_.biomeAt(x, y, z);
+    biomeQuarts_.emplace(key, biome);
+    return biome;
+}
 
 void FeatureWorld::writeBack(Chunk& chunk) {
     for (int sy = 0; sy < kSectionCount; ++sy) {
@@ -1063,7 +1079,7 @@ bool configuredTypeSupported(const std::string& type) {
         "minecraft:random_boolean_selector", "minecraft:sequence", "minecraft:simple_block", "minecraft:block_column", "minecraft:block_pile",
         "minecraft:block_blob", "minecraft:disk", "minecraft:freeze_top_layer", "minecraft:huge_brown_mushroom", "minecraft:huge_red_mushroom",
         "minecraft:bamboo", "minecraft:spring_feature", "minecraft:root_system", "minecraft:no_op", "minecraft:ore", "minecraft:scattered_ore",
-        "minecraft:multiface_growth", "minecraft:speleothem_cluster", "minecraft:speleothem", "minecraft:vegetation_patch",
+        "minecraft:multiface_growth", "minecraft:speleothem_cluster", "minecraft:speleothem", "minecraft:large_dripstone", "minecraft:vegetation_patch",
         "minecraft:waterlogged_vegetation_patch", "minecraft:chorus_plant", "minecraft:end_platform", "minecraft:end_gateway",
         "minecraft:end_spike", "minecraft:monster_room", "minecraft:lake", "minecraft:geode"};
     return kDone.count(type) != 0;
@@ -1310,6 +1326,45 @@ void Features::decorateOnly(Chunk& chunk, int chunkX, int chunkZ, const worldgen
     decorateFiltered(chunk, chunkX, chunkZ, extras, nullptr, &filter);
 }
 
+namespace {
+
+// The biomes a chunk decorates with, from its own generated biome map.
+std::vector<worldgen::BiomeId> ownBiomes(const worldgen::ChunkExtras& extras) {
+    std::vector<worldgen::BiomeId> biomes;
+    for (const std::uint8_t id : extras.biomes.ids) {
+        if (std::find(biomes.begin(), biomes.end(), static_cast<worldgen::BiomeId>(id)) == biomes.end()) biomes.push_back(static_cast<worldgen::BiomeId>(id));
+    }
+    return biomes;
+}
+
+// A neighbour chunk's three biomes (the middle column at three heights, see decorateFiltered). Finding them costs a whole
+// density column for the surface height, and the same neighbour is asked for by the eight chunks around it, so the answer
+// is kept per generator and chunk on this thread: the decoration is a pure function of the seed and the position, so the
+// cache cannot go stale, and the biomes a chunk decorates with are the same wherever they are asked for.
+const std::vector<worldgen::BiomeId>& neighbourBiomes(const Features::Impl& impl, int cx, int cz) {
+    struct Entry {
+        const Features::Impl* owner;
+        int cx, cz;
+        std::vector<worldgen::BiomeId> biomes;
+    };
+    static thread_local std::vector<Entry> cache;
+    for (const Entry& entry : cache) {
+        if (entry.owner == &impl && entry.cx == cx && entry.cz == cz) return entry.biomes;
+    }
+    if (cache.size() >= 1024) cache.clear();  // (a long journey: the oldest answers go)
+    const int midX = cx * 16 + 8, midZ = cz * 16 + 8;
+    const int surface = impl.generator->surfaceHeightAt(midX, midZ);
+    Entry entry{&impl, cx, cz, {}};
+    for (int y : {kMinY + 8, surface, surface + 40}) {
+        const worldgen::BiomeId id = impl.generator->biomeAt(midX, y, midZ);
+        if (std::find(entry.biomes.begin(), entry.biomes.end(), id) == entry.biomes.end()) entry.biomes.push_back(id);
+    }
+    cache.push_back(std::move(entry));
+    return cache.back().biomes;
+}
+
+}  // namespace
+
 void Features::decorateFiltered(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras, std::vector<StepReport>* report,
                                 const std::string* configuredType) const {
     const Impl& impl = *impl_;
@@ -1333,19 +1388,7 @@ void Features::decorateFiltered(Chunk& chunk, int chunkX, int chunkZ, const worl
             // The biomes whose features this chunk asks for: its own 3 x 3 neighbourhood's (the game collects every biome
             // of the 3 x 3 chunks and filters each position by the biome there). This chunk's own cells are exact; a
             // neighbour's come from the biome at its middle, which is the small approximation this port makes.
-            std::vector<worldgen::BiomeId> biomes;
-            if (own) {
-                for (const std::uint8_t id : extras.biomes.ids) {
-                    if (std::find(biomes.begin(), biomes.end(), static_cast<worldgen::BiomeId>(id)) == biomes.end()) biomes.push_back(static_cast<worldgen::BiomeId>(id));
-                }
-            } else {
-                const int midX = cx * 16 + 8, midZ = cz * 16 + 8;
-                const int surface = impl.generator->surfaceHeightAt(midX, midZ);
-                for (int y : {kMinY + 8, surface, surface + 40}) {
-                    const worldgen::BiomeId id = impl.generator->biomeAt(midX, y, midZ);
-                    if (std::find(biomes.begin(), biomes.end(), id) == biomes.end()) biomes.push_back(id);
-                }
-            }
+            const std::vector<worldgen::BiomeId> biomes = own ? ownBiomes(extras) : neighbourBiomes(impl, cx, cz);
             for (int step = 0; step < kSteps; ++step) {
                 std::vector<std::int32_t> sortedPositions;
                 for (worldgen::BiomeId biome : biomes) {
