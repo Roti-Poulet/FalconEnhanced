@@ -739,6 +739,24 @@ std::unique_ptr<BiomeSource> BiomeSource::createFixed(std::shared_ptr<const Biom
     return s;
 }
 
+// BiomeSource.possibleBiomes: the biomes this source can answer with. The game's sources answer with a set built from the
+// parameter list (or, for the End, its five fixed biomes); FeatureSorter walks that list to number the decoration seeds.
+std::vector<BiomeId> BiomeSource::possibleBiomes() const {
+    if (fixed_ != kNoBiome) return {fixed_};
+    std::vector<BiomeId> out;
+    if (end_) {
+        for (const BiomeId id : endBiomes_) {
+            if (id != kNoBiome) out.push_back(id);
+        }
+        return out;
+    }
+    for (const BiomeId id : list_.biomes) {
+        if (id == kNoBiome) continue;
+        if (std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+    }
+    return out;
+}
+
 BiomeSource::Context& BiomeSource::threadContext() const {
     thread_local std::vector<std::unique_ptr<Context>> contexts;
     for (const auto& c : contexts) {

@@ -35,9 +35,9 @@ class BlockRegistry;
 //   * the tree decorators: trunk and leave vines, place_on_ground, alter_ground, beehive and cocoa.
 //
 // The ores used to be a pass of this client's own (worldgen/underground.cpp) with a random of its own; they are the game's
-// now, so a seed's ore is the game's ore in the game's places. A dimension whose other features are still this port's own
-// (the Nether's vegetation, world/nether_decoration.cpp) decorates with decorateOnly("minecraft:ore"), which runs the same
-// features with the same seeds.
+// now, so a seed's ore is the game's ore in the game's places. The Nether and the End run this whole table too
+// (world/nether_decoration.cpp), which is why the Nether's glowstone, fungi, vines and basalt columns and the End's
+// pillars, chorus plants and small islands are the game's as well.
 //
 // The steps are the game's GenerationStep.Decoration ones; a chunk is decorated with the features of the biomes of the
 // 3 x 3 chunks round it (the game decorates a chunk from the biome set of its neighbourhood and filters each position by
@@ -77,8 +77,8 @@ public:
     void decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras, std::vector<StepReport>* report = nullptr) const;
 
     // Decorates only the placed features whose configured feature is of `configuredType` ("minecraft:ore"), with the
-    // game's steps, seeds and order: what a dimension whose other features are still this port's own keeps from the
-    // game's data (the Nether's and the End's ores, world/nether_decoration.cpp).
+    // game's steps, seeds and order: the ores of a chunk on their own, which is what the terrain tests check (a dimension
+    // decorates with the whole table through decorate()).
     void decorateOnly(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras, std::string_view configuredType) const;
 
     // What a biome grows, for the levels of detail (worldgen/lod_trees.hpp): the commonest tree kind (0 none, 1 oak,

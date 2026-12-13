@@ -246,6 +246,10 @@ public:
     [[nodiscard]] std::int64_t zoomSeed() const { return zoomSeed_; }
     [[nodiscard]] const climate::ParameterList& parameters() const { return list_; }
     [[nodiscard]] const climate::RTree& tree() const { return tree_; }
+    // The biomes this source can produce, in the game's order (BiomeSource.possibleBiomes). FeatureSorter numbers every
+    // decoration seed by the position of a biome in this list, so a list that holds biomes the game's source does not
+    // (or in another order) puts every feature of that step somewhere else: the End's five, not the whole registry.
+    [[nodiscard]] std::vector<BiomeId> possibleBiomes() const;
 
     // ---- quart resolution (the biome a chunk stores for a 4x4x4 cell) -------------------------------------------
     // A pure function of the seed and the position: the R-tree answer, with exact fitness ties going to the first leaf in depth-first

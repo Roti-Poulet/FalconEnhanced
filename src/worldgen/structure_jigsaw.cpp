@@ -267,8 +267,8 @@ std::vector<Connector> connectorsOf(const StructureTemplate& templ, const BlockR
         if (const std::string_view facing = registry.get(state, "orientation"); !facing.empty()) {
             const std::string_view front = facing.substr(0, facing.rfind('_'));
             connector.direction = std::max(0, directionOfName(front));
-        } else if (const std::string_view facing = registry.get(state, "facing"); !facing.empty()) {
-            connector.direction = std::max(0, directionOfName(facing));
+        } else if (const std::string_view horizontal = registry.get(state, "facing"); !horizontal.empty()) {
+            connector.direction = std::max(0, directionOfName(horizontal));
         }
         out.push_back(std::move(connector));
     }

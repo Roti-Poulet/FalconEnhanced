@@ -91,13 +91,18 @@ What a singleplayer world does beyond its terrain, how it is built, and what was
   named noises and the surface rules' random factories come from it by the name's hash, the old blended noise draws from `LegacyRandomSource(seed)`, and the Nether's temperature and
   vegetation noises are made the old way (`LegacyFbmInitializer`: one Perlin per octave from the same source, 262 values skipped for an unused octave) from `LegacyRandomSource(seed)` and
   `(seed + 1)`. So the terrain, the surface and the biomes of both are meant to be the game's own for a seed. **That is not checked against the real game**: the Overworld's is (the chunk
-  tests), the Nether's and End's has no reference data yet. The Nether's ores are the game's (its own placed features, `world/features.cpp`); the rest of its decoration is this file's own, so a
-  real Nether chunk has plants and fungi that Falcon's does not. The Nether's caves are ported (`worldgen/nether_carver.*`: the 26.3 cave carver with
+  tests), the Nether's and End's has no reference data yet. The Nether's decoration is the game's own placed features now (`world/features.cpp` and `world/feature_nether.cpp`): the
+  biome's lists, all eleven steps, `FeatureSorter`'s order and the game's seeds, as the Overworld's are. The Nether's caves are ported (`worldgen/nether_carver.*`: the 26.3 cave carver with
   `nether_cave.json`: one chance in five per chunk of up to nine tunnels, five times as high as wide, lava below y 32), with the game's random numbers but not yet checked against its blocks.
 - `WorldRenderer::enterDimension` empties the loaded chunks and starts making another dimension's; the light engine has a no-sky mode for the Nether. Each dimension keeps its own edits, items,
   containers and mobs, in `falcon_save.dat` (Overworld) and `falcon_save_nether.dat` / `falcon_save_end.dat`; the player's dimension and position are saved.
-- Nether decoration (`world/nether_decoration.*`, Falcon's own, not the game's placed features): glowstone, magma at the lava sea, fire, mushrooms, roots, fungi and vines,
-  huge fungi, basalt columns. The ores are the game's (`minecraft:ore` / `minecraft:scattered_ore` through `Features::decorateOnly`). Not done: bastions, nether fossils, lava falls and the rest of the features.
+- Nether decoration (`world/nether_decoration.*`): the game's own placed features and nothing else. The biome's lists name `spring_open`, `spring_closed`, `spring_lava`, `spring_delta`,
+  `spring_closed_double`, `patch_fire`, `patch_soul_fire`, `glowstone_extra`, `glowstone`, the mushrooms, `patch_crimson_roots`, `weeping_vines`, `twisting_vines`, `nether_sprouts`,
+  `crimson_fungi` / `warped_fungi`, `crimson_forest_vegetation` / `warped_forest_vegetation`, `delta`, `small_basalt_columns`, `large_basalt_columns`, `basalt_pillar`, `basalt_blobs`,
+  `blackstone_blobs` and the ores; the feature classes behind them (`random_neighbor_spread`, `overlay`, `single_block_pillar`, `projected_random_patchy_square`,
+  `stepped_column_cluster`, `huge_fungus`, `delta_feature`, `netherrack_replace_blobs`, plus the shared `spring_feature`, `simple_block` and `block_column`) are ported in
+  `src/world/feature_nether.cpp` and named by their 26.3 class. The hand-written pass this file used to run is gone, so a block the data places is placed once. Not done: bastions,
+  nether fossils, and `end_podium` / `bonus_chest` / `void_start_platform` (the other feature types no Nether or End list names).
 - The dimensions' structures (`world/structure_nether_end.cpp`, placed by the game's own `structure_set` grids, `world/structures.cpp`):
   - **The nether fortress** on `nether_complexes` (spacing 27, separation 4, salt 30084232; the fortress takes the 2/5 of a place that its weight in the set gives it and bastions, which are not
     drawn, none) at y 64: two bridges of nether bricks crossing over the lava sea on arches down to the ground, railings of nether brick fence, rooms at the ends of the bridges, a blaze spawner
@@ -144,20 +149,28 @@ random per chunk and per feature, the game's `FeatureSorter` order, and the plac
   (a chest has no loot and the spawner does not spawn — no block entities are written).
 * **`lake`** (lava lakes: the surface and underground placed features): the ellipsoid mask, the fluid below the middle and air above, the barrier wall, the cold-biome ice (for a water lake).
 * **`geode`** (`amethyst_geode`): the density field of the distribution points plus the parity noise made from the world seed, the layer thresholds and crack, the buds.
-* **The End**: `end_platform`, `end_spike` (the ten pillars with the game's own seed-derived places and the two cages), `end_gateway_return` and `chorus_plant` are placed through
-  `Features` over the End's own island terrain. The pillars' places come from `EndSpikeFeature.SpikeCacheLoader` (a 48-bit LCG on the seed masked to 16 bits) instead of the client's own
-  shuffle, so their positions for a seed are the game's.
+* **`iceberg`** (`iceberg_blue`, `iceberg_packed`): `IcebergFeature`'s shape — a pile of horizontal sections whose radius shrinks with height (a round kind and an ellipse kind), the smoothing pass
+  that clears the rims, the cut-out bay carved into one side, and the snow the packed kind sprinkles over its top. Every draw is the game's, in its order, including the ones in the loop
+  conditions. The one difference is `Math.sin`/`cos`: the platform's may differ from the game's by a unit in the last place, which can only matter for a block exactly on an edge.
+* **`sculk_patch`** (`sculk_patch_deep_dark`, `sculk_patch_ancient_city`): `SculkPatchFeature` with the whole `SculkSpreader` — the charge cursors, their walk over the 18 neighbours, the
+  `SculkBlock` growths (sensors and shriekers) and the decay by distance, `SculkVeinBlock`'s vein spreading (`MultifaceSpreader` with the vein's config, the three spread types, the same
+  position one and `regrow`), and `canSpreadFrom` / `canPlaceGrowth`. **A patch is cut at the chunk border**: the port answers air for blocks of a neighbouring chunk (it re-runs a
+  neighbour's features against this chunk's world), so a cursor that walks out of the chunk comes to rest there, and a neighbour's patch does not reach in. Within a chunk the spread is
+  the game's. The sculk particles and sounds the game plays while it spreads are not played (they write no block).
+* **The End**: `end_platform`, `end_spike` (the ten pillars with the game's own seed-derived places and the two cages), `end_gateway_return`, `chorus_plant` and `end_island` (the small
+  islands of the `small_end_islands` biome: a ball of end stone of radius 4..6, one block lower and smaller per layer) are placed through `Features` over the End's own island terrain.
+  That terrain is the game's: the End's noise router's `final_density` reaches `end/sloped_cheese` = `end/islands` (the main island's `distance_to_point`/`slice` term maxed with
+  `end_outer_islands`) + `end/base_3d_noise`, so the outer islands are the game's blocks for a seed, not an approximation. The pillars' places come from
+  `EndSpikeFeature.SpikeCacheLoader` (a 48-bit LCG on the seed masked to 16 bits) instead of the client's own shuffle, so their positions for a seed are the game's.
 
 **Still not the game's:**
 
-* **`iceberg`** (blue, packed, and the cold-ocean variants): a port needs `IcebergFeature`'s shape scan and its `Mth.smoothstep`-like ellipsoid rules; it has not been written. A cold ocean
-  has no iceberg here.
 * **`large_dripstone`**: not written (its columns, bluntness and wind are their own feature class).
-* **`sculk_patch`**: the sculk of the deep dark (`SculkSpreader`'s cursors and growth) is not ported. `sculk_vein` is placed as a single block by `multiface_growth` without its spread.
-* **The End's outer islands** (`end_island`, the small islands of `small_end_islands`) and the exit portal's `end_podium` / dragon egg: not placed by `Features`.
-* **Nether, cave and other features** of the data this port does not read: `huge_fungus`, `netherrack_replace_blobs`, `delta_feature`, `fallen_tree`, `fossil`, `vines`, `spike`,
-  `underwater_magma`, `random_neighbor_spread`, `blue_ice`, `end_island`, `end_podium`, `bonus_chest`, `void_start_platform`, `overlay`. A placed feature whose configured feature has one of
-  those types is not placed (the probe prints it under "not drawn yet").
+* **`sculk_vein`** as a *placed* feature (`sculk_vein` on its own) is still one block from `multiface_growth` without its spread; the spread inside a `sculk_patch` is the game's now.
+  The same spread is missing from glow lichen and the other `multiface_growth` blocks.
+* **The End's exit portal** (`end_podium`, `dragon_egg`): not placed by `Features`.
+* **The other features** of the data this port does not read: `fallen_tree`, `fossil`, `vines`, `spike`, `underwater_magma`, `blue_ice`, `end_podium`, `bonus_chest`, `void_start_platform`.
+  A placed feature whose configured feature has one of those types is not placed (the probe prints it under "not drawn yet").
 
 ## Buckets, lava and /tp
 

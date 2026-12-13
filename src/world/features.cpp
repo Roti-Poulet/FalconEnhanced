@@ -51,9 +51,9 @@ std::string withNamespace(std::string_view id) {
     return "minecraft:" + out;
 }
 
-// An anchor of a height provider ("absolute", "above_bottom", "below_top") to a block y. The anchors count from the
-// dimension's own bottom and height (NoiseSettings.minY / height), not from this world's -64..320: the Nether's
-// "below_top" is 128 - n.
+// An anchor of a height provider ("absolute", "above_bottom", "below_top", "relative_to_sea_level") to a block y. The
+// anchors count from the dimension's own bottom, height and sea level (NoiseSettings.minY / height / sea_level), not
+// from this world's -64..320: the Nether's "below_top" is 128 - n and its "relative_to_sea_level" is 32 + n.
 bool anchorY(const nlohmann::json& anchor, int& out, const HeightBounds& bounds) {
     if (anchor.is_number()) {
         out = anchor.get<int>();
@@ -74,6 +74,11 @@ bool anchorY(const nlohmann::json& anchor, int& out, const HeightBounds& bounds)
     if (anchor.contains("below_top")) {
         value = anchor["below_top"].get<int>();
         out = bounds.minY + bounds.height - value;
+        return true;
+    }
+    if (anchor.contains("relative_to_sea_level")) {  // (VerticalAnchor.aboveSeaLevel: the basalt columns of the deltas)
+        value = anchor["relative_to_sea_level"].get<int>();
+        out = bounds.seaLevel + value;
         return true;
     }
     return false;
@@ -123,8 +128,10 @@ IntProvider parseIntProvider(const nlohmann::json& j) {
         out.max = intOf(j, "max_inclusive", out.min);
     } else if (type == "minecraft:trapezoid") {
         out.kind = IntProvider::Kind::Trapezoid;
-        out.min = intOf(j, "min_inclusive", 0);
-        out.max = intOf(j, "max_inclusive", out.min);
+        // (TrapezoidInt is the one provider whose bounds are "min" and "max"; every other one says "min_inclusive" and
+        // "max_inclusive". Both spellings are read so the data of either shape lands right.)
+        out.min = j.contains("min") ? intOf(j, "min", 0) : intOf(j, "min_inclusive", 0);
+        out.max = j.contains("max") ? intOf(j, "max", out.min) : intOf(j, "max_inclusive", out.min);
         out.plateau = intOf(j, "plateau", 0);
     } else if (type == "minecraft:clamped") {
         out.kind = IntProvider::Kind::Clamped;
@@ -226,6 +233,25 @@ Block stateFromJson(const nlohmann::json& entry, const BlockRegistry& registry, 
         const auto source = entry.find("source");
         return source == entry.end() ? Block::Air : stateFromJson(*source, registry, random);
     }
+    if (type == "minecraft:randomized_int") {
+        // RandomizedIntStateProvider.getState: the source's state with one integer property set to a drawn value (the
+        // weeping vines' `age` on the tip of a hanging column). The property is looked up by name on that state.
+        const auto source = entry.find("source");
+        Block state = source == entry.end() ? Block::Air : stateFromJson(*source, registry, random);
+        if (state == Block::Air) return Block::Air;
+        std::string property = entry.value("property", std::string());
+        if (property.empty()) return state;
+        if (registry.get(state, property).empty()) return state;  // (the game returns the state unchanged when it has none)
+        const auto values = entry.find("values");
+        const int value = values == entry.end() ? 0 : parseIntProvider(*values).sample(random);
+        return registry.with(state, property, std::to_string(value));
+    }
+    if (type == "minecraft:rule_based") {
+        // A RuleBasedStateProvider needs the world its rules test: stateOptional (below) reads it. Reaching this with a
+        // plain stateOf means a caller that cannot ask, so the fallback is all it gets.
+        const auto fallback = entry.find("fallback");
+        return fallback == entry.end() ? Block::Air : stateFromJson(*fallback, registry, random);
+    }
     // A plain state: {"id": ..., "properties": {...}} (26.x) or {"Name": ..., "Properties": {...}}.
     std::string name = entry.value("id", std::string());
     if (name.empty()) name = entry.value("Name", std::string());
@@ -258,7 +284,7 @@ Block stateFromJson(const nlohmann::json& entry, const BlockRegistry& registry, 
 // ---------------------------------------------------------------------------------------------------------------
 // Predicates
 
-BlockPredicate parsePredicate(const nlohmann::json& j) {
+BlockPredicate parsePredicate(const nlohmann::json& j, const HeightBounds& bounds) {
     BlockPredicate out;
     if (!j.is_object()) return out;
     // A block predicate (a placement's predicate) names its type "type"; the rule test of an ore feature's target names
@@ -305,13 +331,13 @@ BlockPredicate parsePredicate(const nlohmann::json& j) {
         if (const auto predicates = j.find("predicates"); predicates != j.end()) list = &*predicates;
         else if (const auto rules = j.find("rules"); rules != j.end()) list = &*rules;
         if (list != nullptr && list->is_array()) {
-            for (const auto& p : *list) out.children.push_back(parsePredicate(p));
+            for (const auto& p : *list) out.children.push_back(parsePredicate(p, bounds));
         }
     } else if (type == "minecraft:not") {
         out.kind = BlockPredicate::Kind::Not;
         // ("predicate" for a block predicate, "rule" for a rule test)
         const auto inner = j.contains("predicate") ? j.find("predicate") : j.find("rule");
-        if (inner != j.end()) out.children.push_back(parsePredicate(*inner));
+        if (inner != j.end()) out.children.push_back(parsePredicate(*inner, bounds));
     } else if (type == "minecraft:solid") {
         out.kind = BlockPredicate::Kind::Solid;
     } else if (type == "minecraft:replaceable") {
@@ -325,6 +351,13 @@ BlockPredicate parsePredicate(const nlohmann::json& j) {
         out.kind = BlockPredicate::Kind::HeightMatch;
         if (j.contains("min_inclusive") && j["min_inclusive"].is_number()) out.heightMin = j["min_inclusive"].get<int>();
         if (j.contains("max_inclusive") && j["max_inclusive"].is_number()) out.heightMax = j["max_inclusive"].get<int>();
+    } else if (type == "minecraft:height_range") {
+        // HeightRangePredicate.test: the position's y is between the two anchors' resolved heights, inclusive. The
+        // basalt columns of the deltas use it inside their can_replace ("lava under the sea").
+        out.kind = BlockPredicate::Kind::HeightMatch;
+        int lo = 0, hi = 0;
+        if (const auto min = j.find("min_inclusive"); min != j.end() && anchorY(*min, lo, bounds)) out.heightMin = lo;
+        if (const auto max = j.find("max_inclusive"); max != j.end() && anchorY(*max, hi, bounds)) out.heightMax = hi;
     } else if (type == "minecraft:inside_world_bounds") {
         out.kind = BlockPredicate::Kind::InsideWorldBounds;
     } else {
@@ -420,7 +453,7 @@ Modifier parseModifier(const nlohmann::json& j, const HeightBounds& bounds) {
     } else if (type == "minecraft:block_predicate_filter") {
         out.kind = Modifier::Kind::BlockPredicate;
         const auto predicate = j.find("predicate");
-        if (predicate != j.end()) out.predicate = parsePredicate(*predicate);
+        if (predicate != j.end()) out.predicate = parsePredicate(*predicate, bounds);
     } else if (type == "minecraft:biome") {
         out.kind = Modifier::Kind::Biome;
     } else if (type == "minecraft:surface_water_depth_filter") {
@@ -456,9 +489,9 @@ Modifier parseModifier(const nlohmann::json& j, const HeightBounds& bounds) {
         out.direction = j.value("direction_of_search", std::string("down")) == "up" ? 0 : 1;
         out.maxSteps = std::max(1, intOf(j, "max_steps", 1));
         const auto target = j.find("target_condition");
-        if (target != j.end()) out.predicate = parsePredicate(*target);
+        if (target != j.end()) out.predicate = parsePredicate(*target, bounds);
         const auto allowed = j.find("allowed_search_condition");
-        if (allowed != j.end()) out.allowed = parsePredicate(*allowed);
+        if (allowed != j.end()) out.allowed = parsePredicate(*allowed, bounds);
     } else if (type == "minecraft:random_chance") {
         out.kind = Modifier::Kind::RandomChance;
         out.chanceFraction = floatOf(j, "chance", 0.0f);
@@ -1124,7 +1157,13 @@ bool configuredTypeSupported(const std::string& type) {
         "minecraft:bamboo", "minecraft:spring_feature", "minecraft:root_system", "minecraft:no_op", "minecraft:ore", "minecraft:scattered_ore",
         "minecraft:multiface_growth", "minecraft:speleothem_cluster", "minecraft:speleothem", "minecraft:large_dripstone", "minecraft:vegetation_patch",
         "minecraft:waterlogged_vegetation_patch", "minecraft:chorus_plant", "minecraft:end_platform", "minecraft:end_gateway",
-        "minecraft:end_spike", "minecraft:monster_room", "minecraft:lake", "minecraft:geode"};
+        "minecraft:end_spike", "minecraft:monster_room", "minecraft:lake", "minecraft:geode", "minecraft:iceberg", "minecraft:sculk_patch",
+        // The Nether's own (feature_nether.cpp): the ceiling glowstone and the wart of the vines, the basalt pillars and the
+        // stepped columns of the deltas, the huge fungi, the lava deltas and the blobs that replace the netherrack.
+        "minecraft:random_neighbor_spread", "minecraft:overlay", "minecraft:single_block_pillar", "minecraft:stepped_column_cluster",
+        "minecraft:huge_fungus", "minecraft:delta_feature", "minecraft:netherrack_replace_blobs", "minecraft:projected_random_patchy_square",
+        // The End's small islands (feature_end.cpp).
+        "minecraft:end_island"};
     return kDone.count(type) != 0;
 }
 
@@ -1246,10 +1285,11 @@ std::shared_ptr<const Features> Features::load(const worldgen::OverworldGenerato
         return nullptr;
     }
     impl->tags = std::make_shared<const BlockTags>(root / "data" / "minecraft" / "tags" / "block", registry);
-    // The dimension's vertical extent (the Nether and the End are 0..128): every "above_bottom" / "below_top" anchor and
-    // every height_match of this table counts from it.
+    // The dimension's vertical extent (the Nether and the End are 0..128): every "above_bottom" / "below_top" /
+    // "relative_to_sea_level" anchor and every height_match of this table counts from it.
     impl->bounds.minY = generator.router().settings().minY;
     impl->bounds.height = generator.router().settings().height;
+    impl->bounds.seaLevel = generator.router().settings().seaLevel;
 
     // Configured features.
     std::unordered_map<std::string, int> configuredByName;
@@ -1298,15 +1338,9 @@ std::shared_ptr<const Features> Features::load(const worldgen::OverworldGenerato
         if (!placed.supported) impl->unsupportedNames.push_back(placed.id);
         impl->placed.push_back(std::move(placed));
     }
-    // The biome lists, in the order the biome source can produce them (FeatureSorter's ids depend on it).
-    std::vector<worldgen::BiomeId> order;
-    for (std::size_t i = 0; i < generator.biomeSource().parameters().biomes.size(); ++i) {
-        const worldgen::BiomeId id = generator.biomeSource().parameters().biomes[i];
-        if (id != worldgen::kNoBiome && std::find(order.begin(), order.end(), id) == order.end()) order.push_back(id);
-    }
-    if (order.empty()) {
-        for (std::size_t i = 0; i < generator.biomes().size(); ++i) order.push_back(static_cast<worldgen::BiomeId>(i));
-    }
+    // The biome lists, in the order the biome source can produce them (FeatureSorter's ids depend on it): the game's
+    // BiomeSource.possibleBiomes, which for the End is its five biomes and not the whole registry.
+    const std::vector<worldgen::BiomeId> order = generator.biomeSource().possibleBiomes();
     const std::filesystem::path placedTagDir = root / "data" / "minecraft" / "tags" / "worldgen" / "placed_feature";
     impl->biomeSteps.assign(generator.biomes().size() * static_cast<std::size_t>(kSteps), Impl::BiomeStep{});
     impl->biomeHasFeature.assign(impl->placed.size(), std::vector<std::uint8_t>(generator.biomes().size(), 0));
@@ -1554,6 +1588,31 @@ namespace features {
 
 Block stateOf(const nlohmann::json& entry, const BlockRegistry& registry, DecorationRandom& random) {
     return stateFromJson(entry, registry, random);
+}
+
+// RuleBasedStateProvider.getOptionalState: the first rule whose predicate holds gives its state (or nothing, and the
+// next rule is tried); with no rule left, the fallback (or nothing at all). Only a caller that can write nothing needs
+// this: the basalt pillars' caps are basalt over the rock and nothing over the air.
+bool stateOptional(Context& context, const nlohmann::json& entry, int x, int y, int z, Block& out) {
+    if (entry.is_object() && entry.value("type", std::string()) == "minecraft:rule_based") {
+        const auto rules = entry.find("rules");
+        if (rules != entry.end() && rules->is_array()) {
+            for (const auto& rule : *rules) {
+                const auto ifTrue = rule.find("if_true");
+                const auto then = rule.find("then");
+                if (ifTrue == rule.end() || then == rule.end()) continue;
+                BlockPredicate predicate = parsePredicate(*ifTrue, context.bounds);
+                resolvePredicateStates(predicate, context.registry);
+                if (!testPredicate(predicate, context, x, y, z)) continue;
+                if (stateOptional(context, *then, x, y, z, out)) return true;
+            }
+        }
+        const auto fallback = entry.find("fallback");
+        if (fallback != entry.end()) return stateOptional(context, *fallback, x, y, z, out);
+        return false;
+    }
+    out = stateFromJson(entry, context.registry, context.random);
+    return true;
 }
 
 int treeKindOf(std::string_view blockName) {
