@@ -1,5 +1,6 @@
 ﻿// D:/Projects/Falcon/tests/worldgen_chunks tests (the others are in D:/Projects/Falcon/tests/test_worldgen_chunks_*.cpp).
 #include "test_worldgen_chunks_support.hpp"
+#include "../src/world/features_internal.hpp"
 
 #include "falcon/world/decoration.hpp"
 #include "falcon/world/features.hpp"
@@ -446,8 +447,69 @@ void performanceReport(const GameData& gd, const falcon::BlockRegistry& registry
 }
 
 
+// Parsing is independent of the game data. Exercise both spellings of rule tests, and pass
+// non-Overworld bounds through nested modifiers so a lost bounds argument is visible.
+void testFeatureParsers() {
+    using namespace falcon::features;
+    using Predicate = BlockPredicate::Kind;
+    using Placement = Modifier::Kind;
+    using nlohmann::json;
+    const HeightBounds bounds{0, 128, 32};
+    const auto group = parsePredicate(json::parse(R"({
+        "predicate_type":"minecraft:all_of", "rules":[
+            {"predicate_type":"minecraft:tag_match", "tag":"minecraft:stone"},
+            {"type":"minecraft:not", "rule":{"type":"minecraft:fluid_match"}}
+        ]
+    })"), bounds);
+    CHECK(group.kind == Predicate::AllOf && group.children.size() == 2);
+    if (group.children.size() == 2) {
+        CHECK(group.children[0].kind == Predicate::MatchingBlockTag && group.children[0].tag == "minecraft:stone");
+        const auto& negated = group.children[1];
+        CHECK(negated.kind == Predicate::Not && negated.children.size() == 1 && negated.children[0].kind == Predicate::MatchingFluids);
+    }
+    const auto choice = parseModifier(json::parse(R"({
+        "type":"minecraft:randomly_selected", "placements":[
+            {"type":"minecraft:environment_scan", "direction_of_search":"up", "max_steps":0,
+             "target_condition":{"type":"minecraft:height_range", "offset":[1,-1,2],
+                                 "min_inclusive":{"relative_to_sea_level":-1}, "max_inclusive":{"below_top":3}}},
+            {"type":"minecraft:height_range", "height":{"type":"minecraft:uniform",
+             "min_inclusive":{"above_bottom":5}, "max_inclusive":{"below_top":10}}}
+        ]
+    })"), bounds);
+    CHECK(choice.kind == Placement::RandomlySelected && choice.selected.size() == 2);
+    if (choice.selected.size() == 2) {
+        const auto& scan = choice.selected[0];
+        CHECK(scan.kind == Placement::EnvironmentScan && scan.direction == 0 && scan.maxSteps == 1);
+        CHECK(scan.allowed.kind == Predicate::AlwaysTrue);
+        CHECK(scan.predicate.kind == Predicate::HeightMatch && scan.predicate.heightMin == 31 && scan.predicate.heightMax == 125);
+        CHECK(scan.predicate.dx == 1 && scan.predicate.dy == -1 && scan.predicate.dz == 2);
+        CHECK(choice.selected[1].kind == Placement::HeightRange && choice.selected[1].height.min == 5 && choice.selected[1].height.max == 118);
+    }
+    const auto relative = parseModifier({{"type", "minecraft:surface_relative_threshold_filter"}});
+    CHECK(relative.heightmap == FeatureWorld::OceanFloor && relative.relMin == -1000000 && relative.relMax == 1000000);
+    CHECK(parseModifier({{"type", "minecraft:heightmap"}}).heightmap == FeatureWorld::WorldSurface);
+    CHECK(parseModifier({{"type", "minecraft:heightmap"}, {"heightmap", "OCEAN_FLOOR_WG"}}).heightmap == FeatureWorld::OceanFloor);
+    CHECK(parseModifier({{"type", "minecraft:surface_relative_threshold_filter"}, {"heightmap", "WORLD_SURFACE_WG"}}).heightmap == FeatureWorld::WorldSurface);
+    const auto scan = parseModifier({{"type", "minecraft:environment_scan"}, {"allowed_search_condition", {{"type", "unknown"}}}});
+    CHECK(scan.allowed.kind == Predicate::Unsupported);  // Only an omitted condition defaults to true.
+    const auto fixed = parseModifier({{"type", "minecraft:fixed_placement"}, {"positions", {{1, 2}, {-5, 64, 3}}}});
+    CHECK(fixed.positions.size() == 1 && fixed.positions.front()[0] == -5 && fixed.positions.front()[1] == 64);
+    const auto offset = parseModifier({{"type", "minecraft:offset"}, {"x", -1}, {"z", 4}});
+    CHECK(offset.offX.min == -1 && offset.offY.min == 0 && offset.offZ.min == 4);
+    const auto noise = parseModifier({{"type", "minecraft:noise_based_count"}, {"noise_to_count_ratio", 12}, {"noise_offset", 0.5}});
+    CHECK(noise.noiseToCountRatio == 12 && noise.noiseFactor == 1.0 && noise.noiseOffset == 0.5);
+    CHECK(parseModifier({{"type", "minecraft:count_on_every_layer"}, {"count", 4}}).count.min == 4);
+    CHECK(parseModifier({{"type", "minecraft:rarity_filter"}, {"chance", 0}}).chance == 1);
+    CHECK(parseModifier({{"type", "minecraft:in_square"}}).kind == Placement::InSquare);
+    CHECK(parsePredicate({{"type", "minecraft:has_sturdy_face"}, {"direction", "down"}}).direction == 1);
+    CHECK(parsePredicate({{"type", "unknown"}}).kind == Predicate::Unsupported);
+    CHECK(parseModifier({{"type", "unknown"}}).kind == Placement::Unsupported);
+    CHECK(parsePredicate(nullptr).kind == Predicate::Unsupported && parseModifier(nullptr).kind == Placement::Unsupported);
+}
+
 int main() {
     std::printf("worldgen chunk tests\n");
+    testFeatureParsers();
     testSeedHash();
     testClimateBasics();
 

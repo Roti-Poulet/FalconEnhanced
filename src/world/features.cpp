@@ -1,8 +1,7 @@
 #include "falcon/world/features.hpp"
 
-#include "features_internal.hpp"
+#include "feature_kinds_internal.hpp"
 
-#include "falcon/util/log.hpp"
 #include "falcon/world/block_support.hpp"
 #include "falcon/world/block_tags.hpp"
 #include "falcon/worldgen/legacy_noise.hpp"
@@ -15,12 +14,11 @@
 #include <functional>
 #include <map>
 #include <set>
-#include <unordered_set>
+#include <string_view>
+#include <unordered_map>
 
 namespace falcon {
 namespace features {
-
-constexpr int kSeaLevel = 63;
 
 int floorDiv(int a, int b) { return a >= 0 ? a / b : -(((-a) + b - 1) / b); }
 
@@ -282,91 +280,235 @@ Block stateFromJson(const nlohmann::json& entry, const BlockRegistry& registry, 
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Predicates
+// JSON dispatch happens only when parsing. The placement loop works with the resulting enums.
+namespace {
+
+using Json = nlohmann::json;
+
+template <class T>
+struct Handler {
+    typename T::Kind kind;
+    void (*read)(const Json&, const HeightBounds&, T&) = nullptr;
+};
+
+template <class T>
+using Registry = std::unordered_map<std::string_view, Handler<T>>;
+
+std::string_view stringField(const Json& j, const char* key) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_string()) return {};
+    return it->get_ref<const std::string&>();
+}
+
+template <class T>
+T parseEntry(const Registry<T>& handlers, std::string_view type, const Json& j, const HeightBounds& bounds) {
+    T out;
+    const auto it = handlers.find(type);
+    if (it == handlers.end()) return out;  // Both structures default to Unsupported.
+    out.kind = it->second.kind;
+    if (it->second.read) it->second.read(j, bounds, out);
+    return out;
+}
+
+FeatureWorld::HeightmapKind heightmapOf(const Json& j, FeatureWorld::HeightmapKind fallback) {
+    const auto name = stringField(j, "heightmap");
+    if (name == "WORLD_SURFACE" || name == "WORLD_SURFACE_WG") return FeatureWorld::WorldSurface;
+    if (name == "OCEAN_FLOOR" || name == "OCEAN_FLOOR_WG") return FeatureWorld::OceanFloor;
+    if (name == "MOTION_BLOCKING") return FeatureWorld::MotionBlocking;
+    if (name == "MOTION_BLOCKING_NO_LEAVES") return FeatureWorld::MotionBlockingNoLeaves;
+    return fallback;
+}
+
+// A block predicate has predicates/predicate; the corresponding ore rule has rules/rule.
+void readGroup(const Json& j, const HeightBounds& bounds, BlockPredicate& out) {
+    const auto list = j.find(j.contains("predicates") ? "predicates" : "rules");
+    if (list == j.end() || !list->is_array()) return;
+    for (const auto& child : *list) out.children.push_back(parsePredicate(child, bounds));
+}
+
+void readNot(const Json& j, const HeightBounds& bounds, BlockPredicate& out) {
+    const auto child = j.find(j.contains("predicate") ? "predicate" : "rule");
+    if (child != j.end()) out.children.push_back(parsePredicate(*child, bounds));
+}
+
+void readTag(const Json& j, const HeightBounds&, BlockPredicate& out) {
+    out.tag = stringField(j, "tag");
+}
+
+void readBlock(const Json& j, const HeightBounds&, BlockPredicate& out) {
+    out.tag = stringField(j, "block");
+}
+
+void readBlockSet(const Json& j, const HeightBounds&, BlockPredicate& out) {
+    const auto blocks = j.find("blocks");
+    if (blocks == j.end() || !blocks->is_string()) return;
+    out.tag = blocks->get<std::string>();
+    out.blocks.push_back(Block::Air);  // Replaced by resolvePredicateStates when the registry is available.
+}
+
+void readHeightRange(const Json& j, const HeightBounds& bounds, BlockPredicate& out) {
+    if (const auto min = j.find("min_inclusive"); min != j.end()) anchorY(*min, out.heightMin, bounds);
+    if (const auto max = j.find("max_inclusive"); max != j.end()) anchorY(*max, out.heightMax, bounds);
+}
+
+void readState(const Json& j, const HeightBounds&, BlockPredicate& out) {
+    out.tag = stringField(j, "state");
+}
+
+void readFace(const Json& j, const HeightBounds&, BlockPredicate& out) {
+    out.direction = stringField(j, "direction") == "down" ? 1 : 0;
+}
+
+void readHeightMatch(const Json& j, const HeightBounds&, BlockPredicate& out) {
+    out.heightMin = intOf(j, "min_inclusive", out.heightMin);
+    out.heightMax = intOf(j, "max_inclusive", out.heightMax);
+}
+
+const Registry<BlockPredicate>& predicateRegistry() {
+    using Kind = BlockPredicate::Kind;
+    static const Registry<BlockPredicate> handlers = {
+        {"minecraft:would_survive", {Kind::WouldSurvive, readState}},
+        {"minecraft:matching_block_tag", {Kind::MatchingBlockTag, readTag}},
+        {"minecraft:tag_match", {Kind::MatchingBlockTag, readTag}},
+        {"minecraft:matching_blocks", {Kind::MatchingBlocks, readBlockSet}},
+        {"minecraft:block_match", {Kind::MatchingBlocks, readBlock}},
+        {"minecraft:blockstate_match", {Kind::MatchingBlocks, readBlock}},
+        {"minecraft:always_true", {Kind::AlwaysTrue}},
+        {"minecraft:true", {Kind::AlwaysTrue}},
+        {"minecraft:matching_fluids", {Kind::MatchingFluids}},
+        {"minecraft:fluid_match", {Kind::MatchingFluids}},
+        {"minecraft:all_of", {Kind::AllOf, readGroup}},
+        {"minecraft:any_of", {Kind::AnyOf, readGroup}},
+        {"minecraft:not", {Kind::Not, readNot}},
+        {"minecraft:solid", {Kind::Solid}},
+        {"minecraft:replaceable", {Kind::Replaceable}},
+        {"minecraft:has_sturdy_face", {Kind::HasSturdyFace, readFace}},
+        {"minecraft:height_match", {Kind::HeightMatch, readHeightMatch}},
+        {"minecraft:height_range", {Kind::HeightMatch, readHeightRange}},
+        {"minecraft:inside_world_bounds", {Kind::InsideWorldBounds}},
+    };
+    return handlers;
+}
+
+void readCount(const Json& j, const HeightBounds&, Modifier& out) {
+    if (const auto count = j.find("count"); count != j.end()) out.count = parseIntProvider(*count);
+}
+
+void readScan(const Json& j, const HeightBounds& bounds, Modifier& out) {
+    out.direction = stringField(j, "direction_of_search") == "up" ? 0 : 1;
+    out.maxSteps = std::max(1, intOf(j, "max_steps", 1));
+    if (const auto target = j.find("target_condition"); target != j.end()) out.predicate = parsePredicate(*target, bounds);
+    const auto allowed = j.find("allowed_search_condition");
+    if (allowed == j.end()) out.allowed.kind = BlockPredicate::Kind::AlwaysTrue;
+    else out.allowed = parsePredicate(*allowed, bounds);
+}
+
+void readSelected(const Json& j, const HeightBounds& bounds, Modifier& out) {
+    const auto list = j.find("placements");
+    if (list == j.end() || !list->is_array()) return;
+    for (const auto& entry : *list) out.selected.push_back(parseModifier(entry, bounds));
+}
+
+void readPositions(const Json& j, const HeightBounds&, Modifier& out) {
+    const auto positions = j.find("positions");
+    if (positions == j.end() || !positions->is_array()) return;
+    for (const auto& pos : *positions) {
+        if (pos.is_array() && pos.size() == 3) out.positions.push_back(pos.get<std::array<int, 3>>());
+    }
+}
+
+void readRarity(const Json& j, const HeightBounds&, Modifier& out) {
+    out.chance = std::max(1, intOf(j, "chance", 1));
+}
+
+void readHeightmap(const Json& j, const HeightBounds&, Modifier& out) {
+    out.heightmap = heightmapOf(j, FeatureWorld::WorldSurface);
+}
+
+void readHeight(const Json& j, const HeightBounds& bounds, Modifier& out) {
+    if (const auto height = j.find("height"); height != j.end()) out.height = parseHeightProvider(*height, bounds);
+}
+
+void readOffset(const Json& j, const HeightBounds&, Modifier& out) {
+    if (const auto x = j.find("x"); x != j.end()) out.offX = parseIntProvider(*x);
+    if (const auto y = j.find("y"); y != j.end()) out.offY = parseIntProvider(*y);
+    if (const auto z = j.find("z"); z != j.end()) out.offZ = parseIntProvider(*z);
+}
+
+void readFilter(const Json& j, const HeightBounds& bounds, Modifier& out) {
+    if (const auto p = j.find("predicate"); p != j.end()) out.predicate = parsePredicate(*p, bounds);
+}
+
+void readWaterDepth(const Json& j, const HeightBounds&, Modifier& out) {
+    out.maxWaterDepth = intOf(j, "max_water_depth", 0);
+}
+
+void readSurfaceRelative(const Json& j, const HeightBounds&, Modifier& out) {
+    out.heightmap = heightmapOf(j, FeatureWorld::OceanFloor);
+    out.relMin = intOf(j, "min", -1000000);
+    out.relMax = intOf(j, "max", 1000000);
+}
+
+void readNoiseThreshold(const Json& j, const HeightBounds&, Modifier& out) {
+    out.noiseLevel = doubleOf(j, "noise_level", 0.0);
+    out.belowNoise = intOf(j, "below_noise", 0);
+    out.aboveNoise = intOf(j, "above_noise", 0);
+}
+
+void readNoiseCount(const Json& j, const HeightBounds&, Modifier& out) {
+    out.noiseToCountRatio = intOf(j, "noise_to_count_ratio", 0);
+    out.noiseFactor = doubleOf(j, "noise_factor", 1.0);
+    out.noiseOffset = doubleOf(j, "noise_offset", 0.0);
+}
+
+void readRandomChance(const Json& j, const HeightBounds&, Modifier& out) {
+    out.chanceFraction = floatOf(j, "chance", 0.0f);
+}
+
+const Registry<Modifier>& modifierRegistry() {
+    using Kind = Modifier::Kind;
+    static const Registry<Modifier> handlers = {
+        {"minecraft:count", {Kind::Count, readCount}},
+        {"minecraft:rarity_filter", {Kind::RarityFilter, readRarity}},
+        {"minecraft:in_square", {Kind::InSquare}},
+        {"minecraft:heightmap", {Kind::Heightmap, readHeightmap}},
+        {"minecraft:height_range", {Kind::HeightRange, readHeight}},
+        {"minecraft:offset", {Kind::Offset, readOffset}},
+        {"minecraft:block_predicate_filter", {Kind::BlockPredicate, readFilter}},
+        {"minecraft:biome", {Kind::Biome}},
+        {"minecraft:surface_water_depth_filter", {Kind::SurfaceWaterDepth, readWaterDepth}},
+        {"minecraft:surface_relative_threshold_filter", {Kind::SurfaceRelative, readSurfaceRelative}},
+        {"minecraft:noise_threshold_count", {Kind::NoiseThresholdCount, readNoiseThreshold}},
+        {"minecraft:noise_based_count", {Kind::NoiseBasedCount, readNoiseCount}},
+        {"minecraft:count_on_every_layer", {Kind::CountOnEveryLayer, readCount}},
+        {"minecraft:environment_scan", {Kind::EnvironmentScan, readScan}},
+        {"minecraft:random_chance", {Kind::RandomChance, readRandomChance}},
+        {"minecraft:randomly_selected", {Kind::RandomlySelected, readSelected}},
+        {"minecraft:fixed_placement", {Kind::FixedPlacement, readPositions}},
+    };
+    return handlers;
+}
+
+}  // namespace
 
 BlockPredicate parsePredicate(const nlohmann::json& j, const HeightBounds& bounds) {
-    BlockPredicate out;
-    if (!j.is_object()) return out;
-    // A block predicate (a placement's predicate) names its type "type"; the rule test of an ore feature's target names
-    // it "predicate_type". 26.3 writes both.
-    std::string type = j.value("type", std::string());
-    if (type.empty()) type = j.value("predicate_type", std::string());
-    auto readOffset = [&out, &j]() {
-        const auto offset = j.find("offset");
-        if (offset == j.end() || !offset->is_array() || offset->size() != 3) return;
+    if (!j.is_object()) return {};
+    auto type = stringField(j, "type");
+    if (type.empty()) type = stringField(j, "predicate_type");
+    auto out = parseEntry(predicateRegistry(), type, j, bounds);
+    if (out.kind == BlockPredicate::Kind::Unsupported) return out;
+    if (const auto offset = j.find("offset"); offset != j.end() && offset->is_array() && offset->size() == 3) {
         out.dx = (*offset)[0].get<int>();
         out.dy = (*offset)[1].get<int>();
         out.dz = (*offset)[2].get<int>();
-    };
-    readOffset();
-    if (type == "minecraft:would_survive") {
-        out.kind = BlockPredicate::Kind::WouldSurvive;
-        // (the state is read when the predicate is built, see Features::load: the registry is not here)
-        out.tag = j.value("state", std::string());
-    } else if (type == "minecraft:matching_block_tag" || type == "minecraft:tag_match") {
-        // (matching_block_tag is a block predicate; tag_match is the same test written as a rule test, which is what an
-        // ore feature's target is made of)
-        out.kind = BlockPredicate::Kind::MatchingBlockTag;
-        out.tag = j.value("tag", std::string());
-    } else if (type == "minecraft:matching_blocks") {
-        out.kind = BlockPredicate::Kind::MatchingBlocks;
-        const auto blocks = j.find("blocks");
-        if (blocks != j.end()) {
-            if (blocks->is_string()) out.blocks.push_back(Block::Air);  // (replaced by the loader: a name)
-            out.tag = blocks->is_string() ? blocks->get<std::string>() : std::string();
-        }
-    } else if (type == "minecraft:block_match" || type == "minecraft:blockstate_match") {
-        // A rule test's block match. blockstate_match also names properties; they are not read (the block is), which is
-        // the same answer for every target this data writes.
-        out.kind = BlockPredicate::Kind::MatchingBlocks;
-        out.tag = j.value("block", std::string());
-    } else if (type == "minecraft:always_true" || type == "minecraft:true") {
-        out.kind = BlockPredicate::Kind::AlwaysTrue;
-    } else if (type == "minecraft:matching_fluids" || type == "minecraft:fluid_match") {
-        out.kind = BlockPredicate::Kind::MatchingFluids;
-    } else if (type == "minecraft:all_of" || type == "minecraft:any_of") {
-        out.kind = type == "minecraft:all_of" ? BlockPredicate::Kind::AllOf : BlockPredicate::Kind::AnyOf;
-        // (a block predicate names its children "predicates"; a rule test names them "rules")
-        const nlohmann::json* list = nullptr;
-        if (const auto predicates = j.find("predicates"); predicates != j.end()) list = &*predicates;
-        else if (const auto rules = j.find("rules"); rules != j.end()) list = &*rules;
-        if (list != nullptr && list->is_array()) {
-            for (const auto& p : *list) out.children.push_back(parsePredicate(p, bounds));
-        }
-    } else if (type == "minecraft:not") {
-        out.kind = BlockPredicate::Kind::Not;
-        // ("predicate" for a block predicate, "rule" for a rule test)
-        const auto inner = j.contains("predicate") ? j.find("predicate") : j.find("rule");
-        if (inner != j.end()) out.children.push_back(parsePredicate(*inner, bounds));
-    } else if (type == "minecraft:solid") {
-        out.kind = BlockPredicate::Kind::Solid;
-    } else if (type == "minecraft:replaceable") {
-        out.kind = BlockPredicate::Kind::Replaceable;
-    } else if (type == "minecraft:has_sturdy_face") {
-        out.kind = BlockPredicate::Kind::HasSturdyFace;
-        const std::string dir = j.value("direction", std::string("up"));
-        out.direction = dir == "down" ? 1 : 0;
-    } else if (type == "minecraft:height_match") {
-        // The height a vein may replace rock at (0..2031 for stone, -2032..8 for deepslate): the rule test of an ore.
-        out.kind = BlockPredicate::Kind::HeightMatch;
-        if (j.contains("min_inclusive") && j["min_inclusive"].is_number()) out.heightMin = j["min_inclusive"].get<int>();
-        if (j.contains("max_inclusive") && j["max_inclusive"].is_number()) out.heightMax = j["max_inclusive"].get<int>();
-    } else if (type == "minecraft:height_range") {
-        // HeightRangePredicate.test: the position's y is between the two anchors' resolved heights, inclusive. The
-        // basalt columns of the deltas use it inside their can_replace ("lava under the sea").
-        out.kind = BlockPredicate::Kind::HeightMatch;
-        int lo = 0, hi = 0;
-        if (const auto min = j.find("min_inclusive"); min != j.end() && anchorY(*min, lo, bounds)) out.heightMin = lo;
-        if (const auto max = j.find("max_inclusive"); max != j.end() && anchorY(*max, hi, bounds)) out.heightMax = hi;
-    } else if (type == "minecraft:inside_world_bounds") {
-        out.kind = BlockPredicate::Kind::InsideWorldBounds;
-    } else {
-        out.kind = BlockPredicate::Kind::Unsupported;
     }
     return out;
 }
 
-bool testPredicate(const BlockPredicate& predicate, Context& context, int x, int y, int z);
+Modifier parseModifier(const nlohmann::json& j, const HeightBounds& bounds) {
+    if (!j.is_object()) return {};
+    return parseEntry(modifierRegistry(), stringField(j, "type"), j, bounds);
+}
 
 bool testPredicate(const BlockPredicate& p, Context& context, int x, int y, int z) {
     const int px = x + p.dx, py = y + p.dy, pz = z + p.dz;
@@ -412,109 +554,12 @@ bool testPredicate(const BlockPredicate& p, Context& context, int x, int y, int 
             return py >= p.heightMin && py <= p.heightMax;
         case BlockPredicate::Kind::InsideWorldBounds:
             return py >= context.bounds.minY && py < context.bounds.minY + context.bounds.height;
-        case BlockPredicate::Kind::HasSturdyFace: {
-            if (p.direction == 0) return info.has(kStateFullCollision);  // (the face below the block, which is full for a full block)
-            return info.has(kStateFullCollision);
-        }
-        default:
+        case BlockPredicate::Kind::HasSturdyFace:
+            return sturdyFace(context, block, p.direction);
+        case BlockPredicate::Kind::Unsupported:
             return false;
     }
-}
-
-Modifier parseModifier(const nlohmann::json& j, const HeightBounds& bounds) {
-    Modifier out;
-    if (!j.is_object()) return out;
-    const std::string type = j.value("type", std::string());
-    if (type == "minecraft:count") {
-        out.kind = Modifier::Kind::Count;
-        const auto count = j.find("count");
-        if (count != j.end()) out.count = parseIntProvider(*count);
-    } else if (type == "minecraft:rarity_filter") {
-        out.kind = Modifier::Kind::RarityFilter;
-        out.chance = std::max(1, intOf(j, "chance", 1));
-    } else if (type == "minecraft:in_square") {
-        out.kind = Modifier::Kind::InSquare;
-    } else if (type == "minecraft:heightmap") {
-        out.kind = Modifier::Kind::Heightmap;
-        const std::string name = j.value("heightmap", std::string("WORLD_SURFACE_WG"));
-        out.heightmap = name == "OCEAN_FLOOR" || name == "OCEAN_FLOOR_WG" ? FeatureWorld::OceanFloor
-                       : name == "MOTION_BLOCKING" ? FeatureWorld::MotionBlocking
-                       : name == "MOTION_BLOCKING_NO_LEAVES" ? FeatureWorld::MotionBlockingNoLeaves
-                                                             : FeatureWorld::WorldSurface;
-    } else if (type == "minecraft:height_range") {
-        out.kind = Modifier::Kind::HeightRange;
-        const auto height = j.find("height");
-        if (height != j.end()) out.height = parseHeightProvider(*height, bounds);
-    } else if (type == "minecraft:offset") {
-        out.kind = Modifier::Kind::Offset;
-        if (j.contains("x")) out.offX = parseIntProvider(j["x"]);
-        if (j.contains("y")) out.offY = parseIntProvider(j["y"]);
-        if (j.contains("z")) out.offZ = parseIntProvider(j["z"]);
-    } else if (type == "minecraft:block_predicate_filter") {
-        out.kind = Modifier::Kind::BlockPredicate;
-        const auto predicate = j.find("predicate");
-        if (predicate != j.end()) out.predicate = parsePredicate(*predicate, bounds);
-    } else if (type == "minecraft:biome") {
-        out.kind = Modifier::Kind::Biome;
-    } else if (type == "minecraft:surface_water_depth_filter") {
-        out.kind = Modifier::Kind::SurfaceWaterDepth;
-        out.maxWaterDepth = intOf(j, "max_water_depth", 0);
-    } else if (type == "minecraft:surface_relative_threshold_filter") {
-        out.kind = Modifier::Kind::SurfaceRelative;
-        const std::string name = j.value("heightmap", std::string("OCEAN_FLOOR_WG"));
-        out.heightmap = name == "WORLD_SURFACE" || name == "WORLD_SURFACE_WG" ? FeatureWorld::WorldSurface
-                       : name == "MOTION_BLOCKING" ? FeatureWorld::MotionBlocking : FeatureWorld::OceanFloor;
-        out.relMin = intOf(j, "min", 0);
-        out.relMax = intOf(j, "max", 0);
-        if (!j.contains("min")) out.relMin = -1000000;
-        if (!j.contains("max")) out.relMax = 1000000;
-    } else if (type == "minecraft:noise_threshold_count") {
-        out.kind = Modifier::Kind::NoiseThresholdCount;
-        out.noiseLevel = doubleOf(j, "noise_level", 0.0);
-        out.belowNoise = intOf(j, "below_noise", 0);
-        out.aboveNoise = intOf(j, "above_noise", 0);
-    } else if (type == "minecraft:noise_based_count") {
-        out.kind = Modifier::Kind::NoiseBasedCount;
-        out.noiseToCountRatio = intOf(j, "noise_to_count_ratio", 0);
-        out.noiseFactor = doubleOf(j, "noise_factor", 1.0);
-        out.noiseOffset = doubleOf(j, "noise_offset", 0.0);
-    } else if (type == "minecraft:count_on_every_layer") {
-        out.kind = Modifier::Kind::CountOnEveryLayer;
-        const auto count = j.find("count");
-        if (count != j.end()) out.count = parseIntProvider(*count);
-    } else if (type == "minecraft:environment_scan") {
-        // EnvironmentScanPlacement: from the position, look along one vertical direction through air for a place that
-        // matches the target condition (a cave's ceiling for a cave vine, the floor under a lava lake).
-        out.kind = Modifier::Kind::EnvironmentScan;
-        out.direction = j.value("direction_of_search", std::string("down")) == "up" ? 0 : 1;
-        out.maxSteps = std::max(1, intOf(j, "max_steps", 1));
-        const auto target = j.find("target_condition");
-        if (target != j.end()) out.predicate = parsePredicate(*target, bounds);
-        const auto allowed = j.find("allowed_search_condition");
-        if (allowed != j.end()) out.allowed = parsePredicate(*allowed, bounds);
-    } else if (type == "minecraft:random_chance") {
-        out.kind = Modifier::Kind::RandomChance;
-        out.chanceFraction = floatOf(j, "chance", 0.0f);
-    } else if (type == "minecraft:randomly_selected") {
-        out.kind = Modifier::Kind::RandomlySelected;
-        const auto list = j.find("placements");
-        if (list != j.end() && list->is_array()) {
-            for (const auto& m : *list) out.selected.push_back(parseModifier(m, bounds));
-        }
-    } else if (type == "minecraft:fixed_placement") {
-        out.kind = Modifier::Kind::FixedPlacement;
-        // FixedPlacement: absolute positions the feature is placed at (the data puts this modifier first; the modifiers
-        // after it run from each of them, which is how the_end's end_platform lands at 100,49,0).
-        const auto positions = j.find("positions");
-        if (positions != j.end() && positions->is_array()) {
-            for (const auto& entry : *positions) {
-                if (entry.is_array() && entry.size() == 3) out.positions.push_back({entry[0].get<int>(), entry[1].get<int>(), entry[2].get<int>()});
-            }
-        }
-    } else {
-        out.kind = Modifier::Kind::Unsupported;
-    }
-    return out;
+    return false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1028,10 +1073,7 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
             // emit the first position that matches the target (a cave ceiling above a cave-vine seed, the floor under a
             // lava lake). The search stops at the world's edge, and the last position is tested once more at the end.
             const int step = modifier.direction == 0 ? 1 : -1;
-            const auto allows = [&modifier](Context& ctx, int sx, int sy, int sz) {
-                return modifier.allowed.kind == BlockPredicate::Kind::Unsupported || testPredicate(modifier.allowed, ctx, sx, sy, sz);
-            };
-            if (!allows(context, pos.x, pos.y, pos.z)) break;
+            if (!testPredicate(modifier.allowed, context, pos.x, pos.y, pos.z)) break;
             bool found = false;
             for (int i = 0; i < modifier.maxSteps; ++i) {
                 if (testPredicate(modifier.predicate, context, pos.x, pos.y, pos.z)) {
@@ -1040,7 +1082,7 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
                 }
                 pos.y += step;
                 if (pos.y < context.bounds.minY || pos.y >= context.bounds.minY + context.bounds.height) break;
-                if (!allows(context, pos.x, pos.y, pos.z)) break;
+                if (!testPredicate(modifier.allowed, context, pos.x, pos.y, pos.z)) break;
             }
             if (!found && testPredicate(modifier.predicate, context, pos.x, pos.y, pos.z)) found = true;
             if (found) out.push_back(pos);
