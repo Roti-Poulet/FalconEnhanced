@@ -7,7 +7,7 @@
 # The comparison tool is built on request (it is not part of the ordinary client build):
 #   cmake --build build --target falcon_terrain_compare -j 3
 param(
-    [long[]]$Seed = @(1, 2, 3),
+    [string[]]$Seed = @('1', '2', '3'),   # (comma-separated works: powershell.exe -File passes one string, split below)
     [string]$OutDir = (Join-Path $env:TEMP 'falcon-terrain'),
     [string]$Compare = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'build\falcon_terrain_compare.exe'),
     [string]$Data = (Join-Path $env:LOCALAPPDATA 'Falcon\game\26.3'),
@@ -19,6 +19,7 @@ param(
     [switch]$AcceptEula
 )
 $ErrorActionPreference = 'Stop'
+$Seed = @($Seed | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' } | ForEach-Object { [long]$_ })
 if (-not (Test-Path $Compare)) {
     throw "no comparison tool at $Compare`: build it first with  cmake --build build --target falcon_terrain_compare -j 3"
 }

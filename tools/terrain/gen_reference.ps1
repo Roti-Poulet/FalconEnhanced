@@ -15,7 +15,7 @@
 #    <OutDir>\seed-<n>\manifest.json    every area that was generated: dimension, chunk, biome the server found, how many chunks
 #    <OutDir>\seed-<n>\server.log       the server's whole console output
 param(
-    [Parameter(Mandatory = $true)][long[]]$Seed,
+    [Parameter(Mandatory = $true)][string[]]$Seed,   # (strings: powershell.exe -File passes "-Seed 1,2" as one string; it is split below)
     [Parameter(Mandatory = $true)][string]$OutDir,
     [string]$Paper = '',                       # the Paperclip jar (the one that patches and launches the server); default: %TEMP%\paper-26.3-273.jar
     [string]$PaperBase = '',                   # the folder holding the Paperclip's libraries\ and versions\ (default: %TEMP%\paper26)
@@ -51,6 +51,8 @@ if (-not (Test-Path $Java)) { throw "no Java at $Java; pass -Java <java.exe>" }
 if ($Radius -lt 1 -or $Radius -gt 7) { throw "-Radius must be 1..7 (7 is 15 x 15 = 225 chunks, under the server's 256 limit)" }
 # powershell.exe -File passes a comma-separated list as ONE string: split it, so both `-Target a,b` and an array work.
 $Target = @($Target | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
+$worldSeeds = @($Seed | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' } | ForEach-Object { [long]$_ })
+if ($worldSeeds.Count -eq 0) { throw "no seed" }
 
 # The places of the comparison: spawn area, a mountain, a desert, a swamp, an ocean, a jungle, a cold ocean (icebergs), the deep dark, a dripstone cave, in the Overworld; a place in
 # each kind of Nether biome; the main island and the outer islands of the End. "origin" is the square at chunk 0,0 that `Falcon --compare-vanilla` looks at.
@@ -97,34 +99,13 @@ function ConvertFrom-Target([string]$spec) {
     [pscustomobject]@{ name = $spec; dimension = $dim; dimensionDir = $dir; dimensionId = $mc; what = $what }
 }
 
-# How many of the chunks of a square (inclusive chunk coordinates) the region files of a dimension hold. A region file's first 4096 bytes are 1024 timestamps, then 1024 entries of
-# (offset << 8 | size): a chunk has been written when its entry is not zero.
-function Get-WrittenChunks([string]$regionDir, [int]$cx1, [int]$cz1, [int]$cx2, [int]$cz2) {
-    $count = 0
-    for ($rz = ($cz1 -shr 5); $rz -le ($cz2 -shr 5); ++$rz) {
-        for ($rx = ($cx1 -shr 5); $rx -le ($cx2 -shr 5); ++$rx) {
-            $path = Join-Path $regionDir ("r." + $rx + "." + $rz + ".mca")
-            if (-not (Test-Path $path)) { continue }
-            $bytes = $null
-            try {
-                $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-                try {
-                    $bytes = New-Object byte[] 4096
-                    $read = $stream.Read($bytes, 0, 4096)
-                    if ($read -lt 4096) { continue }
-                } finally { $stream.Dispose() }
-            } catch { continue }
-            $x0 = [Math]::Max($cx1, $rx * 32); $x1 = [Math]::Min($cx2, $rx * 32 + 31)
-            $z0 = [Math]::Max($cz1, $rz * 32); $z1 = [Math]::Min($cz2, $rz * 32 + 31)
-            for ($cz = $z0; $cz -le $z1; ++$cz) {
-                for ($cx = $x0; $cx -le $x1; ++$cx) {
-                    $index = ((($cx -band 31) + ($cz -band 31) * 32) * 4)
-                    if (($bytes[$index] -bor $bytes[$index + 1] -bor $bytes[$index + 2] -bor $bytes[$index + 3]) -ne 0) { ++$count }
-                }
-            }
-        }
-    }
-    return $count
+# How many chunks of a square (inclusive chunk coordinates) the region files hold **fully generated**. A written chunk entry is not enough: the game also saves the chunks that
+# only hold a structure start (Status "minecraft:structure_starts") and the ones caught at "biomes"/"terrain"/"initialize_light" while generating, and all of those are air as far
+# as the terrain is concerned. region_status.mjs reads each chunk's Status and counts only "minecraft:full".
+function Get-FullChunks([string]$regionDir, [int]$cx1, [int]$cz1, [int]$cx2, [int]$cz2) {
+    $line = (node (Join-Path $PSScriptRoot 'region_status.mjs') $regionDir $cx1 $cz1 $cx2 $cz2) 2>$null
+    if ($line -match 'full=(\d+) total=(\d+)') { return [pscustomobject]@{ full = [int]$matches[1]; total = [int]$matches[2] } }
+    return [pscustomobject]@{ full = 0; total = 0 }
 }
 
 function Remove-ScratchRoot([string]$root) {
@@ -224,7 +205,7 @@ function Send-Command([System.Diagnostics.Process]$process, [string]$command, [s
 }
 
 $areas = $Target | ForEach-Object { ConvertFrom-Target $_ }
-foreach ($worldSeed in $Seed) {   # ($seed itself is the [long[]] parameter: do not reuse that name)
+foreach ($worldSeed in $worldSeeds) {   # (the parameter itself is not reused: it is the string list)
     $root = Join-Path $OutDir ("seed-" + $worldSeed)
     $worldDir = Join-Path $root 'world'
     $logPath = Join-Path $root 'server.log'
@@ -246,8 +227,13 @@ foreach ($worldSeed in $Seed) {   # ($seed itself is the [long[]] parameter: do 
                 $x1 = -8; $z1 = -8; $x2 = 7; $z2 = 7
                 $cx = 0; $cz = 0; $wy = 64; $found = 'origin'
             } else {
-                Send-Command $server ("execute in " + $area.dimensionId + " positioned 0 64 0 run locate biome " + $area.what) $logPath
-                $answer = Wait-Line 'nearest|Could not find|No biome' 60 $logPath
+                # `locate biome` searches a bounded square round where it is run: if a biome is not near the origin, ask from further out (the same world, the same seed).
+                $answer = $null
+                foreach ($origin in @(@(0, 0), @(5000, 0), @(-5000, 0), @(0, 5000), @(0, -5000), @(5000, 5000), @(-5000, -5000))) {
+                    Send-Command $server ("execute in " + $area.dimensionId + " positioned " + $origin[0] + " 64 " + $origin[1] + " run locate biome " + $area.what) $logPath
+                    $answer = Wait-Line 'nearest|Could not find|No biome' 60 $logPath
+                    if ($answer -match 'nearest') { break }
+                }
                 if ($answer -eq $null -or $answer -match 'Could not find|No biome') {
                     Write-Host ("  {0}: not found" -f $area.name)
                     $manifest += [pscustomobject]@{ name = $area.name; dimension = $area.dimension; status = 'not found' }
@@ -282,24 +268,27 @@ foreach ($worldSeed in $Seed) {   # ($seed itself is the [long[]] parameter: do 
             }
             if ($marked -notmatch 'Marked') { Write-Host ("    the server did not force-load the square: {0}" -f $marked) }
 
-            # Force-loaded chunks are kept in memory and only written by a save: flush in rounds until the region files hold the whole square.
+            # Force-loaded chunks are kept in memory and only written by a save: flush in rounds until the region files hold the whole square, every chunk fully generated.
             $regionDir = Join-Path $worldDir ("dimensions\minecraft\" + $area.dimensionDir + "\region")
             $deadline = (Get-Date).AddSeconds($AreaSeconds)
             $written = 0
+            $total = 0
             while ((Get-Date) -lt $deadline) {
                 Send-Command $server 'save-all flush' $logPath
-                $saved = Wait-Line 'Saved the game|Saved the world' 90 $logPath
-                $written = Get-WrittenChunks $regionDir $x1 $z1 $x2 $z2
+                $null = Wait-Line 'Saved the game|Saved the world' 90 $logPath
+                $counts = Get-FullChunks $regionDir $x1 $z1 $x2 $z2
+                $written = $counts.full
+                $total = $counts.total
                 if ($written -ge $expected) { break }
-                Start-Sleep -Seconds 2   # (the generation of a whole square takes a few seconds after the first flush)
+                Start-Sleep -Seconds 3   # (the generation of a whole square takes a few seconds after the first flush)
             }
             Send-Command $server ("execute in " + $area.dimensionId + " run forceload remove " + $bx1 + " " + $bz1 + " " + $bx2 + " " + $bz2) $logPath
             $status = if ($written -ge $expected) { 'ok' } else { 'incomplete' }
-            Write-Host ("    {0}: {1}/{2} chunks written" -f $status, $written, $expected)
+            Write-Host ("    {0}: {1}/{2} chunks fully generated ({3} chunks present)" -f $status, $written, $expected, $total)
             $manifest += [pscustomobject]@{
                 name = $area.name; dimension = $area.dimension; dimensionDir = $area.dimensionDir; status = $status
                 biome = $area.what; chunkX = $cx; chunkZ = $cz; blockY = $wy
-                x1 = $x1; z1 = $z1; x2 = $x2; z2 = $z2; expected = $expected; written = $written
+                x1 = $x1; z1 = $z1; x2 = $x2; z2 = $z2; expected = $expected; written = $written; present = $total
                 locate = $found
             }
         }

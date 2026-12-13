@@ -46,6 +46,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -59,13 +60,18 @@ using namespace falcon;
 
 namespace {
 
+// --probe <block>,<cx>,<cz>: where one block sits in that chunk, in the game's world and in Falcon's (see compareChunk).
+// <cz> as `*` prints one summary line per chunk instead of the table of one.
+std::string g_probeBlock;
+int g_probeChunk[2] = {0, 0};
+constexpr int kProbeEveryChunk = std::numeric_limits<int>::min();
+
 // A block state the game has and Falcon's registry does not: kept apart from air, so it can never be counted as a match (and named in the report). Real state ids end far below this
 // (26.3 has about 35,700 states).
 constexpr std::uint16_t kUnknownBase = 0xFF00;
 std::vector<std::string> g_unknownStates;
 std::unordered_map<std::string, std::uint16_t> g_unknownIndex;
 bool isUnknown(Block b) { return stateId(b) >= kUnknownBase; }
-const std::string& unknownText(Block b) { return g_unknownStates[stateId(b) - kUnknownBase]; }
 Block unknownBlock(const std::string& text) {
     const auto it = g_unknownIndex.find(text);
     if (it != g_unknownIndex.end()) return static_cast<Block>(kUnknownBase + it->second);
@@ -188,6 +194,9 @@ struct VanillaChunk {
     std::vector<std::uint16_t> biomeOf;  // per 4x4x4 cell of the world: quartIndex(), a table index into g_biomes
     std::unordered_map<std::string, std::uint64_t> unknown;
     bool hasBiomes = false;
+    int nonAir = 0;                // blocks that are not air, for the decode's sanity check
+    int heightmapMismatches = -1;  // -1: the chunk brought no heightmap; otherwise the columns whose decoded top differs from the game's WORLD_SURFACE
+    bool anyNonAirPalette = false;  // a palette entry that is not air (a void chunk has none, so decoding it as air is right)
 };
 std::vector<std::string> g_biomes;
 std::unordered_map<std::string, std::uint16_t> g_biomeIndex;
@@ -224,7 +233,7 @@ void unpack(const NbtTag* data, int bits, int count, const std::vector<std::uint
     }
 }
 
-bool readVanillaChunk(const NbtTag& rootIn, const BlockRegistry& registry, int minY, int height, VanillaChunk& out) {
+bool readVanillaChunk(const NbtTag& rootIn, const BlockRegistry& registry, int minY, int height, int logicalHeight, int cx, int cz, VanillaChunk& out) {
     const NbtTag* root = &rootIn;
     if (const NbtTag* level = rootIn.get("Level")) root = level;  // (the older, wrapped form)
     const NbtTag* sections = root->get("sections");
@@ -232,11 +241,23 @@ bool readVanillaChunk(const NbtTag& rootIn, const BlockRegistry& registry, int m
     std::fill(out.blocks.begin(), out.blocks.end(), Block::Air);
     out.biomeOf.assign(static_cast<std::size_t>(kQuartCount) * 16, 0);
     out.hasBiomes = false;
+    out.nonAir = 0;
+    out.heightmapMismatches = -1;
+    out.anyNonAirPalette = false;
     const int minSection = minY / 16;      // (-4 for the Overworld, 0 for the Nether and the End)
     const int sectionCount = height / 16;  // (24 / 8)
+    const bool debug = std::getenv("FALCON_COMPARE_DEBUG") != nullptr;
     for (const NbtTag& s : sections->items) {
         const int sy = static_cast<int>(s.getInt("Y")) - minSection;
         if (sy < 0 || sy >= sectionCount) continue;
+        if (debug) {
+            const NbtTag* st = s.get("block_states");
+            const NbtTag* pal = st != nullptr ? st->get("palette") : nullptr;
+            const NbtTag* dat = st != nullptr ? st->get("data") : nullptr;
+            std::fprintf(stderr, "[decode] chunk %d,%d section Y=%lld sy=%d states=%d palette=%zu data=%zu first='%s'\n", cx, cz,
+                         static_cast<long long>(s.getInt("Y")), sy, st != nullptr ? 1 : 0, pal != nullptr ? pal->items.size() : 0,
+                         dat != nullptr ? dat->numbers.size() : 0, pal != nullptr && !pal->items.empty() ? stateText(pal->items[0]).c_str() : "");
+        }
         const int worldY0 = minY + sy * 16;
         if (const NbtTag* states = s.get("block_states")) {
             const NbtTag* paletteTag = states->get("palette");
@@ -247,9 +268,11 @@ bool readVanillaChunk(const NbtTag& rootIn, const BlockRegistry& registry, int m
                     const std::string text = stateText(entry);
                     if (const auto parsed = registry.parse(text)) {
                         palette.push_back(stateId(*parsed));
+                        if (!registry.isAir(*parsed)) out.anyNonAirPalette = true;
                     } else {
                         ++out.unknown[text];
                         palette.push_back(stateId(unknownBlock(text)));
+                        out.anyNonAirPalette = true;
                     }
                 }
                 int bits = 4;
@@ -282,6 +305,50 @@ bool readVanillaChunk(const NbtTag& rootIn, const BlockRegistry& registry, int m
             }
         }
     }
+    for (const Block b : out.blocks) {
+        if (!registry.isAir(b)) ++out.nonAir;
+    }
+    // The game's own heightmap is an independent copy of the terrain's surface: if the blocks decoded correctly, every column's top non-air block must be exactly where the
+    // game says it is. A chunk whose decode disagrees is not compared at all - a wrong decode makes every percentage meaningless.
+    if (const NbtTag* maps = root->get("Heightmaps")) {
+        if (const NbtTag* surface = maps->get("WORLD_SURFACE"); surface != nullptr && !surface->numbers.empty()) {
+            int bits = 1;
+            while ((1 << bits) < height + 1) ++bits;  // (the chunk's own height: 9 for both the 384-tall Overworld and the 256-tall Nether/End)
+            const int perLong = 64 / bits;
+            const std::uint64_t mask = (1ull << bits) - 1;
+            int mismatches = 0;
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    int top = std::min(minY + height - 1, minY + logicalHeight - 1);  // (the heightmap ignores blocks above the logical height)
+                    while (top >= minY && registry.isAir(out.blocks[static_cast<std::size_t>(top - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)])) --top;
+                    const int column = x + 16 * z;
+                    const std::size_t word = static_cast<std::size_t>(column / perLong);
+                    if (word >= surface->numbers.size()) { ++mismatches; continue; }
+                    const int stored = static_cast<int>((static_cast<std::uint64_t>(surface->numbers[word]) >> ((column % perLong) * bits)) & mask);
+                    const int expectedTop = minY + stored - 1;  // (the first free block is the top block + 1)
+                    if ((stored == 0 && top >= minY) || (stored != 0 && top != expectedTop)) ++mismatches;
+                }
+            }
+            out.heightmapMismatches = mismatches;
+        }
+    }
+    if (out.heightmapMismatches > 26) {  // more than a tenth of the columns disagree: not a fluid that moved, a wrong read
+        std::fprintf(stderr, "[compare] WARNING chunk %d,%d: the decoded blocks disagree with the game's own heightmap in %d of 256 columns; not compared\n", cx, cz, out.heightmapMismatches);
+        return false;
+    }
+    if (out.nonAir == 0) {
+        if (out.anyNonAirPalette) {
+            std::fprintf(stderr, "[compare] WARNING chunk %d,%d: its palette holds blocks but the decode found none; not compared\n", cx, cz);
+            return false;
+        }
+        return true;  // (the End's void: every palette is air, so decoding to air is right and the chunk compares as all air)
+    }
+    const int volume = height * 256;
+    if (out.heightmapMismatches < 0 && height == 384 && out.nonAir < volume * 30 / 100) {
+        std::fprintf(stderr, "[compare] WARNING chunk %d,%d: decoded as %d non-air blocks of %d, with no heightmap to check it; not compared\n", cx, cz, out.nonAir, volume);
+        return false;
+    }
+    if (debug) std::fprintf(stderr, "[decode] chunk %d,%d non-air %d of %d, heightmap mismatches %d\n", cx, cz, out.nonAir, volume, out.heightmapMismatches);
     return true;
 }
 
@@ -395,9 +462,10 @@ private:
     std::vector<int> cache_;
 };
 
-// A block the game has that no Falcon stage ever made: is it a plant (a feature Falcon does not place), a building material (a structure it does not draw), or the rock itself
-// (the terrain base differs)? The names are the game's own, so the report says exactly what is missing.
-Stage guessMissing(const std::string& name) {
+// A block the game has that no Falcon stage ever made: is it a plant (a feature Falcon does not place), a building material (a structure it does not draw), a stone-variant blob
+// (the game's ore_andesite/ore_tuff/ore_clay features, which are placed features and not part of the fill), or the rock itself (the terrain base differs)? The names are the game's
+// own, so the report says exactly what is missing. `y` and the column's top tell a surface block from the same block deep down (the game's `ore_dirt` blob is not the surface rule).
+Stage guessMissing(const std::string& name, int y, int topY) {
     static const std::set<std::string> kFeature = {
         "oak_log", "birch_log", "spruce_log", "jungle_log", "acacia_log", "dark_oak_log", "mangrove_log", "cherry_log", "pale_oak_log", "crimson_stem", "warped_stem",
         "oak_leaves", "birch_leaves", "spruce_leaves", "jungle_leaves", "acacia_leaves", "dark_oak_leaves", "mangrove_leaves", "cherry_leaves", "azalea_leaves", "flowering_azalea_leaves",
@@ -424,6 +492,9 @@ Stage guessMissing(const std::string& name) {
         "zombie_head", "creeper_head", "dragon_head", "bookshelf", "chiseled_bookshelf", "decorated_pot", "flower_pot", "potted_oak_sapling"};
     if (kFeature.count(name) != 0) return Stage::Feature;
     if (kStructure.count(name) != 0) return Stage::Structure;
+    // These have two homes in the game's data: the surface rules put them just under the grass, and the ore_* placed features fill blobs with them deep down.
+    static const std::set<std::string> kBoth = {"dirt", "gravel", "clay", "moss_block", "andesite", "diorite", "granite", "tuff"};
+    if (kBoth.count(name) != 0) return y >= topY - 6 ? Stage::Surface : Stage::Feature;
     if (name.find("_stairs") != std::string::npos || name.find("_slab") != std::string::npos || name.find("_fence") != std::string::npos ||
         name.find("_door") != std::string::npos || name.find("_trapdoor") != std::string::npos || name.find("_wall") != std::string::npos ||
         name.find("_pane") != std::string::npos || name.find("_carpet") != std::string::npos || name.find("_bricks") != std::string::npos ||
@@ -470,8 +541,31 @@ public:
         generator_ = worldgen::OverworldGenerator::create(dataRoot, registry, seed, error, options);
         if (!generator_) return;
         const worldgen::NoiseSettings& settings = generator_->router().settings();
-        minY_ = settings.minY;
-        height_ = settings.height;
+        genMinY_ = settings.minY;
+        genHeight_ = settings.height;
+        // The dimension's own height, not the noise settings': the Nether and the End generate rock in y 0..127 but their chunk is 256 tall (the Nether's roof is at 255) and
+        // their heightmaps are stored at the chunk's height with a logical cap. The compared volume is the dimension's; the generator's range is only what it fills.
+        static constexpr const char* kDimensionFiles[3] = {"overworld", "the_nether", "the_end"};
+        minY_ = 0;
+        height_ = kWorldHeight;
+        logicalHeight_ = kWorldHeight;
+        worldgen::JsonValue dimensionJson;
+        std::string jsonError;
+        if (worldgen::parseJsonFile(dataRoot / "data" / "minecraft" / "dimension_type" / (std::string(kDimensionFiles[dimension]) + ".json"), dimensionJson, jsonError)) {
+            const auto read = [&](const char* key, int& into) {
+                if (const worldgen::JsonValue* v = dimensionJson.find(key); v != nullptr && v->isNumber()) {
+                    std::int32_t n = 0;
+                    if (v->toInt(n)) into = n;
+                }
+            };
+            read("min_y", minY_);
+            read("height", height_);
+            read("logical_height", logicalHeight_);
+        } else {
+            std::fprintf(stderr, "[compare] %s: no dimension_type/%s.json (%s); comparing y %d..%d\n", kDimensionFiles[dimension], kDimensionFiles[dimension], jsonError.c_str(), minY_,
+                         minY_ + height_ - 1);
+        }
+        logicalHeight_ = std::clamp(logicalHeight_, 1, height_);
         if (dimension == 0) {
             const worldgen::OverworldGenerator* self = generator_.get();
             auto carver = std::make_shared<const worldgen::Underground>(registry, seed);
@@ -497,6 +591,9 @@ public:
     [[nodiscard]] const char* dimensionName() const { return dimension_ == 0 ? "overworld" : (dimension_ == 1 ? "nether" : "end"); }
     [[nodiscard]] int minY() const { return minY_; }
     [[nodiscard]] int height() const { return height_; }
+    [[nodiscard]] int logicalHeight() const { return logicalHeight_; }
+    [[nodiscard]] int genMinY() const { return genMinY_; }
+    [[nodiscard]] int genHeight() const { return genHeight_; }
 
     void compareChunk(int cx, int cz, const VanillaChunk& vanilla, ChunkStats& stats);
     [[nodiscard]] const Names& chunkNames() const { return names_; }
@@ -509,8 +606,11 @@ private:
     const BlockRegistry& registry_;
     std::int64_t seed_ = 0;
     int dimension_ = 0;
-    int minY_ = kMinY;
-    int height_ = kWorldHeight;
+    int minY_ = kMinY;            // the dimension_type's, what is compared
+    int height_ = kWorldHeight;   // the dimension_type's, what is compared
+    int logicalHeight_ = kWorldHeight;  // the heightmap's cap (the Nether's roof at 255 is above its logical 128)
+    int genMinY_ = kMinY;         // the noise settings': what the generator fills
+    int genHeight_ = kWorldHeight;
     bool ready_ = false;
     std::unique_ptr<worldgen::OverworldGenerator> generator_;
     std::shared_ptr<const Features> features_;
@@ -528,9 +628,9 @@ void DimensionCompare::makeStages(int cx, int cz) {
     generator_->generateDense(cx, cz, worldgen::OverworldGenerator::Stage::Fill, fill);
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
-            const Block* column = fill.blocks.data() + static_cast<std::size_t>(height_) * static_cast<std::size_t>(x + 16 * z);
-            for (int ly = 0; ly < height_; ++ly) {
-                stages_[0][static_cast<std::size_t>(minY_ + ly - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)] = column[ly];
+            const Block* column = fill.blocks.data() + static_cast<std::size_t>(genHeight_) * static_cast<std::size_t>(x + 16 * z);
+            for (int ly = 0; ly < genHeight_; ++ly) {
+                stages_[0][static_cast<std::size_t>(genMinY_ + ly - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)] = column[ly];
             }
         }
     }
@@ -538,9 +638,9 @@ void DimensionCompare::makeStages(int cx, int cz) {
     generator_->generateDense(cx, cz, worldgen::OverworldGenerator::Stage::Surface, surface);
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
-            const Block* column = surface.blocks.data() + static_cast<std::size_t>(height_) * static_cast<std::size_t>(x + 16 * z);
-            for (int ly = 0; ly < height_; ++ly) {
-                stages_[1][static_cast<std::size_t>(minY_ + ly - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)] = column[ly];
+            const Block* column = surface.blocks.data() + static_cast<std::size_t>(genHeight_) * static_cast<std::size_t>(x + 16 * z);
+            for (int ly = 0; ly < genHeight_; ++ly) {
+                stages_[1][static_cast<std::size_t>(genMinY_ + ly - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)] = column[ly];
             }
         }
     }
@@ -581,8 +681,9 @@ void DimensionCompare::makeStages(int cx, int cz) {
 }
 
 std::string DimensionCompare::biomeOf(const VanillaChunk& vanilla, int cx, int cz) const {
-    // The biome at the top of the middle column: the ground's biome, which is what a place is named after.
-    int top = minY_ + height_ - 1;
+    // The biome at the top of the middle column: the ground's biome, which is what a place is named after. The heightmap's logical cap applies here too (the Nether's roof is
+    // above its logical height and is not the ground the biome names).
+    int top = std::min(minY_ + height_ - 1, minY_ + logicalHeight_ - 1);
     while (top >= minY_ && registry_.isAir(vanilla.blocks[static_cast<std::size_t>(top - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(8 + 16 * 8)])) --top;
     if (vanilla.hasBiomes && top >= minY_) {
         const std::uint16_t id = vanilla.biomeOf[quartIndex(8, top, 8)];
@@ -600,6 +701,16 @@ void DimensionCompare::compareChunk(int cx, int cz, const VanillaChunk& vanilla,
     const int n = static_cast<int>(stageKinds_.size());
     const int last = n - 1;
     const std::vector<Block>& finalStage = stages_[static_cast<std::size_t>(last)];
+    // The top of the game's ground in each column, to tell a block that belongs at the surface from the same block deep down (capped at the logical height: the Nether's roof
+    // lies above it and is not ground).
+    std::array<int, 256> topY{};
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            int top = std::min(minY_ + height_ - 1, minY_ + logicalHeight_ - 1);
+            while (top >= minY_ && registry_.isAir(vanilla.blocks[static_cast<std::size_t>(top - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)])) --top;
+            topY[static_cast<std::size_t>(x + 16 * z)] = top;
+        }
+    }
     for (int y = minY_; y < minY_ + height_; ++y) {
         for (int z = 0; z < 16; ++z) {
             for (int x = 0; x < 16; ++x) {
@@ -625,9 +736,58 @@ void DimensionCompare::compareChunk(int cx, int cz, const VanillaChunk& vanilla,
                 std::array<int, 5> names{};
                 for (int k = 0; k < n; ++k) names[static_cast<std::size_t>(k)] = names_.of(stages_[static_cast<std::size_t>(k)][at]);
                 const std::optional<Stage> measured = attributeBlock(vn, names, n, stageKinds_);
-                const Stage cause = measured ? *measured : guessMissing(names_.text(vn));
+                const int columnTop = topY[static_cast<std::size_t>(x + 16 * z)];
+                Stage cause = measured ? *measured : guessMissing(names_.text(vn), y, columnTop);
+                // A cave the game has and Falcon does not shows as "the fill or the surface kept its rock" - the rock is there because no carver took it. Blame the carver when
+                // the game's air is well under the ground, whichever stage last made the rock, and keep it on the terrain where the column's top itself is wrong.
+                if (measured && (cause == Stage::Terrain || cause == Stage::Surface) && vn == 0 && y < columnTop - 4) cause = Stage::Carver;
                 ++stats.byStage[static_cast<std::size_t>(cause)];
                 stats.causes[causeKey(static_cast<int>(cause), vn, fn)].add(cx * 16 + x, y, cz * 16 + z);
+            }
+        }
+    }
+    if (!g_probeBlock.empty() && (g_probeChunk[1] == kProbeEveryChunk || (cx == g_probeChunk[0] && cz == g_probeChunk[1]))) {
+        const bool every = g_probeChunk[1] == kProbeEveryChunk;
+        // Where one block sits in the game's chunk and in Falcon's, side by side: the first look at a systemic mismatch (the ore blobs, say) before reading any code.
+        const Block target = registry_.parse(g_probeBlock).value_or(Block::Air);
+        // By name, not by state: the game's leaves carry a distance, its logs an axis, and a probe that asked for the
+        // default state of either would count zero of the game's and every one of Falcon's.
+        const int targetName = names_.of(target);
+        int vc = 0, fc = 0, both = 0;
+        int vlo[3] = {1 << 30, 1 << 30, 1 << 30}, vhi[3] = {-(1 << 30), -(1 << 30), -(1 << 30)};
+        int flo[3] = {1 << 30, 1 << 30, 1 << 30}, fhi[3] = {-(1 << 30), -(1 << 30), -(1 << 30)};
+        double vsum[3] = {0, 0, 0}, fsum[3] = {0, 0, 0};
+        if (!every) std::printf("\n[probe] %s in chunk %d,%d, y %d..%d, per y ('v' the game's, 'f' Falcon's, 'b' both):\n", g_probeBlock.c_str(), cx, cz, minY_, minY_ + height_ - 1);
+        for (int y = minY_; y < minY_ + height_; ++y) {
+            int yv = 0, yf = 0, yb = 0;
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    const std::size_t at = static_cast<std::size_t>(y - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z);
+                    const bool v = names_.of(vanilla.blocks[at]) == targetName, f = names_.of(finalStage[at]) == targetName;
+                    yv += v ? 1 : 0;
+                    yf += f ? 1 : 0;
+                    yb += (v && f) ? 1 : 0;
+                    const std::array<int, 3> pos{cx * 16 + x, y, cz * 16 + z};
+                    for (int k = 0; k < 3; ++k) {
+                        if (v) { vlo[k] = std::min(vlo[k], pos[static_cast<std::size_t>(k)]); vhi[k] = std::max(vhi[k], pos[static_cast<std::size_t>(k)]); vsum[k] += pos[static_cast<std::size_t>(k)]; }
+                        if (f) { flo[k] = std::min(flo[k], pos[static_cast<std::size_t>(k)]); fhi[k] = std::max(fhi[k], pos[static_cast<std::size_t>(k)]); fsum[k] += pos[static_cast<std::size_t>(k)]; }
+                    }
+                }
+            }
+            vc += yv;
+            fc += yf;
+            both += yb;
+            if (!every && yv + yf > 0) std::printf("   y %4d   v %4d  f %4d  b %4d\n", y, yv, yf, yb);
+        }
+        if (every) {
+            std::printf("[probe] chunk %5d,%5d  the game %6d  Falcon %6d  both %6d\n", cx, cz, vc, fc, both);
+        } else {
+            std::printf("[probe] %s: the game %d blocks, Falcon %d, both %d\n", g_probeBlock.c_str(), vc, fc, both);
+            if (vc > 0) {
+                std::printf("[probe]   the game x %d..%d y %d..%d z %d..%d, centre %.1f,%.1f,%.1f\n", vlo[0], vhi[0], vlo[1], vhi[1], vlo[2], vhi[2], vsum[0] / vc, vsum[1] / vc, vsum[2] / vc);
+            }
+            if (fc > 0) {
+                std::printf("[probe]   Falcon   x %d..%d y %d..%d z %d..%d, centre %.1f,%.1f,%.1f\n", flo[0], fhi[0], flo[1], fhi[1], flo[2], fhi[2], fsum[0] / fc, fsum[1] / fc, fsum[2] / fc);
             }
         }
     }
@@ -678,7 +838,7 @@ void printTable(const char* title, const Accum& a, const Names& names, std::size
         if (a.byStage[static_cast<std::size_t>(i)] == 0) continue;
         std::printf("  %s %llu", stageName(static_cast<Stage>(i)), static_cast<unsigned long long>(a.byStage[static_cast<std::size_t>(i)]));
     }
-    std::printf("\n   the biggest causes (blocks, % of the blocks compared, height range, an example):\n");
+    std::printf("\n   the biggest causes (blocks, %% of the blocks compared, height range, an example):\n");
     const std::vector<NamedCause> causes = namedCauses(a.causes, names);
     for (std::size_t i = 0; i < causes.size() && i < top; ++i) printCause(causes[i], a.compared, true);
 }
@@ -694,7 +854,7 @@ std::optional<std::int64_t> seedFromNbt(const NbtTag& tag) {
 }
 
 std::optional<std::int64_t> seedOf(const fs::path& world) {
-    for (const fs::path file : {world / "level.dat", world / "data" / "minecraft" / "world_gen_settings.dat"}) {
+    for (const fs::path& file : {world / "level.dat", world / "data" / "minecraft" / "world_gen_settings.dat"}) {
         std::ifstream in(file, std::ios::binary);
         if (!in) continue;
         const std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -740,10 +900,17 @@ int main(int argc, char** argv) {
             std::array<int, 4> r{};
             if (std::sscanf(argv[++i], "%d,%d,%d,%d", &r[0], &r[1], &r[2], &r[3]) != 4) { std::fputs("--rect wants x1,z1,x2,z2\n", stderr); return 2; }
             rect = r;
+        } else if (a == "--probe" && i + 1 < argc) {
+            char name[96] = {};
+            char zArg[32] = {};
+            if (std::sscanf(argv[++i], "%95[^,],%d,%31s", name, &g_probeChunk[0], zArg) != 3) { std::fputs("--probe wants <block>,<cx>,<cz|*>\n", stderr); return 2; }
+            g_probeChunk[1] = zArg[0] == '*' ? kProbeEveryChunk : std::atoi(zArg);
+            g_probeBlock = name;
         } else if (a == "--help" || a == "-h") {
             std::printf(
                 "falcon_terrain_compare --world <world folder> --seed <n> [--dimension overworld|nether|end|all]\n"
-                "                       [--data <dir>] [--csv <file>] [--top N] [--limit N] [--rect x1,z1,x2,z2]\n\n"
+                "                       [--data <dir>] [--csv <file>] [--top N] [--limit N] [--rect x1,z1,x2,z2]\n"
+                "                       [--probe <block>,<cx>,<cz>]\n\n"
                 "Compares the chunks the game wrote (tools/terrain/gen_reference.ps1) with Falcon's, block for block,\n"
                 "and attributes every difference to the stage of the generator that made it.\n");
             return 0;
@@ -808,13 +975,35 @@ int main(int argc, char** argv) {
 
         Accum total;
         std::map<std::string, Accum> byBiome;
+        std::map<std::string, std::size_t> notFull;  // chunks the game saved but never finished (a structure start, a chunk caught mid-generation)
+        std::size_t unreadable = 0, done = 0, heightmapFew = 0;
+        bool checkedOne = false;
         VanillaChunk vanilla;
-        std::size_t done = 0, skipped = 0;
         for (const ChunkPos& pos : chunks) {
             const auto nbt = regions.chunk(pos.x, pos.z);
-            if (!nbt || !readVanillaChunk(*nbt, *registry, compare.minY(), compare.height(), vanilla)) {
-                ++skipped;
+            if (!nbt) { ++unreadable; continue; }
+            const std::string status = nbt->getString("Status", "minecraft:full");  // (a chunk without a Status is an old, complete one)
+            if (status != "minecraft:full") {
+                ++notFull[status];
                 continue;
+            }
+            if (!readVanillaChunk(*nbt, *registry, compare.minY(), compare.height(), compare.logicalHeight(), pos.x, pos.z, vanilla)) {
+                ++unreadable;
+                continue;
+            }
+            if (vanilla.heightmapMismatches > 0) ++heightmapFew;  // (a few columns: lava or water that moved after the heightmap was made)
+            if (!checkedOne && vanilla.nonAir > 0) {
+                // The decode check the eye can follow: the bottom of the world and the top of a column, as the game's own chunk holds them (and its heightmap agrees).
+                const auto nameAt = [&](int x, int y, int z) -> std::string {
+                    const Block b = vanilla.blocks[static_cast<std::size_t>(y - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)];
+                    return registry->isAir(b) ? "air" : registry->type(b).name;
+                };
+                int topY = std::min(compare.minY() + compare.height() - 1, compare.minY() + compare.logicalHeight() - 1);
+                while (topY >= compare.minY() && registry->isAir(vanilla.blocks[static_cast<std::size_t>(topY - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(8 + 16 * 8)])) --topY;
+                std::printf("[compare] decode check, chunk %d,%d (%s): non-air %.1f %%; bottom %s; column (8,8) top y=%d %s; heightmap agrees on %d of 256 columns\n",
+                            pos.x, pos.z, status.c_str(), 100.0 * static_cast<double>(vanilla.nonAir) / static_cast<double>(compare.height() * 256),
+                            nameAt(0, compare.minY(), 0).c_str(), topY, nameAt(8, topY, 8).c_str(), 256 - std::max(0, vanilla.heightmapMismatches));
+                checkedOne = true;
             }
             ChunkStats stats;
             compare.compareChunk(pos.x, pos.z, vanilla, stats);
@@ -853,8 +1042,14 @@ int main(int argc, char** argv) {
                 csv << '\n';
             }
         }
-        std::printf("\n[compare] %s: %zu chunks compared, %zu not readable\n", compare.dimensionName(), done, skipped);
-        printTable((std::string(compare.dimensionName()) + " (all chunks)").c_str(), total, names, top);
+        std::printf("\n[compare] %s: %zu chunks compared, %zu unreadable", compare.dimensionName(), done, unreadable);
+        if (heightmapFew > 0) std::printf(", %zu compared with a few heightmap columns changed after the map was made", heightmapFew);
+        if (!notFull.empty()) {
+            std::printf(", and skipped as not fully generated:");
+            for (const auto& [status, count] : notFull) std::printf(" %s %zu", status.c_str(), count);
+        }
+        std::printf("\n");
+        printTable((std::string(compare.dimensionName()) + " (all chunks)").c_str(), total, names, std::max<std::size_t>(top, 20));
         if (byBiome.size() > 1) {
             std::printf("\n== %s by biome\n", compare.dimensionName());
             for (const auto& [biome, acc] : byBiome) {
@@ -871,6 +1066,6 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (dimensionChoice < 0) printTable("every dimension", allDimensions, names, top);
+    if (dimensionChoice < 0) printTable("every dimension", allDimensions, names, std::max<std::size_t>(top, 20));
     return 0;
 }

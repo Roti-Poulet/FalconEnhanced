@@ -156,6 +156,8 @@ target_link_libraries(falcon_feature_probe PRIVATE falcon::core falcon_warnings)
 # block, every difference attributed to the stage of the generator that made it (tools/terrain/compare.cpp).
 add_executable(falcon_terrain_compare EXCLUDE_FROM_ALL ../tools/terrain/compare.cpp)
 target_link_libraries(falcon_terrain_compare PRIVATE falcon::core falcon_warnings)
+# It reads the region files itself, which means stb_image's zlib (stbi_zlib_decode_malloc).
+target_include_directories(falcon_terrain_compare PRIVATE "${stb_image_SOURCE_DIR}")
 
 # The resource packs a server sends: the packets that carry them, the SHA-1 a download is checked by, and the pack stack they go on
 # (no network and no graphics card).
