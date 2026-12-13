@@ -66,6 +66,13 @@ std::string g_probeBlock;
 int g_probeChunk[2] = {0, 0};
 constexpr int kProbeEveryChunk = std::numeric_limits<int>::min();
 
+// --caves <cx>,<cz>: the caves the game has and Falcon does not, as the shapes they make. A carver's tunnel is a long,
+// thin, branching tube; a noise cave (the density function's cheese and spaghetti) is a rounded room of a different scale.
+// Printing them as connected pieces with their boxes is the first question to ask of a "the game has a cave, we do not"
+// difference: which of the two made it.
+int g_caveChunk[2] = {0, 0};
+bool g_caves = false;
+
 // A block state the game has and Falcon's registry does not: kept apart from air, so it can never be counted as a match (and named in the report). Real state ids end far below this
 // (26.3 has about 35,700 states).
 constexpr std::uint16_t kUnknownBase = 0xFF00;
@@ -600,6 +607,8 @@ public:
     [[nodiscard]] int genHeight() const { return genHeight_; }
 
     void compareChunk(int cx, int cz, const VanillaChunk& vanilla, ChunkStats& stats);
+    // --caves: the missing caves of one chunk, as connected pieces (see g_caves).
+    void dumpCaves(int cx, int cz, const VanillaChunk& vanilla, const std::vector<Block>& ours, const std::array<int, 256>& topY);
     [[nodiscard]] const Names& chunkNames() const { return names_; }
 
 private:
@@ -811,6 +820,123 @@ void DimensionCompare::compareChunk(int cx, int cz, const VanillaChunk& vanilla,
             }
         }
     }
+    if (g_caves && cx == g_caveChunk[0] && cz == g_caveChunk[1]) dumpCaves(cx, cz, vanilla, finalStage, topY);
+}
+
+// The caves of one chunk: the game's air under the ground that Falcon fills with rock, grouped into connected pieces. A
+// carver's tunnel is long and thin and branches; a noise cave is a rounded room at the noise's own scale, and the two read
+// very differently in a slice.
+void DimensionCompare::dumpCaves(int cx, int cz, const VanillaChunk& vanilla, const std::vector<Block>& ours, const std::array<int, 256>& topY) {
+    const std::size_t volume = static_cast<std::size_t>(kWorldHeight) * 256;
+    std::vector<char> seen(volume, 0);
+    const auto indexOf = [](int x, int y, int z) {
+        return static_cast<std::size_t>(y - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z);
+    };
+    // "Missing" is the game's air where Falcon has rock, under the ground of that column (the air above it is the sky).
+    std::uint64_t vanillaAir = 0, ourAir = 0, missing = 0;
+    std::uint64_t missingFluid = 0, missingSolid = 0;  // (the game's air where Falcon has water or lava, and where it has rock)
+    std::vector<char> isMissing(volume, 0);
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            const int top = std::min(minY_ + logicalHeight_ - 1, topY[static_cast<std::size_t>(x + 16 * z)]);
+            for (int y = minY_; y < top; ++y) {
+                const std::size_t at = indexOf(x, y, z);
+                const bool v = registry_.isAir(vanilla.blocks[at]), o = registry_.isAir(ours[at]);
+                vanillaAir += v ? 1 : 0;
+                ourAir += o ? 1 : 0;
+                if (v && !o) {
+                    ++missing;
+                    if (registry_.state(ours[at]).has(kStateLiquid)) ++missingFluid;
+                    else ++missingSolid;
+                    isMissing[at] = 1;
+                }
+            }
+        }
+    }
+    struct Piece {
+        std::uint64_t size = 0;
+        int lo[3] = {1 << 30, 1 << 30, 1 << 30}, hi[3] = {-(1 << 30), -(1 << 30), -(1 << 30)};
+    };
+    std::vector<Piece> pieces;
+    std::vector<std::size_t> stack;
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            for (int y = minY_; y < minY_ + height_; ++y) {
+                const std::size_t start = indexOf(x, y, z);
+                if (!isMissing[start] || seen[start]) continue;
+                Piece piece;
+                stack.assign(1, start);
+                seen[start] = 1;
+                while (!stack.empty()) {
+                    const std::size_t at = stack.back();
+                    stack.pop_back();
+                    // Decode x, y, z back from the index.
+                    const std::size_t plane = at / static_cast<std::size_t>(kWorldHeight);
+                    const int iy = static_cast<int>(at % static_cast<std::size_t>(kWorldHeight)) + kMinY;
+                    const int ix = static_cast<int>(plane) & 15, iz = static_cast<int>(plane) >> 4;
+                    ++piece.size;
+                    const int t[3] = {cx * 16 + ix, iy, cz * 16 + iz};
+                    for (int k = 0; k < 3; ++k) {
+                        piece.lo[k] = std::min(piece.lo[k], t[k]);
+                        piece.hi[k] = std::max(piece.hi[k], t[k]);
+                    }
+                    const int nx[6] = {ix - 1, ix + 1, ix, ix, ix, ix};
+                    const int ny[6] = {iy, iy, iy - 1, iy + 1, iy, iy};
+                    const int nz[6] = {iz, iz, iz, iz, iz - 1, iz + 1};
+                    for (int d = 0; d < 6; ++d) {
+                        if (nx[d] < 0 || nx[d] > 15 || nz[d] < 0 || nz[d] > 15 || ny[d] < minY_ || ny[d] >= minY_ + height_) continue;
+                        const std::size_t next = indexOf(nx[d], ny[d], nz[d]);
+                        if (!isMissing[next] || seen[next]) continue;
+                        seen[next] = 1;
+                        stack.push_back(next);
+                    }
+                }
+                pieces.push_back(piece);
+            }
+        }
+    }
+    std::sort(pieces.begin(), pieces.end(), [](const Piece& a, const Piece& b) { return a.size > b.size; });
+    // What each of Falcon's stages leaves as air under the ground, next to the game's: the fill and the surface are the
+    // density function's caves (the noise), the carved stage adds the carvers'. If the game has caves the fill and the
+    // carvers both miss, the noise cave is the difference; if only the carved stage is short, it is the carver.
+    std::array<std::uint64_t, 5> airByStage{};
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            const int top = std::min(minY_ + logicalHeight_ - 1, topY[static_cast<std::size_t>(x + 16 * z)]);
+            for (int y = minY_; y < top; ++y) {
+                const std::size_t at = indexOf(x, y, z);
+                for (std::size_t k = 0; k < stages_.size() && k < airByStage.size(); ++k) airByStage[k] += registry_.isAir(stages_[k][at]) ? 1 : 0;
+            }
+        }
+    }
+    std::printf("\n[caves] chunk %d,%d: the game has %llu cave blocks under the ground, Falcon %llu; %llu of the game's are rock for us (%llu water or lava, %llu stone), in %zu piece(s)\n",
+                cx, cz, static_cast<unsigned long long>(vanillaAir), static_cast<unsigned long long>(ourAir), static_cast<unsigned long long>(missing),
+                static_cast<unsigned long long>(missingFluid), static_cast<unsigned long long>(missingSolid), pieces.size());
+    std::printf("[caves]   Falcon's stages, air under the ground: fill %llu, surface %llu, carved %llu, features %llu, structures %llu\n",
+                static_cast<unsigned long long>(airByStage[0]), static_cast<unsigned long long>(airByStage[1]), static_cast<unsigned long long>(airByStage[2]),
+                static_cast<unsigned long long>(airByStage[3]), static_cast<unsigned long long>(airByStage[4]));
+    for (std::size_t i = 0; i < pieces.size() && i < 8; ++i) {
+        const Piece& p = pieces[i];
+        const int dx = p.hi[0] - p.lo[0] + 1, dy = p.hi[1] - p.lo[1] + 1, dz = p.hi[2] - p.lo[2] + 1;
+        std::printf("[caves]   piece %zu: %llu blocks, x %d..%d (%d) y %d..%d (%d) z %d..%d (%d)\n", i, static_cast<unsigned long long>(p.size), p.lo[0], p.hi[0], dx, p.lo[1],
+                    p.hi[1], dy, p.lo[2], p.hi[2], dz);
+    }
+    // A slice through the biggest piece: '#' the game's cave that Falcon fills, 'o' a cave both have, '.' rock.
+    if (!pieces.empty()) {
+        const Piece& p = pieces.front();
+        const int midZ = static_cast<int>((p.lo[2] + p.hi[2]) / 2) - cz * 16;
+        std::printf("[caves] slice at z = %d (the biggest piece), y %d..%d top down:\n", cz * 16 + midZ, p.lo[1] - 2, p.hi[1] + 2);
+        for (int y = p.hi[1] + 2; y >= p.lo[1] - 2; --y) {
+            if (y < minY_ || y >= minY_ + height_) continue;
+            std::printf("[caves] %4d ", y);
+            for (int x = 0; x < 16; ++x) {
+                const std::size_t at = indexOf(x, y, midZ);
+                const bool v = registry_.isAir(vanilla.blocks[at]), o = registry_.isAir(ours[at]);
+                std::printf("%c", v && !o ? '#' : (v ? 'o' : '.'));
+            }
+            std::printf("\n");
+        }
+    }
 }
 
 // ---- the report ---------------------------------------------------------------------------------------------------------------------------------------------------
@@ -933,6 +1059,9 @@ int main(int argc, char** argv) {
             if (std::sscanf(argv[++i], "%95[^,],%d,%31s", name, &g_probeChunk[0], zArg) != 3) { std::fputs("--probe wants <block>,<cx>,<cz|*>\n", stderr); return 2; }
             g_probeChunk[1] = zArg[0] == '*' ? kProbeEveryChunk : std::atoi(zArg);
             g_probeBlock = name;
+        } else if (a == "--caves" && i + 1 < argc) {
+            if (std::sscanf(argv[++i], "%d,%d", &g_caveChunk[0], &g_caveChunk[1]) != 2) { std::fputs("--caves wants <cx>,<cz>\n", stderr); return 2; }
+            g_caves = true;
         } else if (a == "--help" || a == "-h") {
             std::printf(
                 "falcon_terrain_compare --world <world folder> --seed <n> [--dimension overworld|nether|end|all]\n"

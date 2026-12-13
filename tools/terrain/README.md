@@ -99,6 +99,13 @@ falcon_terrain_compare ... --rect -149,29,-141,37 --probe granite,-145,'*'      
 has, how many Falcon has and how many they share, plus both bounding boxes and centres; `<cz>` as `*` prints one summary line per compared chunk instead. It compares by block
 name, not by state, so leaves and logs (which carry a distance and an axis) are not counted as nothing.
 
+`--caves <cx>,<cz>` is the same question for the caves the game has and Falcon fills with rock. It splits the missing blocks into water/lava and stone (our aquifer against our
+cave), prints what each of Falcon's stages leaves as air under the ground (the fill is the noise caves, the carved stage adds the carvers'), groups the missing blocks into
+connected pieces with their boxes, and draws a slice through the biggest: a carver's tunnel is long and thin, a noise cave is a rounded room. Measured with it on seed 12345: in a
+plains chunk most of the deficit is water where the game has air (aquifers) while under a mountain it is stone, one piece spanning the whole chunk at y -51..-14; setting the
+data's `cave_cheese` noise to a constant in a scratch copy of the data drops that chunk's Falcon cave count from 2604 to 519, and doing the same to `cave_layer` raises it to 6487,
+so both cave terms are alive and the difference is in their values, not their presence.
+
 Two switches on the *client's* side help the same way while a feature is being tracked down, both read from the environment:
 
 * `FALCON_FEATURE_INDEX=<part of a placed feature's id>=<n>` places that feature as if its position in its step's sorted list were `n`. That position is what
