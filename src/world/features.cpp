@@ -862,12 +862,16 @@ int FeatureWorld::height(int kind, int x, int z) const {
 }
 
 worldgen::BiomeId FeatureWorld::biomeAt(int x, int y, int z) const {
-    // BiomeManager.getBiome: the quart the position falls in (the game caches by quart too, see biomeQuarts_).
-    const std::int64_t key = (static_cast<std::int64_t>(x >> 2) & 0x3FFFFFF) | ((static_cast<std::int64_t>(y >> 2) & 0xFFFF) << 26) |
-                             ((static_cast<std::int64_t>(z >> 2) & 0x3FFFFFF) << 42);
+    // BiomeManager.getBiome: the quart the position falls in, with its fuzz, and the noise biome of that quart. The cache
+    // is keyed by the *fuzzed* quart, not by x >> 2: the fuzz picks among the eight quarts around the position using the
+    // position's low bits, so two positions of one 4x4 column can land in different quarts (and the cached answer for the
+    // other one was then wrong -- a tree's `biome` filter read a neighbour's biome near a border).
+    const worldgen::BiomeSource::QuartPos quart = generator_.biomeSource().zoom(x, y, z);
+    const std::int64_t key = (static_cast<std::int64_t>(quart.x) & 0xFFFFFF) | ((static_cast<std::int64_t>(quart.y) & 0xFFFF) << 24) |
+                             ((static_cast<std::int64_t>(quart.z) & 0xFFFFFF) << 40);
     const auto it = biomeQuarts_.find(key);
     if (it != biomeQuarts_.end()) return it->second;
-    const worldgen::BiomeId biome = generator_.biomeAt(x, y, z);
+    const worldgen::BiomeId biome = generator_.biomeSource().noiseBiome(quart.x, quart.y, quart.z);
     biomeQuarts_.emplace(key, biome);
     return biome;
 }
