@@ -2,8 +2,10 @@
 // game's own decoration without starting the game: the same chunk here and in a world the game made (--compare-vanilla)
 // is a diff, not an argument.
 //
-//   falcon_feature_probe [--seed S] [--chunk X Z] [--steps] [--logs] [--above Y] [--map N] [--find NAME] [--ores]
+//   falcon_feature_probe [--dim overworld|nether|end] [--seed S] [--chunk X Z] [--steps] [--logs] [--above Y] [--map N] [--find NAME] [--ores]
 //
+//   --dim     which dimension's generator and biome features to probe (the Nether's and the End's are the game's own
+//             placed features too now: --dim nether --find glowstone, --dim end --find chorus)
 //   --steps   what every GenerationStep.Decoration step tried and placed (and the features this port does not draw yet)
 //   --logs    every log column of the chunk: the trunk's place and its height (a tree that moved shows here first)
 //   --above Y blocks at or above Y, counted by name (what the chunk grows; Y defaults to the chunk's own surface)
@@ -14,8 +16,8 @@
 #include "falcon/assets/asset_locator.hpp"
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
-#include "falcon/world/decoration.hpp"
 #include "falcon/world/features.hpp"
+#include "falcon/worldgen/nether_carver.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
 #include <algorithm>
@@ -31,6 +33,7 @@ namespace fs = std::filesystem;
 int main(int argc, char** argv) {
     std::int64_t seed = 12345;
     int cx = 0, cz = 0;
+    std::string dim = "overworld";
     bool steps = false, logs = false, map = false;
     int mapSize = 0;
     int aboveY = 1 << 30;
@@ -39,6 +42,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--seed" && i + 1 < argc) seed = std::strtoll(argv[++i], nullptr, 10);
+        else if (a == "--dim" && i + 1 < argc) dim = argv[++i];
         else if (a == "--chunk" && i + 2 < argc) {
             cx = std::atoi(argv[++i]);
             cz = std::atoi(argv[++i]);
@@ -63,7 +67,7 @@ int main(int argc, char** argv) {
             map = true;
             mapSize = std::atoi(argv[++i]);
         } else {
-            std::fputs("usage: falcon_feature_probe [--seed S] [--chunk X Z] [--steps] [--logs] [--above Y] [--map N] [--find NAME]... [--ores]\n", stderr);
+            std::fputs("usage: falcon_feature_probe [--dim overworld|nether|end] [--seed S] [--chunk X Z] [--steps] [--logs] [--above Y] [--map N] [--find NAME]... [--ores]\n", stderr);
             return 2;
         }
     }
@@ -86,19 +90,35 @@ int main(int argc, char** argv) {
         return 1;
     }
     falcon::installBlockRegistry(registry);
-    auto generator = falcon::worldgen::OverworldGenerator::create(root, *registry, seed, error);
+    falcon::worldgen::GeneratorOptions options;
+    if (dim == "nether") {
+        options.noiseSettings = "minecraft:nether";
+        options.biomePreset = "minecraft:nether";
+    } else if (dim == "end") {
+        options.noiseSettings = "minecraft:end";
+        options.biomePreset = "minecraft:the_end";
+    } else if (dim != "overworld") {
+        std::fprintf(stderr, "unknown dimension '%s' (overworld, nether or end)\n", dim.c_str());
+        return 2;
+    }
+    auto generator = falcon::worldgen::OverworldGenerator::create(root, *registry, seed, error, options);
     if (!generator) {
         std::fprintf(stderr, "generator: %s\n", error.c_str());
         return 1;
     }
-    const falcon::Decorator decorator(*generator, *registry, seed, root);
-    const falcon::Features* features = decorator.features();
+    if (dim == "nether") {  // (the Nether's caves, as the game session adds them before the decoration)
+        auto carver = std::make_shared<const falcon::worldgen::NetherCarver>(*registry, seed);
+        generator->setChunkStage([carver](std::vector<falcon::Block>& blocks, int x, int z) { carver->apply(blocks, x, z); });
+    }
+    // The game's placed-feature table of this dimension (its biome source lists only its own biomes, which is what
+    // FeatureSorter numbers the seeds by).
+    const std::shared_ptr<const falcon::Features> features = falcon::Features::load(*generator, *registry, root, error);
     if (features == nullptr) {
-        std::fputs("the game's feature data was not read (the decoration would grow nothing)\n", stderr);
+        std::fprintf(stderr, "the game's feature data was not read (%s)\n", error.c_str());
         return 1;
     }
-    std::printf("feature probe: seed %lld, placed features read %zu, not drawn yet %zu\n", static_cast<long long>(seed), features->placedFeatureNames().size(),
-                features->unsupportedFeatureNames().size());
+    std::printf("feature probe: %s, seed %lld, placed features read %zu, not drawn yet %zu\n", dim.c_str(), static_cast<long long>(seed),
+                features->placedFeatureNames().size(), features->unsupportedFeatureNames().size());
 
     const int chunks = map ? std::max(1, mapSize) : 1;
     std::map<std::string, long> above;       // block name -> count, over every chunk probed
