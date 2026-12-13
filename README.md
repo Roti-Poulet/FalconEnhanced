@@ -718,6 +718,13 @@ Incompatible packs show the red warning row but selecting one skips the game's c
 dialog; pack overlays and `pack.mcmeta` filters are not read; dropping files onto the window to add
 packs is still to do. Only `en_us` exists (no language picker).
 
+## Contributing
+
+Issues and pull requests are welcome; [`CONTRIBUTING.md`](CONTRIBUTING.md) says what a change has to
+clear (the check suite green, warnings at zero, both the Windows and the Linux build), how to check
+world-generation changes against the real game with [`tools/terrain/`](tools/terrain/README.md), and
+what is never committed here (game assets, extracted data tables, personal paths).
+
 ## License
 
 Falcon is licensed under the [Apache License, Version 2.0](LICENSE). It contains no Minecraft assets or game code: it reads the files of a copy of
