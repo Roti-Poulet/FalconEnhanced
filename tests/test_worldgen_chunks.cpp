@@ -3,6 +3,7 @@
 
 #include "falcon/world/decoration.hpp"
 #include "falcon/world/features.hpp"
+#include "../src/world/features_internal.hpp"
 #include "falcon/worldgen/lod_surface.hpp"
 #include "falcon/worldgen/structure_jigsaw.hpp"
 #include "falcon/worldgen/structure_template.hpp"
@@ -203,6 +204,36 @@ void testVillageJigsaw(const GameData& gd, const falcon::BlockRegistry& registry
         CHECK(!village.blocks.empty());
         std::printf("  %s: %d pieces, %zu blocks\n", kind + 10, village.pieces, village.blocks.size());
     }
+}
+
+void testFluidPredicates(const GameData& gd, const falcon::BlockRegistry& registry, const OverworldGenerator& gen) {
+    using namespace falcon::features;
+    using nlohmann::json;
+    std::string error;
+    const auto features = falcon::Features::load(gen, registry, gd.root, error);
+    CHECK(features != nullptr);
+    if (!features) return;
+    const auto& impl = features->impl();
+    ChunkExtras extras;
+    falcon::Chunk chunk;
+    FeatureWorld world(chunk, 0, 0, extras, gen, registry);
+    DecorationRandom random(42);
+    Context context{world, random, gen, registry, *impl.support, *impl.tags, impl};
+    const auto matches = [&](const json& fluids, const char* state) {
+        world.set(1, 64, 1, registry.parse(state).value());
+        const auto predicate = parsePredicate({{"type", "minecraft:matching_fluids"}, {"fluids", fluids}, {"offset", {0, -1, 0}}});
+        return testPredicate(predicate, context, 1, 65, 1);
+    };
+    CHECK(matches("minecraft:water", "water[level=0]"));
+    CHECK(matches("minecraft:water", "oak_slab[waterlogged=true]"));
+    CHECK(!matches("minecraft:water", "water[level=1]"));
+    CHECK(matches({"minecraft:water", "minecraft:flowing_water"}, "water[level=8]"));
+    CHECK(!matches({"minecraft:water", "minecraft:flowing_water"}, "lava"));
+    CHECK(matches("minecraft:flowing_lava", "lava[level=2]"));
+    CHECK(!matches("minecraft:flowing_lava", "lava[level=0]"));
+    CHECK(matches("minecraft:lava", "lava[level=0]"));
+    CHECK(matches("minecraft:empty", "stone"));
+    CHECK(!matches("minecraft:empty", "water"));
 }
 
 // The carvers and the ores: caves cut into the rock and join across chunk borders, lava lies at the bottom of them, and the ores (the game's own ore placed
@@ -478,6 +509,7 @@ int main() {
                 } else {
                     std::printf("  generator created in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
                     testPrimitives(*gen, *registry);
+                    testFluidPredicates(gd, *registry, *gen);
                     testJungleTrees(gd, *registry);
                     Truth truth;
                     if (!std::filesystem::exists(testDataPath("chunks_seed12345.bin"))) {

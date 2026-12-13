@@ -324,6 +324,19 @@ BlockPredicate parsePredicate(const nlohmann::json& j, const HeightBounds& bound
         out.kind = BlockPredicate::Kind::AlwaysTrue;
     } else if (type == "minecraft:matching_fluids" || type == "minecraft:fluid_match") {
         out.kind = BlockPredicate::Kind::MatchingFluids;
+        const auto fluids = j.find(type == "minecraft:fluid_match" ? "fluid" : "fluids");
+        if (fluids != j.end()) {
+            // A holder set can be one id or a list. A source and its flowing variant are distinct ids.
+            for (const auto& entry : *fluids) {
+                if (!entry.is_string()) continue;
+                const auto id = withoutNamespace(entry.get_ref<const std::string&>());
+                if (id == "water") out.fluids |= BlockPredicate::Water;
+                else if (id == "flowing_water") out.fluids |= BlockPredicate::FlowingWater;
+                else if (id == "lava") out.fluids |= BlockPredicate::Lava;
+                else if (id == "flowing_lava") out.fluids |= BlockPredicate::FlowingLava;
+                else if (id == "empty") out.fluids |= BlockPredicate::Empty;
+            }
+        }
     } else if (type == "minecraft:all_of" || type == "minecraft:any_of") {
         out.kind = type == "minecraft:all_of" ? BlockPredicate::Kind::AllOf : BlockPredicate::Kind::AnyOf;
         // (a block predicate names its children "predicates"; a rule test names them "rules")
@@ -386,8 +399,12 @@ bool testPredicate(const BlockPredicate& p, Context& context, int x, int y, int 
             }
             return false;
         }
-        case BlockPredicate::Kind::MatchingFluids:
-            return info.has(kStateWater) || info.has(kStateLava);
+        case BlockPredicate::Kind::MatchingFluids: {
+            auto fluid = BlockPredicate::Empty;
+            if (info.has(kStateWater)) fluid = info.fluidLevel == 0 ? BlockPredicate::Water : BlockPredicate::FlowingWater;
+            else if (info.has(kStateLava)) fluid = info.fluidLevel == 0 ? BlockPredicate::Lava : BlockPredicate::FlowingLava;
+            return (p.fluids & fluid) != 0;
+        }
         case BlockPredicate::Kind::AllOf: {
             for (const auto& child : p.children) {
                 if (!testPredicate(child, context, x, y, z)) return false;
