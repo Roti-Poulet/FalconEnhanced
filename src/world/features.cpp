@@ -1301,14 +1301,32 @@ std::shared_ptr<const Features> Features::load(const worldgen::OverworldGenerato
     // Configured features.
     std::unordered_map<std::string, int> configuredByName;
     std::error_code ec;
+    // The block_state_provider registry: a tree's `below_trunk_provider` (and a decorator's `provider`) can be a *string*
+    // naming a file here ("minecraft:soil_beneath_tree") rather than a block state. Resolved once, at load, so the feature
+    // code reads the provider's own rule_based JSON.
+    std::unordered_map<std::string, nlohmann::json> providers;
+    for (const auto& entry : std::filesystem::directory_iterator(worldgen / "block_state_provider", ec)) {
+        if (entry.path().extension() != ".json") continue;
+        if (auto doc = features::readJson(entry.path())) providers.emplace("minecraft:" + features::stem(entry.path()), std::move(*doc));
+    }
+    const auto resolveProvider = [&providers](nlohmann::json& node, const char* key) {
+        auto value = node.find(key);
+        if (value == node.end() || !value->is_string()) return;
+        const auto provider = providers.find(features::withNamespace(value->get<std::string>()));
+        if (provider != providers.end()) *value = provider->second;
+    };
     for (const auto& entry : std::filesystem::directory_iterator(worldgen / "feature", ec)) {
         if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-        const auto doc = features::readJson(entry.path());
+        auto doc = features::readJson(entry.path());
         if (!doc) continue;
+        resolveProvider(*doc, "below_trunk_provider");
+        if (const auto decorators = doc->find("decorators"); decorators != doc->end() && decorators->is_array()) {
+            for (auto& decorator : *decorators) resolveProvider(decorator, "provider");
+        }
         features::ConfiguredFeature configured;
         configured.id = "minecraft:" + features::stem(entry.path());
         configured.type = doc->value("type", std::string());
-        configured.doc = std::make_shared<const nlohmann::json>(*doc);
+        configured.doc = std::make_shared<const nlohmann::json>(std::move(*doc));
         configured.supported = features::configuredTypeSupported(configured.type);
         configuredByName[configured.id] = static_cast<int>(impl->configured.size());
         impl->configured.push_back(std::move(configured));
