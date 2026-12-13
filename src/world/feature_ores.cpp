@@ -89,6 +89,9 @@ bool oreCanPlace(Context& context, const OreTarget& target, int x, int y, int z,
 // accept.
 bool oreDoPlace(Context& context, const std::vector<OreTarget>& targets, int size, float discardChance, double x1, double x2, double y1, double y2,
                 double z1, double z2, int minX, int minY, int minZ, int width, int height) {
+    // OreFeature.doPlace's BitSet: width * height * width bits, one per cell of the box, laid out x, then y (stride width),
+    // then z (stride width * height) -- as the game indexes it. (This was laid out x-major, y stride one, so one cell's flag
+    // stood for another's and a vein placed about half of its blocks: tuff 1291 against the game's 1516 in one chunk.)
     std::vector<bool> visited(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * static_cast<std::size_t>(width), false);
     std::vector<double> nodes(static_cast<std::size_t>(size) * 4, 0.0);  // x, y, z, radius
     for (int i = 0; i < size; ++i) {
@@ -143,8 +146,8 @@ bool oreDoPlace(Context& context, const std::vector<OreTarget>& targets, int siz
                     // (a cell of the neighbouring chunk: dropped on write -- that chunk makes its own side of the seam --
                     // and it reads as air here, so no target rule accepts it and no draw is owed to it)
                     if (!context.world.inside(bx, bz)) continue;
-                    const std::size_t index = static_cast<std::size_t>(bx - minX) * static_cast<std::size_t>(width) +
-                                              static_cast<std::size_t>(by - minY) +
+                    const std::size_t index = static_cast<std::size_t>(bx - minX) +
+                                              static_cast<std::size_t>(by - minY) * static_cast<std::size_t>(width) +
                                               static_cast<std::size_t>(bz - minZ) * static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
                     if (index >= visited.size() || visited[index]) continue;
                     visited[index] = true;
@@ -173,6 +176,8 @@ bool placeOre(Context& context, const nlohmann::json& config, int x, int y, int 
     const std::vector<OreTarget> targets = oreTargets(context, config);
     if (targets.empty()) return false;
     const float angle = context.random.nextFloat() * 3.1415927f;
+    static const bool trace = std::getenv("FALCON_ORE_TRACE") != nullptr;
+    if (trace) std::fprintf(stderr, "[ore] %-28s size %d at %d,%d,%d (angle %.4f)\n", context.placed ? context.placed->id.c_str() : "?", size, x, y, z, static_cast<double>(angle));
     const float spread = static_cast<float>(size) / 8.0f;
     const int i = mthCeilF((static_cast<float>(size) / 16.0f * 2.0f + 1.0f) / 2.0f);
     const double x1 = static_cast<double>(x) + std::sin(static_cast<double>(angle)) * static_cast<double>(spread);
