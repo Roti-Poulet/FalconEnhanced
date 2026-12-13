@@ -102,11 +102,11 @@ Pose2D& Pose2D::rotate(float radians) {
     return *this;
 }
 
-Pose2D& Pose2D::scale(float s) {
-    a *= s;
-    b *= s;
-    c *= s;
-    d *= s;
+Pose2D& Pose2D::scale(float x, float y) {
+    a *= x;
+    b *= x;
+    c *= y;
+    d *= y;
     return *this;
 }
 

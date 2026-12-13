@@ -225,6 +225,23 @@ net::ComponentIds componentIds(const std::filesystem::path& dataRoot) {
     return ids;
 }
 
+ItemEntity groundItem(const net::RemoteItem& item) {
+    ItemEntity e;
+    e.stack = item.stack;
+    e.x = item.x;
+    e.y = item.y;
+    e.z = item.z;
+    e.xo = item.xo;
+    e.yo = item.yo;
+    e.zo = item.zo;
+    e.age = item.age;
+    e.id = item.entityId;
+    e.onGround = item.onGround;
+    e.pickupDelay = 0;
+    e.bobOffset = static_cast<float>(e.id % 628) * 0.01f;
+    return e;
+}
+
 }  // namespace
 
 // Creative mode on a server: a slot that holds something else than the server thinks (the player took an item from the creative inventory, or moved one) is told to it.
@@ -411,6 +428,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         // move_vehicle anyway (LocalPlayer, while it drives). Answering this one as well put two of them in one tick.
     };
     h.newWorld = [this]() {  // the server moved the player to another world: the chunks of the old one go, and the player has to be put somewhere and say it is loaded again
+        pickups_.clear();
         renderer_.forgetAllChunks();
         loadedSent_ = false;
         remoteTeleported_ = false;
@@ -451,10 +469,14 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         // The server's word is not told back to it: what it says is what it already has, and an echo would be a packet per login.
         lastFlyingSent_ = player_.flying;
     };
-    h.inventorySlot = [this](int slot, const ItemStack& stack) {
+    h.pickup = [this](const net::RemoteItem& item, int target) { startPickup(groundItem(item), target); };
+    h.inventorySlot = [this](int slot, const ItemStack& stack, bool animate) {
         if (slot < 0 || slot >= 41) return;
         if (std::getenv("FALCON_SLOT_LOG") != nullptr) falcon::log::line("slot %d <- '%s' x%d\n", slot, stack.isEmpty() ? "" : stack.type().name.c_str(), stack.count);
-        inventory_.item(slot) = stack;
+        ItemStack& current = inventory_.item(slot);
+        const bool pop = animate && Inventory::isHotbarSlot(slot) && !stack.isEmpty() && (current.isEmpty() || stack.count > current.count);
+        current = stack;
+        if (pop) current.popTime = 5;
         remoteSlots_[static_cast<std::size_t>(slot)] = stack;  // (the server knows it: nothing to tell back)
     };
     // The player's own menu: a click in survival or adventure is played out here at once and told to the server, which does the same and corrects what differs (creative
@@ -831,20 +853,7 @@ void GameSession::pumpRemote() {
         items.clear();
         for (const auto& [id, item] : remote_->items()) {
             if (item.stack.isEmpty()) continue;
-            ItemEntity e;
-            e.stack = item.stack;
-            e.x = item.x;
-            e.y = item.y;
-            e.z = item.z;
-            e.xo = item.xo;
-            e.yo = item.yo;
-            e.zo = item.zo;
-            e.age = item.age;
-            e.id = id;
-            e.onGround = item.onGround;
-            e.pickupDelay = 0;
-            e.bobOffset = static_cast<float>(id % 628) * 0.01f;
-            items.push_back(e);
+            items.push_back(groundItem(item));
         }
         for (const auto& [id, thing] : remote_->players()) {  // an ender pearl, a snowball ... in the air: the item it is
             const auto item = thrownItems_.find(thing.type);

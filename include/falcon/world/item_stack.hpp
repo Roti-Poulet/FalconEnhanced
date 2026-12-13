@@ -30,6 +30,7 @@ struct LodestoneTracker {
 // two stacks are alike). An empty stack is Air or a count of 0 or less; any operation may leave one behind, like the game's.
 struct ItemStack {
     Item item = Item::Air;
+    int popTime = 0;          // transient hotbar animation, not a stack component
     int count = 0;
     int damage = 0;           // wear (the damage component), 0..maxDamage
     StyledText customName;    // an anvil name or a server's custom_name: shown in italics, with the colours it was sent with

@@ -249,7 +249,7 @@ public:
     // (the hand of a first-person view is at the camera, where the fog never reaches it anyway).
     void drawHeld(const Matrix4f& mvp, const Matrix4f& model, IrisObject packKind, const std::vector<MeshVertex>& vertices,
                   const std::array<float, 3>& fogColor = {0.0f, 0.0f, 0.0f}, const std::array<float, 2>& fogRange = {1.0e9f, 2.0e9f},
-                  const std::array<float, 2>& envFog = {1.0e9f, 2.0e9f});
+                  const std::array<float, 2>& envFog = {1.0e9f, 2.0e9f}, const TextureArray2D* texture = nullptr);
     // The quads with a picture on them (the clouds, the rain, a mob's shadow), for something else that draws into the world with its own matrix: a
     // text display pushes the font's glyph quads through it, one billboard at a time (begin, the quads, end).
     [[nodiscard]] SpriteRenderer& sprites() { return sprites_; }

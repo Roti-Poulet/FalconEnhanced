@@ -203,7 +203,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     const auto drawEntities = [&] {
         if (!ready_) return;
         const std::array<double, 3> camPos = {cam.x, cam.y, cam.z};
-        hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, itemEntities_.items(), partialTick_);
+        hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, itemEntities_.items(), partialTick_, pickups_);
         if (mobs_ != nullptr) mobs_->renderExperienceOrbs(renderer_.viewProjection(), camPos, xpOrbs_.orbs(), partialTick_, cameraFogColor, cameraFogRange, renderer_.envFog());
         renderRemotePlayers(camPos);
         renderLocalMobs(camPos);
@@ -384,7 +384,6 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         if (cam.bobX != 0.0f || cam.bobY != 0.0f || cam.bobRollDegrees != 0.0f || cam.bobPitchDegrees != 0.0f) {
             frame.bob = bobTransform(cam.bobX, cam.bobY, cam.bobRollDegrees, cam.bobPitchDegrees);
         }
-        frame.sleeveOff = services_.options.modelParts[frame.rightHanded ? 2 : 3];  // left_sleeve, right_sleeve
         // A filled map is drawn as the map itself in the hand, not as the flat parchment its item model is (ItemInHandRenderer
         // takes a stack carrying a map_id out of the item's own model): the picture the world has filled in, which
         // GameSession::mapTexture already keeps for the frame and the cartography window.
@@ -402,8 +401,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         frame.fogRange = cameraFogRange;
         frame.fogColor = cameraFogColor;
         frame.envFog = renderer_.envFog();
-        hand_.render(renderer_, frame);        // The offhand item, in the other hand at the left of the screen (both hands are drawn in the same pass).
-        if (!inventory_.offhand().isEmpty()) hand_.render(renderer_, frame, &inventory_.offhand());
+        hand_.render(renderer_, frame);
     }
     renderer_.endFrame();
 }
@@ -731,12 +729,24 @@ void GameSession::drawHotbar(GuiGraphics& g, int guiWidth, int guiHeight) {
         }
     }
     g.blitSprite("hud/hotbar_selection", layout.selectionX(inventory_.selected), layout.selectionY(), 24, 23);
+    // Hud.renderSlot: only the picture stretches. The count and durability bar stay in place.
+    const auto drawSlot = [&](const ItemStack& stack, int x, int y) {
+        const float pop = static_cast<float>(stack.popTime - partialTick_);
+        if (pop <= 0.0f) return drawItemStack(g, itemIcons_, stack, x, y);
+        const float squeeze = 1.0f + pop / 5.0f;
+        const float cx = static_cast<float>(x + 8), cy = static_cast<float>(y + 12);
+        g.pushPose();
+        g.pose().translate(cx, cy).scale(1.0f / squeeze, (squeeze + 1.0f) * 0.5f).translate(-cx, -cy);
+        drawItem(g, itemIcons_, stack, x, y);
+        g.popPose();
+        drawItemDecorations(g, stack, x, y);
+    };
     const ItemStack& offhand = inventory_.offhand();
     if (!offhand.isEmpty()) {
         g.blitSprite("hud/hotbar_offhand_left", layout.offhandSpriteX, layout.offhandSpriteY, 29, 24);
-        drawItemStack(g, itemIcons_, offhand, layout.offhandItemX, layout.offhandItemY);
+        drawSlot(offhand, layout.offhandItemX, layout.offhandItemY);
     }
-    for (int slot = 0; slot < 9; ++slot) drawItemStack(g, itemIcons_, inventory_.item(slot), layout.slotX(slot), layout.slotY());
+    for (int slot = 0; slot < Inventory::kHotbarSize; ++slot) drawSlot(inventory_.item(slot), layout.slotX(slot), layout.slotY());
 
     const int alpha = highlight_.alpha();
     if (alpha > 0) {

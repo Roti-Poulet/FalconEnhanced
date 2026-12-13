@@ -79,6 +79,10 @@ void GameSession::tickPlayer(double seconds, bool steering) {
     // client_tick_end, which goes out after every tick here).
     for (int i = 0; i < std::min(due, kMaxTicksPerFrame); ++i) {
         playerAgeTicks_ += 1.0;
+        for (int slot = 0; slot < inventory_.size(); ++slot) {
+            ItemStack& stack = inventory_.item(slot);
+            if (stack.popTime > 0) --stack.popTime;
+        }
         if (sleeping_) {  // the player lies still while the clock and the world go on
             ++sleepTicks_;
             if (!sleepSpawnSet_ && sleepTicks_ >= 20) {
@@ -227,10 +231,12 @@ void GameSession::tickPlayer(double seconds, bool steering) {
                 if (player_.inWater && !wasInWater_) splash(vx, vy, vz);
                 wasInWater_ = player_.inWater;
                 tickBody();
-                pickUpItems();
                 tickStatistics(jumpedThisTick);
             }
         }
+        for (ItemPickup& pickup : pickups_) pickup.tick(pickupTarget(pickup.target).value_or(pickup.pos));
+        std::erase_if(pickups_, [](const ItemPickup& pickup) { return pickup.age >= ItemPickup::kLifetime; });
+        if (ready_ && !pinnedPose_ && !sleeping_) pickUpItems();
         tickHealth();
         // Player.baseTick: the attack cooldown ticks up every tick, whatever the player is doing and whoever is around. Falcon used to
         // count it in tickMobs, which a server's world never runs, so on a server the attack indicator never filled.
@@ -899,6 +905,20 @@ void GameSession::tickFreezing() {
     if (powdersnow::freezeHurts(player_.freezeTime, gameTime_) && gameRuleOn("freeze_damage") && survivalBars()) hurt(1.0f);
 }
 
+std::optional<std::array<double, 3>> GameSession::pickupTarget(int id) const {
+    if (!remote_ || id == remote_->selfEntity()) return std::array{player_.x, player_.y + player_.eyeHeight() * 0.5, player_.z};
+    const auto* entity = remote_->entity(id);
+    if (!entity) return std::nullopt;
+    const double eye = entity->pose == 3 || entity->pose == 1 ? 0.4 : (entity->sneaking ? 1.27 : 1.62);
+    return std::array{entity->x, entity->y + eye * 0.5, entity->z};
+}
+
+void GameSession::startPickup(const ItemEntity& item, int target) {
+    if (const auto to = pickupTarget(target)) pickups_.emplace_back(item, target, *to);
+    const std::array pos{item.x, item.y, item.z};
+    playWorldSound("entity.item.pickup", SoundSource::Players, 0.2f, (randomFloat() - randomFloat()) * 1.4f + 2.0f, &pos);
+}
+
 // The items the player's box, grown by a block either side and half a block up and down, touches are taken once their delay is over.
 void GameSession::pickUpItems() {
     if (info_.gameType == 3 || dead_ || remote_) return;  // (on a server the server takes the items and says what is in the inventory)
@@ -906,12 +926,13 @@ void GameSession::pickUpItems() {
     reach = {reach.minX - 1.0, reach.minY - 0.5, reach.minZ - 1.0, reach.maxX + 1.0, reach.maxY + 0.5, reach.maxZ + 1.0};
     for (ItemEntity& e : itemEntities_.items()) {
         if (e.pickupDelay > 0 || e.stack.isEmpty() || !e.box().intersects(reach)) continue;
-        const int before = e.stack.count;
-        const std::string pickedName = e.stack.type().name;
-        inventory_.add(e.stack);
-        const int taken = before - (e.stack.isEmpty() ? 0 : e.stack.count);
-        if (taken > 0) stats_["picked_up/" + pickedName] += taken;
-        if (taken > 0) playWorldSound("entity.item.pickup", SoundSource::Players, 0.2f, ((randomFloat() - randomFloat()) * 0.7f + 1.0f) * 2.0f);
+        ItemStack remaining = e.stack;
+        inventory_.add(remaining);
+        const int taken = e.stack.count - remaining.count;
+        if (taken <= 0) continue;
+        stats_["picked_up/" + e.stack.type().name] += taken;
+        startPickup(e, -1);
+        e.stack = std::move(remaining);
     }
 }
 

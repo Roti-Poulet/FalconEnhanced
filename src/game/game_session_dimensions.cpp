@@ -95,6 +95,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     if (wasm::ModHost* wasmHost = wasmMods()) wasmHost->dimensionChanged(dimension_ == 1 ? "minecraft:the_nether" : dimension_ == 2 ? "minecraft:the_end" : "minecraft:overworld");
     DimensionState& dim = dims_[static_cast<std::size_t>(dimension)];
     itemEntities_.clear();
+    pickups_.clear();
     storages_.fromNbt(dim.containers);
     if (dim.containers.type != NbtTag::Type::Compound) storages_.clear();
     maps_.clear();

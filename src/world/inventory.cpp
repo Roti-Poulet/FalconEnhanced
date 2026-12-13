@@ -44,6 +44,7 @@ int Inventory::addResource(int slot, ItemStack& stack) {
     if (moved == 0) return remaining;
     remaining -= moved;
     target.grow(moved);
+    target.popTime = 5;
     return remaining;
 }
 
@@ -61,6 +62,7 @@ bool Inventory::add(int slot, ItemStack& stack) {
         if (slot == -1) slot = freeSlot();
         if (slot >= 0) {
             item(slot) = std::move(stack);
+            item(slot).popTime = 5;
             stack = ItemStack();
             return true;
         }
