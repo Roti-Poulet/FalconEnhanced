@@ -12,6 +12,7 @@
 #include "falcon/util/text_util.hpp"
 #include "falcon/world/recipes.hpp"
 #include "falcon/world/water_fog.hpp"
+#include "falcon/world/projectile_rules.hpp"
 #include "falcon/worldgen/underground.hpp"
 
 #include <algorithm>
@@ -142,6 +143,10 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
 void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     const Camera cam = camera();
     if (framebufferWidth > 0 && framebufferHeight > 0) lastAspect_ = static_cast<float>(framebufferWidth) / static_cast<float>(framebufferHeight);
+    // What the player is doing with the item in their hand, for every icon the GUI draws this frame: the game's own GUI hands
+    // the local player to the item model resolver for each item it draws, so a bow drawn on the hotbar (or in a container's
+    // slots, or a raised shield) is the same picture here as in the hand.
+    itemIcons_.setUseState(itemUseState());
     // A torch (or any light-giving block) in the hand lights the blocks round the player while it is held.
     // (the main hand or the offhand: either one lights the way)
     const int carried = ready_ && info_.gameType != 3 ? std::max(carriedLightLevel(inventory_.selectedItem()), carriedLightLevel(inventory_.offhand())) : 0;
@@ -274,30 +279,43 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             pose.skyLight = sky;
             pose.blockLight = block;
             pose.leftHanded = !services_.options.mainHandRight;  // the attack swing, and the main arm, follow the option
-            if (usingSpyglass_) {
-                if (services_.options.mainHandRight) {
+            // How each arm is held: AvatarRenderer.getArmPose. A hand holds its item forward (ITEM), a loaded crossbow is held up
+            // (CROSSBOW_HOLD), and a hand that is using its item takes the pose of what it is doing — a shield up (BLOCK), a bow
+            // drawn (BOW_AND_ARROW), a crossbow winding up (CROSSBOW_CHARGE), a trident raised (THROW_TRIDENT), a meal to the
+            // mouth. A two-handed pose (the drawn bow, the crossbow either way) leaves the other hand holding its item plainly,
+            // because the game has the body pose both arms from the one that is drawing.
+            const bool mainRight = services_.options.mainHandRight;
+            const auto poseOf = [&](const ItemStack& stack, bool offhand) {
+                if (stack.isEmpty()) return ArmPose::Empty;
+                if (!hand_.swinging() && stack.type().name == "crossbow" && stack.charged) return ArmPose::CrossbowHold;
+                if (usingItem_ && usedOffhand_ == offhand && useTicksLeft_ > 0) {
+                    const ItemType& type = stack.type();
+                    if (type.name == "shield") return ArmPose::Block;
+                    if (type.name == "bow") return ArmPose::BowAndArrow;
+                    if (type.name == "trident") return ArmPose::ThrowTrident;
+                    if (type.name == "crossbow") return ArmPose::CrossbowCharge;
+                    if (type.consumable) return type.consumeAnimation == "drink" ? ArmPose::Drinking : ArmPose::Eating;
+                }
+                return ArmPose::Item;
+            };
+            const ArmPose mainPose = poseOf(inventory_.selectedItem(), false);
+            ArmPose offPose = poseOf(inventory_.offhand(), true);
+            const auto twoHanded = [](ArmPose a) { return a == ArmPose::BowAndArrow || a == ArmPose::CrossbowHold || a == ArmPose::CrossbowCharge; };
+            if (twoHanded(mainPose)) offPose = inventory_.offhand().isEmpty() ? ArmPose::Empty : ArmPose::Item;
+            pose.rightArmPose = mainRight ? mainPose : offPose;
+            pose.leftArmPose = mainRight ? offPose : mainPose;
+            // Elbow angles of a crossbow being wound up: AnimationUtils.animateCrossbowCharge reads how many ticks it has been
+            // drawn against how many it takes (CrossbowItem.getChargeDuration, five less a level of quick charge).
+            const ItemStack& wound = usedOffhand_ ? inventory_.offhand() : inventory_.selectedItem();
+            pose.crossbowMax = static_cast<float>(projectiles::crossbowChargeTicks(enchantmentLevel(wound, "minecraft:quick_charge")));
+            pose.crossbowTicks = static_cast<float>(useDuration_ - useTicksLeft_) + t;
+            if (usingSpyglass_) {  // the spyglass is its own use state in the game too (Player.isScoping): the arm holding it comes up
+                if (mainRight) {
                     pose.rightArmPose = ArmPose::Spyglass;
                     pose.leftArmPose = inventory_.offhand().isEmpty() ? ArmPose::Empty : ArmPose::Item;
                 } else {
                     pose.leftArmPose = ArmPose::Spyglass;
                     pose.rightArmPose = inventory_.selectedItem().isEmpty() ? ArmPose::Empty : ArmPose::Item;
-                }
-            } else {
-                // The arm that holds the selected item is the main arm (Main Hand option); the other arm holds the offhand.
-                // Posing the selected item on the right arm whatever the option left the left-handed player's item hanging
-                // from an Empty (straight down) arm.
-                const bool mainRight = services_.options.mainHandRight;
-                const bool mainHolds = !inventory_.selectedItem().isEmpty();
-                const bool offHolds = !inventory_.offhand().isEmpty();
-                pose.rightArmPose = (mainRight ? mainHolds : offHolds) ? ArmPose::Item : ArmPose::Empty;
-                pose.leftArmPose = (mainRight ? offHolds : mainHolds) ? ArmPose::Item : ArmPose::Empty;
-            }
-            if (usingItem_ && !usingSpyglass_) {  // the arm of the hand that is eating or drinking
-                const ItemStack& usingStack = usedOffhand_ ? inventory_.offhand() : inventory_.selectedItem();
-                if (!usingStack.isEmpty() && usingStack.type().consumable) {
-                    const ArmPose usePose = usingStack.type().consumeAnimation == "drink" ? ArmPose::Drinking : ArmPose::Eating;
-                    const bool usedRight = usedOffhand_ ? !services_.options.mainHandRight : services_.options.mainHandRight;
-                    (usedRight ? pose.rightArmPose : pose.leftArmPose) = usePose;
                 }
             }
             BodyHands hands;
@@ -305,10 +323,11 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             body_->render(renderer_.viewProjection(), camPos, pose, &hands);
             if (hands.valid) {
                 // The selected item goes in the main arm (Main Hand option) and the offhand in the other, each with its own
-                // side's display transform. Hanging both on fixed arms turned a left-handed player's sword over on the wrong arm.
-                const bool mainRight = services_.options.mainHandRight;
-                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), inventory_.selectedItem(), mainRight ? hands.right : hands.left, !mainRight, sky, block);
-                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), inventory_.offhand(), mainRight ? hands.left : hands.right, mainRight, sky, block);
+                // side's display transform and its own use state: a bow being drawn is drawn pulled in the body's hand as well.
+                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), inventory_.selectedItem(), mainRight ? hands.right : hands.left, !mainRight, sky, block,
+                                       heldItemProperties(false));
+                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), inventory_.offhand(), mainRight ? hands.left : hands.right, mainRight, sky, block,
+                                       heldItemProperties(true));
             }
         }
     };
@@ -324,6 +343,27 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     if (ready_ && digPos_ && destroyStage(digProgress_) >= 0) renderer_.drawBreakOverlay(cam, framebufferWidth, framebufferHeight, (*digPos_)[0], (*digPos_)[1], (*digPos_)[2], destroyStage(digProgress_));
     if (ready_ && (showHitboxes_ || showChunkBorders_)) renderer_.drawDebugLines(cam, framebufferWidth, framebufferHeight, debugGizmos());  // (after the entities: the lines are not drawn into the depth)
     if (ready_) renderModLevel(cam, framebufferWidth, framebufferHeight);  // what the mods draw in the level
+    // What a mod draws in the world itself (render/mod_world_draw.hpp): after the world's own geometry is finished and before the hand, so a mod's marker is in
+    // the world it marks and not over the HUD. It is fogged like the world (fogRange has the water, blindness and darkness in it) and lit by the light of the
+    // block each primitive stands in. The drawing empties the list, so nothing a mod added survives into the next frame - and with nothing in it there is no
+    // pass at all, no program compiled and no GL state touched, which keeps the world of a player with no mods the frame it was.
+    if (ready_) {
+        if (modWorldDrawTestAid()) {  // FALCON_TEST_MOD_WORLD_DRAW: one of every kind, in a row in front of the player
+            addTestModWorldDraw(modWorldDraw_, {cam.x, cam.y, cam.z}, viewYaw(), player_.pitch);
+        }
+        if (!modWorldDraw_.empty()) {
+            ModWorldDrawFrame modFrame;
+            modFrame.viewProj = renderer_.viewProjection();
+            modFrame.cameraPosition = {cam.x, cam.y, cam.z};
+            modFrame.fogColor = cameraFogColor;
+            modFrame.fogRange = cameraFogRange;
+            modFrame.lightmap = renderer_.lightmapTexture();
+            // (what a pixel is at one block from the eyes: a line's width is pixels, as the game's own debug lines are)
+            modFrame.pixelSize = 2.0f * std::tan(cam.fov * 0.5f * 0.017453292f) / static_cast<float>(std::max(1, framebufferHeight));
+            modFrame.brightness = effectiveGamma();
+            modWorldDraw_.render(modFrame);
+        }
+    }
     if (ready_ && perspective_ == 0 && !hudHidden_ && info_.gameType != 3 && !usingSpyglass_) {  // the hand (F1 hides it, and spectators have none; spyglass view hides hand)
         HandFrame frame;
         frame.width = framebufferWidth;
@@ -345,6 +385,13 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             frame.bob = bobTransform(cam.bobX, cam.bobY, cam.bobRollDegrees, cam.bobPitchDegrees);
         }
         frame.sleeveOff = services_.options.modelParts[frame.rightHanded ? 2 : 3];  // left_sleeve, right_sleeve
+        // A filled map is drawn as the map itself in the hand, not as the flat parchment its item model is (ItemInHandRenderer
+        // takes a stack carrying a map_id out of the item's own model): the picture the world has filled in, which
+        // GameSession::mapTexture already keeps for the frame and the cartography window.
+        const ItemStack& mapHeld = inventory_.selectedItem();
+        const ItemStack& mapOff = inventory_.offhand();
+        if (!mapHeld.isEmpty() && mapHeld.type().name == "filled_map" && mapHeld.mapId >= 0) frame.mapMain = mapTexture(mapHeld.mapId);
+        if (!mapOff.isEmpty() && mapOff.type().name == "filled_map" && mapOff.mapId >= 0) frame.mapOff = mapTexture(mapOff.mapId);
         if (usingItem_ && useDuration_ > 0) {
             frame.useDuration = useDuration_;
             frame.useRemaining = static_cast<float>(useTicksLeft_) - static_cast<float>(partialTick_) + 1.0f;
