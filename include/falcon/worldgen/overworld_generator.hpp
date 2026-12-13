@@ -109,6 +109,9 @@ public:
     [[nodiscard]] const BiomeSource& biomeSource() const { return *biomeSource_; }
     // BiomeManager.getBiome: the zoomed biome at a block position (any y; works without generating a chunk).
     [[nodiscard]] BiomeId biomeAt(int x, int y, int z) const { return biomeSource_->biomeAt(x, y, z); }
+    // The biome of a quart cell as the chunk stores it (no zoom, no fuzz): for the comparison's biome check, which reads
+    // the game's own stored cells.
+    [[nodiscard]] BiomeId quartBiomeAt(int qx, int qy, int qz) const { return biomeSource_->noiseBiome(qx, qy, qz); }
     [[nodiscard]] std::string_view biomeNameAt(int x, int y, int z) const { return biomeRegistry_->name(biomeAt(x, y, z)); }
     // The y of the highest solid terrain block of a column (an estimate, no chunk is generated: the density function is
     // point-sampled downward from the preliminary surface; it can differ from the real chunk by a block next to

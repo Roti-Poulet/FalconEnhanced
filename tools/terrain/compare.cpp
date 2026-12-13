@@ -396,13 +396,15 @@ std::uint64_t causeKey(int stage, int vanillaName, int falconName) {
 struct ChunkStats {
     int cx = 0, cz = 0;
     std::string biome = "(none)";
+    int biomeCells = 0;           // the columns whose ground cell the game stored a biome for (see compareChunk)
+    int biomeMismatch = 0;       // and of those, the ones Falcon's biome source names differently
     std::uint64_t compared = 0, sameName = 0, sameState = 0, unknown = 0;
     std::array<std::uint64_t, static_cast<std::size_t>(Stage::Count)> byStage{};
     CauseMap causes;
 };
 
 struct Accum {
-    std::uint64_t chunks = 0, compared = 0, sameName = 0, sameState = 0, unknown = 0;
+    std::uint64_t chunks = 0, compared = 0, sameName = 0, sameState = 0, unknown = 0, biomeCells = 0, biomeMismatch = 0;
     std::array<std::uint64_t, static_cast<std::size_t>(Stage::Count)> byStage{};
     CauseMap causes;
     void add(const ChunkStats& s) {
@@ -411,6 +413,8 @@ struct Accum {
         sameName += s.sameName;
         sameState += s.sameState;
         unknown += s.unknown;
+        biomeCells += static_cast<std::uint64_t>(s.biomeCells);
+        biomeMismatch += static_cast<std::uint64_t>(s.biomeMismatch);
         for (std::size_t i = 0; i < byStage.size(); ++i) byStage[i] += s.byStage[i];
         for (const auto& [key, row] : s.causes) {
             CauseRow& into = causes[key];
@@ -697,6 +701,22 @@ void DimensionCompare::compareChunk(int cx, int cz, const VanillaChunk& vanilla,
     stats.cx = cx;
     stats.cz = cz;
     stats.biome = biomeOf(vanilla, cx, cz);
+    // The biome of every column's ground cell, as the game stored it against the one Falcon's biome source names: a
+    // plant or a tree that the game's biome list places and ours does not shows up as a feature difference, and this
+    // says whether the biome under it is why.
+    if (vanilla.hasBiomes) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                int top = std::min(minY_ + height_ - 1, minY_ + logicalHeight_ - 1);
+                while (top >= minY_ && registry_.isAir(vanilla.blocks[static_cast<std::size_t>(top - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(x + 16 * z)])) --top;
+                if (top < minY_) continue;
+                const std::uint16_t id = vanilla.biomeOf[quartIndex(x, top, z)];
+                if (id == 0 || id >= g_biomes.size()) continue;
+                ++stats.biomeCells;
+                if (g_biomes[id] != generator_->biomes().name(generator_->quartBiomeAt((cx * 16 + x) >> 2, top >> 2, (cz * 16 + z) >> 2))) ++stats.biomeMismatch;
+            }
+        }
+    }
     makeStages(cx, cz);
     const int n = static_cast<int>(stageKinds_.size());
     const int last = n - 1;
@@ -837,6 +857,13 @@ void printTable(const char* title, const Accum& a, const Names& names, std::size
     for (int i = 0; i < static_cast<int>(Stage::Count); ++i) {
         if (a.byStage[static_cast<std::size_t>(i)] == 0) continue;
         std::printf("  %s %llu", stageName(static_cast<Stage>(i)), static_cast<unsigned long long>(a.byStage[static_cast<std::size_t>(i)]));
+    }
+    if (a.biomeCells > 0) {
+        std::printf("   the ground biome: %llu of %llu columns agree with the game's stored one (%.2f %%); a tree or a plant the game places and Falcon\n"
+                    "   does not, where nothing else explains it, is often a column in the other %.2f %%\n",
+                    static_cast<unsigned long long>(a.biomeCells - a.biomeMismatch), static_cast<unsigned long long>(a.biomeCells),
+                    100.0 * static_cast<double>(a.biomeCells - a.biomeMismatch) / static_cast<double>(a.biomeCells),
+                    100.0 * static_cast<double>(a.biomeMismatch) / static_cast<double>(a.biomeCells));
     }
     std::printf("\n   the biggest causes (blocks, %% of the blocks compared, height range, an example):\n");
     const std::vector<NamedCause> causes = namedCauses(a.causes, names);
