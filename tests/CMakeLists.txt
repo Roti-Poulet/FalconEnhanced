@@ -78,6 +78,7 @@ target_sources(falcon_logic_tests PRIVATE test_logic_mod_player.cpp)
 target_sources(falcon_logic_tests PRIVATE test_logic_mod_world.cpp)
 target_sources(falcon_logic_tests PRIVATE test_logic_mod_blocks.cpp)
 target_sources(falcon_logic_tests PRIVATE test_logic_maps_books.cpp)  # (the maps, the books, the lectern and the crafter)
+target_sources(falcon_logic_tests PRIVATE test_data_surfaces.cpp)      # (the tags, a container's contents, the creative tabs)
 target_link_libraries(falcon_logic_tests PRIVATE falcon::core falcon_warnings)
 add_test(NAME falcon_logic_tests COMMAND falcon_logic_tests)
 
@@ -93,9 +94,15 @@ add_executable(falcon_mod_tests EXCLUDE_FROM_ALL test_mods_wasm.cpp)
 target_link_libraries(falcon_mod_tests PRIVATE falcon::base falcon_warnings)  # (falcon_base holds the mods and the runtime: no game code, no assets, no graphics card)
 add_test(NAME falcon_mod_tests COMMAND falcon_mod_tests)
 
+# A mod's own screens (game/mod_screens.hpp): every widget, the order the input is routed in, and a screen whose mod has been
+# unloaded. No graphics card and no game data (the callbacks are what is checked, not what is drawn).
+add_executable(falcon_mod_screen_tests EXCLUDE_FROM_ALL test_mod_screens.cpp)
+target_link_libraries(falcon_mod_screen_tests PRIVATE falcon::core falcon_warnings)
+add_test(NAME falcon_mod_screen_tests COMMAND falcon_mod_screen_tests)
+
 add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure
-    DEPENDS falcon_tests falcon_worldgen_tests falcon_worldgen_chunk_tests falcon_item_tests falcon_world_tests falcon_net_tests falcon_lod_tests falcon_advancement_tests falcon_log_tests falcon_logic_tests falcon_jvm_tests falcon_mod_tests
+    DEPENDS falcon_tests falcon_worldgen_tests falcon_worldgen_chunk_tests falcon_item_tests falcon_world_tests falcon_net_tests falcon_lod_tests falcon_advancement_tests falcon_log_tests falcon_logic_tests falcon_jvm_tests falcon_mod_tests falcon_mod_screen_tests
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     COMMENT "Running the unit tests"
     USES_TERMINAL
@@ -144,6 +151,11 @@ target_link_libraries(falcon_dim_probe PRIVATE falcon::core falcon_warnings)
 # the game's own decoration a diff.
 add_executable(falcon_feature_probe EXCLUDE_FROM_ALL ../tools/feature_probe.cpp)
 target_link_libraries(falcon_feature_probe PRIVATE falcon::core falcon_warnings)
+
+# The 1:1 terrain comparison: the chunks the real server wrote (tools/terrain/gen_reference.ps1) against Falcon's own, block for
+# block, every difference attributed to the stage of the generator that made it (tools/terrain/compare.cpp).
+add_executable(falcon_terrain_compare EXCLUDE_FROM_ALL ../tools/terrain/compare.cpp)
+target_link_libraries(falcon_terrain_compare PRIVATE falcon::core falcon_warnings)
 
 # The resource packs a server sends: the packets that carry them, the SHA-1 a download is checked by, and the pack stack they go on
 # (no network and no graphics card).

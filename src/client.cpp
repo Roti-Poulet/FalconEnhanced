@@ -39,6 +39,7 @@
 #include "falcon/gfx/frame_queue.hpp"
 #include "falcon/game/in_game_screen.hpp"
 #include "falcon/game/mod_screen.hpp"
+#include "falcon/game/mod_screens.hpp"
 #include "falcon/game/lighting_audit.hpp"
 #include "falcon/game/vanilla_compare.hpp"
 #include "falcon/game/screen_services.hpp"
@@ -646,6 +647,9 @@ int Client::run() {
     std::optional<std::pair<std::string, std::string>> disconnected;  // a server session that ended: the title (a language key) and the reason, shown once the world is gone
     std::vector<std::unique_ptr<Screen>> screens;  // [0] is the main menu; others open on top
     screens.push_back(std::make_unique<TitleScreen>(navigator, services, titleOptions));
+    // The screens a mod opens for itself (game/mod_screens.hpp): one window per mod, opened through the navigator like every
+    // other screen, and closed the moment the mod or the world behind it is gone.
+    ModScreens modScreens(navigator);
     // What a crash report says the client was doing (asked when the program crashes, so they only read): the screen, the window and the world. The guard takes them out again before what
     // they look at is gone.
     struct ContextGuard {
@@ -883,6 +887,7 @@ int Client::run() {
         if (quitWorldRequested) {
             quitWorldRequested = false;
             leftWorld = true;
+            modScreens.closeAll();  // a mod's screen belongs to the world it was opened in
             while (screens.size() > 1) screens.pop_back();
             services.session = nullptr;
             session.reset();
@@ -1098,6 +1103,10 @@ int Client::run() {
         if (services.mods && services.mods->hasActiveScreen() && dynamic_cast<ModScreen*>(screens.back().get()) == nullptr) {
             navigator.push(std::make_unique<ModScreen>(navigator, services));
         }
+        // A mod's own screen: the test aid (FALCON_TEST_MOD_SCREEN) asks for the showcase of every widget first, then the
+        // manager closes what another screen was opened over or what belongs to a mod that is gone.
+        modScreens.testScreenIfRequested(guiWidth, guiHeight, session != nullptr && session->ready());
+        modScreens.frame(screens.back().get());
         const bool activeSteering = session != nullptr && dynamic_cast<InGameScreen*>(screens.back().get()) != nullptr;
         window.setCursorCaptured(activeSteering);
         // How the frame is spent, for the Developer page of the video settings: the world's update, its drawing, the HUD and the menus; whatever is left of the frame
