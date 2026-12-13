@@ -448,15 +448,18 @@ int Client::run() {
     // The Highest FPS Test's label: the rate in the corner. It stands in for the F3 screen, which costs the frames it reports.
     const auto drawHighestFpsLabel = [](GuiGraphics& g) {
         const double fps = falcon::fps_test::fps();
+        // The whole number, in thousands groups: this test's rate is hundreds of millions and "241.38 M" is the one number it
+        // exists to show. (It is built by hand because the game draws text with its own font.)
+        std::string digits = std::to_string(static_cast<unsigned long long>(fps));
+        for (std::ptrdiff_t at = static_cast<std::ptrdiff_t>(digits.size()) - 3; at > 0; at -= 3) digits.insert(static_cast<std::size_t>(at), ",");
         char rate[96];
-        if (fps >= 1000000.0) std::snprintf(rate, sizeof(rate), "Highest FPS Test  %.2f M fps", fps / 1000000.0);
-        else if (fps >= 10000.0) std::snprintf(rate, sizeof(rate), "Highest FPS Test  %.1f k fps", fps / 1000.0);
-        else std::snprintf(rate, sizeof(rate), "Highest FPS Test  %.0f fps", fps);
+        std::snprintf(rate, sizeof(rate), "Highest FPS Test  %s fps", digits.c_str());
         char timing[48];
         const double millis = falcon::fps_test::millis();
         if (millis < 0.01) std::snprintf(timing, sizeof(timing), "%.4f ms a frame", millis);
         else std::snprintf(timing, sizeof(timing), "%.2f ms a frame", millis);
-        g.fill(2, 2, 200, 46, 0xB4000000u);
+        const int width = std::max(g.textWidth(rate), g.textWidth("frames made; the world is not drawn")) + 10;
+        g.fill(2, 2, static_cast<float>(width), 46, 0xB4000000u);
         g.text(rate, 6.0f, 6.0f, 0xFFFFFFFFu);
         g.text(timing, 6.0f, 19.0f, 0xFFA8A8A8u);
         g.text("frames made; the world is not drawn", 6.0f, 32.0f, 0xFFA8A8A8u);
@@ -836,6 +839,14 @@ int Client::run() {
                 const bool tickDue = session != nullptr && session->ready() && millis - lastTick >= 50.0;
                 const bool presentDue = millis - lastPresent >= 100.0;
                 if (tickDue || presentDue) window.pollEvents();
+                // A key that changes the window (F11) is handled inside the poll, above; the loop is what applies it, and this
+                // path is the loop while the test runs. Without this the test's key bindings looked dead: F11 turned fullscreen
+                // "on" in the options and nothing happened.
+                if (gameOptions.enableVsync != lastVsync) {
+                    lastVsync = gameOptions.enableVsync;
+                    window.setVsync(lastVsync);
+                }
+                if (gameOptions.fullscreen != window.isFullscreen()) window.setFullscreen(gameOptions.fullscreen);
                 if (tickDue) {
                     int width = 0, height = 0;
                     window.framebufferSize(width, height);
@@ -857,6 +868,15 @@ int Client::run() {
                         graphics.beginFrame(guiWidth, guiHeight, width, height);
                         drawHighestFpsLabel(graphics);
                         guiRenderer.end();
+                        // --capture works here too, so the label itself can be checked without a window on screen.
+                        if (options_.capturePath && millis >= options_.captureAfterSeconds * 1000.0) {
+                            const bool ok = saveFrame(*options_.capturePath, width, height);
+                            falcon::log::line("%s %dx%d frame of the Highest FPS Test %s %s\n", ok ? "saved" : "FAILED to save", width, height, ok ? "to" : "at",
+                                              options_.capturePath->generic_string().c_str());
+                            falcon::fps_test::stop(gameOptions);
+                            saveOptions();
+                            return ok ? 0 : 3;
+                        }
                         window.swapBuffers();
                     }
                 }
