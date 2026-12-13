@@ -161,6 +161,7 @@ The launcher needs GTK 3, WebKitGTK 4.1 and Node.js besides: `cmake --preset rel
 | `--cam X,Y,Z,YAW,PITCH` | Put the player there and let them fly (for screenshots) |
 | `--edit X,Y,Z,BLOCK`    | Set a block once the world is ready, e.g. `16,-61,0,air` (repeatable) |
 | `--bench <seconds>`     | With `--play`: fly a fixed path, print frame times and RAM, exit |
+| `--fps-test <seconds>`  | With `--play`: run the Highest FPS Test that long, print the rate, exit (nothing is drawn but the label: see [video settings](#highest-fps-test)) |
 | `--render-distance N@S` | Set the Render Distance option to N after S seconds (to watch the world shrink or grow) |
 | `--hold-loading <s>`    | With `--play`: keep the "Loading terrain..." screen up for at least this long (for screenshots) |
 | `--capture-loading`     | With `--play --capture`: capture without waiting for the world to be ready, i.e. the loading screen itself |

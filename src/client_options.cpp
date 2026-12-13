@@ -96,6 +96,7 @@ std::string usageText() {
            "  --play <folder>         Open this world of <game dir>/saves right away\n"
            "  --cam X,Y,Z,YAW,PITCH   Put the player there and let them fly (for screenshots)\n"
            "  --bench <seconds>       Fly a fixed path, print frame times and memory, and exit (needs --play)\n"
+           "  --fps-test <seconds>    Run the Highest FPS Test for that long, print the rate, and exit (needs --play)\n"
            "  --music-toast           Show the \"now playing\" toast when a track starts (game default: off)\n"
            "  --mute                  Do not output any sound\n"
            "  --audio                 Output sound even with --capture (captures are silent by default)\n"
@@ -213,6 +214,8 @@ ClientOptions parseOptions(int argc, const char* const* argv) {
             o.edits.push_back(nextValue(i, argc, argv));
         } else if (arg == "--bench") {
             o.benchmark = std::stod(nextValue(i, argc, argv));
+        } else if (arg == "--fps-test") {
+            o.fpsTest = std::stod(nextValue(i, argc, argv));
         } else if (arg == "--lod-bench") {
             o.lodBench = std::stoi(nextValue(i, argc, argv));
         } else if (arg == "--compare-vanilla") {

@@ -445,6 +445,22 @@ int Client::run() {
     });
     memStage("panorama renderer");
     GuiGraphics graphics(guiRenderer, sprites, textures, font);
+    // The Highest FPS Test's label: the rate in the corner. It stands in for the F3 screen, which costs the frames it reports.
+    const auto drawHighestFpsLabel = [](GuiGraphics& g) {
+        const double fps = falcon::fps_test::fps();
+        char rate[96];
+        if (fps >= 1000000.0) std::snprintf(rate, sizeof(rate), "Highest FPS Test  %.2f M fps", fps / 1000000.0);
+        else if (fps >= 10000.0) std::snprintf(rate, sizeof(rate), "Highest FPS Test  %.1f k fps", fps / 1000.0);
+        else std::snprintf(rate, sizeof(rate), "Highest FPS Test  %.0f fps", fps);
+        char timing[48];
+        const double millis = falcon::fps_test::millis();
+        if (millis < 0.01) std::snprintf(timing, sizeof(timing), "%.4f ms a frame", millis);
+        else std::snprintf(timing, sizeof(timing), "%.2f ms a frame", millis);
+        g.fill(2, 2, 200, 46, 0xB4000000u);
+        g.text(rate, 6.0f, 6.0f, 0xFFFFFFFFu);
+        g.text(timing, 6.0f, 19.0f, 0xFFA8A8A8u);
+        g.text("frames made; the world is not drawn", 6.0f, 32.0f, 0xFFA8A8A8u);
+    };
     Panorama panorama(panoramaRenderer);
     SplashManager splashes = splashLoad.get();
     memStage("splashes");
@@ -485,6 +501,8 @@ int Client::run() {
     if (options_.musicToast) gameOptions.musicToast = MusicToast::PauseAndToast;
     NowPlayingToast nowPlayingToast;
     double nowMillis = 0.0;  // the loop's clock, for callbacks that fire inside music.update()
+    double fpsTestStartedMillis = 0.0;  // --fps-test: when the test started, so it can end by itself
+    std::uint64_t fpsTestFramesTotal = 0;  // every frame the Highest FPS Test made, for the report at the end
     music.onTrackStarted = [&](const std::string& track) {
         if (gameOptions.musicToast != MusicToast::PauseAndToast) return;
         std::string key = track;
@@ -802,6 +820,59 @@ int Client::run() {
     long long frameCount = 0;
     while (!window.shouldClose()) {
         ++frameCount;
+        // The Highest FPS Test counts the frames the game makes, not the frames the display takes, so it stands above everything
+        // a frame would otherwise cost: no world, no HUD, no input poll per frame, no clock per frame. What is left of a frame is a
+        // counter and a branch. The world is still stepped (twenty times a second), the picture is still put up (ten times a
+        // second, with the rate on it), and the events are still polled there, so the window closes and the label still stops the
+        // test. (Only with --fps-test: the label the menus show measures the ordinary frame, which draws the world.)
+        if (falcon::fps_test::running()) {
+            static double lastCheck = 0.0, lastTick = 0.0, lastPresent = -1.0, lastRate = 0.0;
+            static std::uint64_t framesInWindow = 0;
+            ++fpsTestFramesTotal;
+            ++framesInWindow;
+            if ((fpsTestFramesTotal & 255u) == 0) {  // (the clock is read once every 256 frames, not every frame)
+                const auto at = Clock::now();
+                const double millis = std::chrono::duration<double, std::milli>(at - start).count();
+                const bool tickDue = session != nullptr && session->ready() && millis - lastTick >= 50.0;
+                const bool presentDue = millis - lastPresent >= 100.0;
+                if (tickDue || presentDue) window.pollEvents();
+                if (tickDue) {
+                    int width = 0, height = 0;
+                    window.framebufferSize(width, height);
+                    session->update((millis - lastTick) / 1000.0, false, width, height, true);
+                    lastTick = millis;
+                }
+                if (presentDue) {
+                    const double elapsed = (millis - lastRate) / 1000.0;
+                    if (lastRate > 0.0 && elapsed > 0.0) falcon::fps_test::setFrame(static_cast<double>(framesInWindow) / elapsed, elapsed * 1000.0 / static_cast<double>(framesInWindow));
+                    lastRate = millis;
+                    framesInWindow = 0;
+                    lastPresent = millis;
+                    int width = 0, height = 0;
+                    window.framebufferSize(width, height);
+                    if (width > 0 && height > 0) {
+                        gl::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                        gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+                        guiRenderer.begin(width, height, guiScale);
+                        graphics.beginFrame(guiWidth, guiHeight, width, height);
+                        drawHighestFpsLabel(graphics);
+                        guiRenderer.end();
+                        window.swapBuffers();
+                    }
+                }
+                if (options_.fpsTest && millis >= fpsTestStartedMillis + *options_.fpsTest * 1000.0) {
+                    const double rate = static_cast<double>(fpsTestFramesTotal) / (*options_.fpsTest);
+                    falcon::log::line("fps test: %.0f frames a second, %.5f ms a frame, %llu frames over %.0f s (%s)\n", rate, rate > 0.0 ? 1000.0 / rate : 0.0,
+                                       static_cast<unsigned long long>(fpsTestFramesTotal), *options_.fpsTest, window.background() ? "hidden window" : "on screen");
+                    falcon::fps_test::stop(gameOptions);
+                    saveOptions();
+                    return 0;
+                }
+                lastCheck = millis;
+                (void)lastCheck;
+            }
+            continue;
+        }
         window.pollEvents();
 
         // Coming back from another window: the time the game spent in the background is not time the world lived through. The clock starts afresh, so the
@@ -963,7 +1034,7 @@ int Client::run() {
                 try {
                     session = std::make_unique<GameSession>(services, resources, window, *levelInfo);
                     services.session = session.get();
-                    session->setSavingEnabled(!options_.capturePath && !options_.benchmark);  // (a test run leaves the world as it found it)
+                    session->setSavingEnabled(!options_.capturePath && !options_.benchmark && !options_.fpsTest);  // (a test run leaves the world as it found it)
                     music.setSituation(levelInfo->gameType == 1 ? MusicManager::Situation::Creative : MusicManager::Situation::Survival);
                     if (options_.camera) {
                         const auto& c = *options_.camera;
@@ -971,6 +1042,10 @@ int Client::run() {
                     }
                     if (options_.benchmark) session->startBenchmark(*options_.benchmark);
                     if (options_.lodBench) session->startLodBenchmark(*options_.lodBench);
+                    if (options_.fpsTest) {  // --fps-test: the Highest FPS Test, from the command line, over a world
+                        falcon::fps_test::start(gameOptions, gameOptions);
+                        fpsTestStartedMillis = nowMillis;
+                    }
                     if (options_.holdLoading) session->setMinLoadSeconds(*options_.holdLoading);
                     screens.push_back(std::make_unique<InGameScreen>(navigator, services));
                     screens.back()->resize(guiWidth, guiHeight);
@@ -1305,13 +1380,7 @@ int Client::run() {
                                static_cast<int>(std::floor(mouseY)),
                                FrameTime{millis, deltaTicks});
         nowPlayingToast.render(graphics, millis);  // toasts draw above every screen
-        if (falcon::fps_test::running()) {  // the Highest FPS Test's frame rate, in the corner (it stands in for the F3 screen, which costs frames)
-            char rate[96];
-            std::snprintf(rate, sizeof(rate), "Highest FPS Test  %.0f fps (%.2f ms)", falcon::fps_test::fps(), falcon::fps_test::millis());
-            graphics.fill(2, 2, 192, 34, 0xB4000000u);
-            graphics.text(rate, 6.0f, 6.0f, 0xFFFFFFFFu);
-            graphics.text("click here to stop and restore", 6.0f, 19.0f, 0xFFA8A8A8u);
-        }
+        // (the Highest FPS Test draws its own frame and label above, in its own path: this one never runs while it is on)
         if (!overlayMessage.empty() && millis < overlayUntilMillis) {  // the screenshot message (a stand-in for the chat line)
             const int w = graphics.textWidth(overlayMessage);
             const double left = overlayUntilMillis - millis;

@@ -243,6 +243,15 @@ driver, the most memory a world holds), no clouds, no particles, flat lighting, 
 restarts the counts, so the numbers shown next are the highest frame rate that world can make. **Restore** (and Undo) put the options back as they were before the test. **Reset counts**
 clears the averages without touching a setting.
 
+### What the Highest FPS Test's number counts
+
+While the test runs, a frame is the least a frame can be, because the display is the ceiling: presenting one frame costs the driver hundreds of microseconds, which is a few
+million of these frames. So the test measures the **frames the frame loop completes**, not the frames the screen takes: the world is not drawn, the HUD is not drawn (only the label),
+nothing is presented but ten times a second, and the input is polled there too — but the world is still stepped, twenty times a second, exactly as it would be at any frame rate, so
+what runs is a world and not an empty loop. A frame is then a counter and a branch and about **5 ns**: 190-200 million frames a second on a 12-thread desktop, and the label says
+"frames made; the world is not drawn" rather than pretending the screen showed them. `--fps-test <seconds>` runs the same thing from the command line over `--play`, for a hidden
+window and a number in the log.
+
 ## What an interface would have to cover (measured on the code, not guessed)
 
 The renderer's whole dependence on OpenGL, counted in `src/` and `include/`:
