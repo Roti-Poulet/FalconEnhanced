@@ -247,6 +247,14 @@ void GameSession::breakThrowable(const LocalPotion& shot) {
     const std::array<double, 3> where = {shot.x, shot.y, shot.z};
     const std::string& kind = shot.throwable;
     if (kind == "ender_pearl") {
+        // ThrownEnderpearl: one pearl in twenty brings an endermite with it, and it appears where the thrower *was* (the game
+        // creates it at the owner's position before the teleport), and only where the world is spawning monsters at all
+        // (ServerLevel.isSpawningMonsters: not on peaceful, and with doMobSpawning on).
+        if (!remote_ && !dead_ && mobSim_ != nullptr && difficulty_ > 0 && gameRuleOn("spawn_monsters") &&
+            randomFloat() < projectiles::kPearlEndermiteChance) {
+            mobSim_->spawn("endermite", player_.x, player_.y, player_.z);  // (not persistent: it despawns like any other)
+            log::line("ender pearl: an endermite came with it at %.2f %.2f %.2f\n", player_.x, player_.y, player_.z);  // (a test aid)
+        }
         teleportToPearl(shot);
         return;
     }

@@ -2336,6 +2336,9 @@ static void writeHashedStack(Writer& w, const ItemStack& stack) {
 
 void MultiplayerClient::sendContainerClick(int containerId, int slot, int button, int mode, const std::vector<std::pair<int, ItemStack>>& changed, const ItemStack& carried) {
     if (phase_ != Phase::Play) return;
+    if (std::getenv("FALCON_USE_LOG") != nullptr) {  // (a test aid: what a menu click carries, for the lab's container row)
+        falcon::log::line("--click: container %d state %d slot %d button %d mode %d, %zu changed\n", containerId, containerStates_[containerId], slot, button, mode, changed.size());
+    }
     Writer w;
     w.varint(containerId);
     w.varint(containerStates_[containerId]);

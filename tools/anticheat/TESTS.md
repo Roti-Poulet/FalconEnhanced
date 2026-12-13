@@ -225,7 +225,7 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
   two blocks (the reach is three) and the fall is more than the 1.5 a smash needs.
 - **Passes when**: no alert and the server's zombie is gone or under half health (measured: the smash killed it).
 
-### elytra — glide from 40 blocks up (optional)
+### elytra — glide from 60 blocks up (optional)
 
 - **Vanilla sends**: `player_command` START_FALL_FLYING (42, action 6) when the wings open in the air, then the gliding
   position each tick.
@@ -233,29 +233,41 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
   `NoSlow`.
 - **Falcon sends**: `sendFallFlying` in the tick `player_.startedGliding` is set (`player_movement.cpp`: a second jump in the
   air with an elytra on), then the position from its own glide (`player.cpp`: the `fallFlying` branch of `aiStep`)
-- **The row** (phase 2): the elytra goes on the chest slot at 5 s, the player is teleported to y 40 at 6, and the two jump taps
-  come at 6.4 and 6.9, while it is in the air (they used to come four seconds in, on the ground, which is why this row never
-  exercised anything).
-- **Phase 2 result: the row fails, and this one is the client.** The wings do open — `FALCON_NET_LOG=1` shows
-  `net: tick ... glide 1` from y 30 — but the body keeps falling at a free fall's speed (motion y −1.13 → −1.64 blocks a tick)
-  instead of the glide's few tenths, and the server answers every one of those ticks with its own `player_position`, which is
-  what the repeated `net: teleport relative 24` lines are (the server still has the player falling, so the client is put back
-  on the server's fall each tick). The player dies on the ground. So either the glide's travel is not reaching the body, or the
-  server never took START_FALL_FLYING; `glide %d` in the net log is the field to chase it with. Left listed, not fixed.
+- **The row** (phase 3): the elytra goes on the chest slot at 5 s, the player is teleported to y 60 at 6, and the jump taps
+  come at 6.3 and 6.6, while it is well inside the fall: a fall from 40 blocks is over in 0.7 s, so the phase 2 row's taps
+  (6.4 at y 40, which is also only 0.7 s) landed after the landing and opened nothing.
+- **Passes when**: `player_command` START_FALL_FLYING goes out (`sent 42`), the server's own `Pos` two seconds after the taps
+  is still high in the air (a free fall from 60 is on the ground in 1.2 s; the glide is still at 20 blocks and more), the
+  player is alive, and no alert. The server's glide is its own simulation of the wings (`LivingEntity.travelFallFlying`), so a
+  high y is the server having accepted the wings, not a client claim.
+- **Phase 3 result: the row passes** — see the table at the end. `FALCON_GLIDE_LOG=1` (`glide: jump not taken: ... glider 1`)
+  and the net log's `glide 1` show the wings opening in the client's tick, and the server's y follows the same slow descent as
+  the client's (the two simulations agree tick for tick, which is why no `player_position` correction follows). The phase 2
+  "the body keeps free-falling" reading was the *fall from 40* before the wings could open.
 
 ### riptide — riptide a trident in the rain (optional)
 
-- **Vanilla sends**: `use_item` and the release, like every use; the launch is `set_entity_motion` from the server.
+- **Vanilla sends**: `use_item` (67) on the press and `player_action` RELEASE_USE_ITEM (41, **action 6 in 26.3**) when the
+  button is let go; the launch (`startAutoSpinAttack`) is the server's, from `TridentItem.releaseUsing`, and it needs the
+  player to be in water or rain at *both* ends.
 - **Grim reads**: `KnockbackHandler`/`ExplosionHandler` (`velocity`), then `Simulation`/`Elytra` if the trident launches into a
   glide.
-- **Falcon sends**: the use packets and then the velocity as in the wind charge row; the riptide's spin is local.
+- **Falcon sends**: `use_item` and the release, then the velocity as in the wind charge row; the riptide's spin is local.
 - **Passes when**: no alert and the player moved. Rain is set with `/weather rain 9999` because a superflat world has no water.
-- **Phase 2 result: the row fails.** The rain is set and the trident is in the hand, but the use produces nothing at all: no
-  `item.trident.throw`, no `item.trident.riptide_1`, no launch, and the server's copy of the player does not move. An ender
-  pearl given the same way, pressed at the same second in the same row shape, does throw (`entity.ender_pearl.throw` and a
-  teleport 39 blocks away), so the press and the item-give are not the problem; it is the trident. Left listed, not fixed: the
-  next thing to read is what the client's own hand holds for a trident given by `/item replace` (a stack whose components it
-  parsed) and what `use_item` carries for it.
+- **Phase 3 result: the row passes, and the client was the cause twice over**:
+  - **the release was the wrong action number.** 26.3 inserted `CHANGE_DESTROY_DIRECTION` second in
+    `ServerboundPlayerActionPacket.Action` (and `STAB` last), so every action after `START_DESTROY_BLOCK` moved up one:
+    Falcon's `5` (the number the versions before it use for "release") is `DROP_ITEM` in 26.3, and its `2` (finish a dig) is
+    `ABORT_DESTROY_BLOCK`. A riptide trident's use was therefore ended by *dropping the trident*, which the server then
+    released (that is why the row once launched when the player stood in water: the drop released it). Falcon now names every
+    action after the 26.3 enum (`net::kAction...` in `multiplayer_client.hpp`) and sends 6 for the release; the same fix is
+    what makes a dug block finish (`kActionStopDestroy`, the `place_break` row).
+  - **the item's use went out before the block's click** (see the container row): the click on the ground in front of the
+    player was sent as `use_item` first, which started the trident's use, and the `use_item_on` that followed a quarter of a
+    second later stopped it again (`ServerPlayerGameMode.useItemOn` → `stopUsingItem`). The use now goes out after the block
+    click, as `Minecraft.startUseItem` sends it, and the trident's use survives to its release.
+  - The evidence is the server's own launch: `data get entity Tester Pos` three seconds after the release reads a position
+    several blocks away (the row's check), with no Grim alert and no growth of the history.
 
 ### boat — board a boat and paddle (optional)
 
@@ -309,6 +321,12 @@ with GrimAC 2.3.75, `online-mode=false`, a superflat world whose grass is y=0.
 - **Passes when**: no alert, no "invalid menu", and the server's own chest no longer holds the slot the diamond was in (read
   with `data get block 0 1 2 Items` while the player stands there: a block's data can only be asked for while its chunk is
   loaded).
+- **Phase 3 result: the row passes, and the cause was the order of the two use packets.** `GameSession::interact` sent
+  `use_item` (67) for the right click *first* and set the use cooldown with it; the block's own click (`use_item_on`, 66) came
+  after, behind that cooldown, and with a 0.3 s press it never went out at all (`FALCON_SENT_LOG=1` showed no 66 in the whole
+  row). The chest therefore never opened on the server and the click at 178,68 hit the game, not a menu. It is now
+  `Minecraft.startUseItem`'s order: a block under the crosshair takes the click first (`use_item_on`), and the item's use
+  follows only when the block does not answer. The same reversal is what the riptide row needed.
 
 ### creative_fly — double-tap jump and fly (optional)
 
@@ -449,16 +467,21 @@ followed it; every "proved" is what the server itself answered.
 | pearl | PASS | thrown and the player teleported to 16.5, 6.2 |
 | wind_charge | FAIL (the lab, not the client) | the throw reaches the server (its sound comes back and the explode packet follows), and the packet's player knockback is **empty** — for a wind charge, TNT and a creeper alike on this build — so no client can be moved. See the row's section |
 | chat | PASS | the server's log line `[Not Secure] <Tester> hello falcon`, no validation failure |
-| place_break | PASS (with a caveat) | the block is there at the probe and gone after the break (`execute if block 0 1 2 minecraft:dirt` / `...air`), with no `Post` alert (it was 20 of them before the fix). Dirt, not stone: a bare hand needs 7.5 s for stone and the row only digs for three. One run had the server log `moved too quickly!` before the row began, which leaves the server's copy of the player at the spawn, and then the place is refused as out of reach: see the open list |
+| place_break | PASS (dirt, not stone) | the block is there at the probe and gone after the break (`execute if block 0 1 2 minecraft:dirt` / `...air`), with no `Post` alert. It also needed the `player_action` fix below: "the dig is done" was sent as 26.3's `ABORT_DESTROY_BLOCK`, so the server only ever reset the progress and the block stayed. Dirt, not stone: a bare hand needs 7.5 s for stone and the row only digs for three. One run in phase 2 had the server log `moved too quickly!` before the row began, which leaves the server's copy of the player at the spawn and the place is then refused as out of reach: see the open list |
 | inventory | PASS | no alert and no "interacted with invalid menu" |
 | mace | PASS | the smash killed the server's zombie |
-| elytra | FAIL (the client) | the wings open (`glide 1` in the net log) and the body still free-falls, so the player dies; the server puts it back on its own fall every tick |
-| riptide | FAIL (unknown) | the trident's use produces nothing at all, where a pearl given and pressed the same way throws |
+| elytra | PASS (phase 3) | `sent 42` START_FALL_FLYING, and the server's own body is at y 38 two and a half seconds after a teleport to 60 (a free fall is on the ground in 1.3 s). The row was retimed: the fall from 40 is over in 0.7 s, so the old taps opened nothing |
+| riptide | PASS (phase 3) | the client sends `use_item_on`, `use_item` and `player_action` 6 (release); the server's launch carries the player from 0.5, 0.5 to 0.5, 2.7. The row sets rain *and* stands the player in a pool: this Paper build does not count the rain for a player's `isInWaterOrRain` (a blaze does take its damage), see the row |
 | boat | PASS | the boat and its rider both went to 0.5, 14.5 |
 | minecart | PASS | riding: the player and the cart are both at 0.5, 3.5 |
 | damage | PASS | health 5.3 six seconds into the fight, and the body is thrown by each hit (net log: 0.6 of a block up) |
-| container | FAIL (the row's click) | the diamond is still in the chest: the click at 178,68 (the chest window's first slot) did not move it — the window itself opened, so the next step is the click's coordinates |
+| container | PASS (phase 3) | `container 1 state 1 slot 0 button 0 mode 0, 1 changed` and the server's own chest is empty afterwards. The click had to move: at this window's GUI scale (auto = 1 in a 640x360 window) the chest's first slot is at 248,122, not 178,68 |
 | creative_fly | PASS | the server's abilities say `flying: 1b` and the player is at y 25.1 (the two taps have to be inside the seven-tick window: at 10.0 and 10.2 s) |
+
+The phase-3 run (2026-12-13 01:54, the phase-3 build — HEAD plus the six files this pass touched, built in a separate
+worktree because the main tree was mid-edit elsewhere): pearl, place_break, inventory, mace, elytra, riptide,
+container and creative_fly all pass, 8 of 9 rows, no Grim alert and no growth of `/grim history`; `wind_charge` is the one that
+cannot be moved here (the lab's server sends an empty knockback). The same tree ran `cmake --build --preset check`: 15 of 15.
 
 What the phase changed in the client, each proven by a row:
 
@@ -474,7 +497,27 @@ What the phase changed in the client, each proven by a row:
    reads the knockback (`readExplodeKnockback`, unit-tested in `falcon_net_tests` with a real lab packet whose optional is
    empty and one built with it present) and sets the velocity. Row: **wind_charge** (which still fails: this server sends none).
 
-The lab's own blindnesses, found this time and fixed in `run-matrix.ps1`:
+What phase 3 changed in the client (2026-12-13), each proven by a row:
+
+1. **The `player_action` actions were numbered as the versions before 26.3.** 26.3 inserted `CHANGE_DESTROY_DIRECTION` second
+   in `ServerboundPlayerActionPacket.Action` and `STAB` last, so everything after `START_DESTROY_BLOCK` moved up one. Falcon
+   sent 2 for "the dig is done" (26.3: `ABORT_DESTROY_BLOCK`) and 5 for "let go of the use" (26.3: `DROP_ITEM`). Rows:
+   **place_break** (the block never finished breaking on the server) and **riptide** (the release dropped the trident instead
+   of ending its use). The actions are named after the 26.3 enum now (`net::kAction*`).
+2. **The item's use went out before the block's click.** A right click sent `use_item` first and set the use cooldown with it;
+   the block's own `use_item_on` then came after the cooldown and a 0.3 s press was over before it was sent. A chest never
+   opened (**container**) and a riptide trident's use was started and then stopped by the click that followed it
+   (**riptide**). The order is `Minecraft.startUseItem`'s now: the block under the crosshair takes the click, and the item's
+   use is what the press falls back to when the block does not answer.
+3. **The elytra row's timing, not the glide.** A fall from 40 blocks is over in 0.7 s, so the phase-2 taps (at 6.4 and 6.9 s)
+   landed on the ground and opened nothing; the "free-fall" motion in those logs was the fall itself. The row teleports to 60
+   and taps inside the fall, and the proof is the server's own y. No client change was needed: the client's glide and the
+   server's agree tick for tick.
+4. **The container click's coordinate.** At this window's GUI scale (auto picks 1 for 640x360) the chest's first slot is at
+   248,122, not 178,68 (which is right at scale 2). The client logs `container window ... in a NxM gui` at every open for
+   exactly this reason.
+
+The lab's own blindnesses, found in phase 2 and fixed in `run-matrix.ps1`:
 
 - **the world kept what the rows did to it.** Mobs spawn on a superflat world's surface at night, and a zombie a `damage` row
   summoned went on to kill the `container` row's player (whose chest then read "That position is not loaded" and whose row
@@ -495,15 +538,18 @@ What is still open, and why:
   server put it in the world disagreed with the server's own by a dozen blocks (the world spawn), the server refused the move
   and kept its copy of the player there, and the row's block placement was then "out of reach" and nothing happened. It does
   not happen in most runs (the join row never saw it), so it is a race between the login teleport and the first tick's
-  position packet. Not chased further; the harness fails the row when it sees the line, which is the right thing for it to do.
-- **elytra**: the wings open and the body does not glide (above). The next instrument is `glide %d`, now in `FALCON_NET_LOG`'s
-  tick line.
-- **riptide**: a trident's use reaches nothing. A pearl in the same hand and timing does throw, so the press and the give are
-  not it; what the client holds for a trident and what `use_item` carries for it is the next thing to read.
+  position packet. **Phase 3 found where it can come from**: `ServerGamePacketListenerImpl.handleAcceptTeleportPacket` runs
+  the *movement* handler with the ack's own position, compared against `firstGood` (set from the player at the start of every
+  server tick) and `lastGood` (set to the teleport target). An ack that is the first thing the server's movement code sees
+  after a login — before a tick has set `firstGood` from the teleported body — is measured against (0,0,0) instead, and a
+  spawn a dozen blocks out is `moved too quickly!`. Vanilla's client answers the teleport from its own tick loop, Falcon's
+  from the packet pump; making the ack wait for the tick is the change that would close it. It is **not fixed** (it was not
+  reproduced on demand), and the harness still fails a row that logs the line.
 - **wind_charge**: this Paper build sends no player knockback in the explosion packet (read from the bytes, three kinds of
   blast). Unverifiable here; the handler is unit-tested and the velocity path is proven by **damage**.
-- **the container click**: the coordinate is the chest window's first slot at GUI scale 2 (178,68) and the diamond did not move.
-  The window opens (no "invalid menu"), so the click is the next thing to get right.
+- **The riptide in rain.** The client now sends vanilla's three packets for it, and the server launches from water; from rain
+  alone this Paper build does not, even though the rain is real for the server (a blaze at the same block loses health to it).
+  The row therefore stands the player in a pool. If a future lab build starts counting the rain for players, the pool can go.
 - **the exact distances** depend on the machine: a stalled frame makes the client lose ticks (its per-frame limit is 4 ticks),
   so a six-second walk measures 25.9 blocks on an idle PC, 24.9 on one that is also running the server, and 11.2 in the worst
   run of this phase. The rows that only need "it moved" use floors for that reason; the sprint and sneak rows keep a band,

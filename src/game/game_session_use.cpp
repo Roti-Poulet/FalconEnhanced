@@ -91,6 +91,44 @@ void GameSession::stopUsingItem() {
     usedOffhand_ = false;
 }
 
+// The use-state item properties of the stack in a hand: IsUsingItem.get (the owner is using this very stack), UseDuration.get
+// (Item.getUseDuration less getUseItemRemainingTicks, the number the hand pose and the shot both read), CrossbowPull.get (the
+// wind-up over the ticks the crossbow takes) and the stack's own Broken / Damaged / Charge. Everything Falcon cannot answer
+// stays at its "not being used" default, which is the game's answer for a stack with no owner.
+ItemModelProperties GameSession::heldItemProperties(bool offhand) const {
+    ItemModelProperties properties;
+    const ItemStack& stack = offhand ? inventory_.offhand() : inventory_.item(inventory_.selected);
+    if (stack.isEmpty()) return properties;
+    properties.charged = stack.charged;
+    properties.broken = stack.isDamageable() && stack.damage >= stack.maxDamage() - 1;
+    properties.damaged = stack.isDamaged();
+    if (usingItem_ && usedOffhand_ == offhand && useTicksLeft_ > 0) {
+        const float elapsed = static_cast<float>(useDuration_ - useTicksLeft_) + static_cast<float>(partialTick_);
+        properties.usingItem = true;
+        properties.useDuration = elapsed;
+        properties.useRemaining = static_cast<float>(useTicksLeft_) - static_cast<float>(partialTick_) + 1.0f;
+        if (stack.type().name == "crossbow" && !stack.charged) {
+            const int chargeTicks = projectiles::crossbowChargeTicks(enchantmentLevel(stack, "minecraft:quick_charge"));
+            properties.crossbowPull = chargeTicks > 0 ? std::clamp(elapsed / static_cast<float>(chargeTicks), 0.0f, 1.0f) : 0.0f;
+        }
+    }
+    return properties;
+}
+
+ItemUseState GameSession::itemUseState() const {
+    ItemUseState state;
+    if (!usingItem_ || useTicksLeft_ <= 0) return state;
+    state.used = inventory_.item(usedSlot_);
+    if (state.used.isEmpty()) return state;
+    state.elapsed = static_cast<float>(useDuration_ - useTicksLeft_) + static_cast<float>(partialTick_);
+    state.remaining = static_cast<float>(useTicksLeft_) - static_cast<float>(partialTick_) + 1.0f;
+    if (state.used.type().name == "crossbow" && !state.used.charged) {
+        const int chargeTicks = projectiles::crossbowChargeTicks(enchantmentLevel(state.used, "minecraft:quick_charge"));
+        state.pull = chargeTicks > 0 ? std::clamp(state.elapsed / static_cast<float>(chargeTicks), 0.0f, 1.0f) : 0.0f;
+    }
+    return state;
+}
+
 // A bite is quiet or loud by chance with a pitch around 1, a sip is quiet with a pitch of 0.9 to 1. (The crumbs that fly from a bite are not drawn.)
 void GameSession::emitUseEffects(const ItemType& type) {
     const bool drink = type.consumeAnimation == "drink";

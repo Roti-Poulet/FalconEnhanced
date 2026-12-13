@@ -211,6 +211,9 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     particles_.init();
     particles_.setResources(&resources_);
     particles_.setLightSource([this](int x, int y, int z, int& sky, int& block) { renderer_.lightAtWithCarried(x, y, z, sky, block); });
+    // What a mod draws in the world (render/mod_world_draw.hpp): its pictures come out of the same assets (a mod's own folder is a resource pack), and every
+    // primitive is lit by the light of the block it stands in, exactly as the particles are. Nothing is compiled or drawn until a mod draws something.
+    modWorldDraw_.attach(resources_, [this](int x, int y, int z, int& sky, int& block) { renderer_.lightAtWithCarried(x, y, z, sky, block); });
     // An emitter anchored to the player follows the eyes of the player, wherever they go (a mod's vortex round the player, or the capture aid's).
     emitters_.setAnchor([this] { return player_.eye(); });
     // What Falcon's own mods may reach of this world (mods/wasm/): the same things the VM mods are given, and the three that write (a block, an item dropped, chat).
@@ -1156,7 +1159,7 @@ void GameSession::actionPress(const KeyId& id, int mods) {
         // LocalPlayer.drop: what is in the hand leaves it here at once (the server's answer is what puts it back if it refuses),
         // and the packet goes out whether the hand held anything or not.
         const ItemStack thrown = inventory_.removeFromSelected((mods & GLFW_MOD_CONTROL) != 0);
-        remote_->sendAction((mods & GLFW_MOD_CONTROL) != 0 ? 4 : 3);
+        remote_->sendAction((mods & GLFW_MOD_CONTROL) != 0 ? net::kActionDropAll : net::kActionDropItem);
         if (!thrown.isEmpty()) swingArm();
     } else if (keyIs("key.drop", id) && ready_ && info_.gameType != 3 && !dead_) {
         const ItemStack thrown = inventory_.removeFromSelected((mods & GLFW_MOD_CONTROL) != 0);
@@ -1169,7 +1172,7 @@ void GameSession::actionPress(const KeyId& id, int mods) {
     if (keyIs("key.togglePerspective", id) && ready_) perspective_ = (perspective_ + 1) % 3;
     // F swaps the held item with the offhand one.
     if (keyIs("key.swapOffhand", id) && ready_ && info_.gameType != 3) {
-        if (remote_) remote_->sendAction(6);  // SWAP_ITEM_WITH_OFFHAND: the server swaps and sends the slots
+        if (remote_) remote_->sendAction(net::kActionSwapOffhand);  // the server swaps and sends the slots
         else std::swap(inventory_.selectedItem(), inventory_.offhand());
     }
 }

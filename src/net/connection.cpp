@@ -1,4 +1,5 @@
 #include "falcon/net/connection.hpp"
+#include "falcon/util/log.hpp"
 #include "falcon/util/server_address.hpp"
 
 #include <cstdlib>
@@ -285,6 +286,8 @@ void Connection::transmit(Bytes& bytes) {
 
 void Connection::send(int id, const Bytes& body) {
     if (!open_.load()) return;
+    static const bool logSent = std::getenv("FALCON_SENT_LOG") != nullptr;
+    if (logSent) falcon::log::line("sent %d, %zu bytes\n", id, body.size());  // (a test aid: what the lab is told)
     Bytes bytes = frameOf(id, body, threshold_.load());
     std::lock_guard<std::mutex> lock(sendMutex_);  // (the cipher goes through the stream in order: the packets must too)
     transmit(bytes);

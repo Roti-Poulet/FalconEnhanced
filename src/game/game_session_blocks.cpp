@@ -281,7 +281,7 @@ void GameSession::swingArm(bool offhand) {
 
 // MultiPlayerGameMode.stopDestroyBlock: a dig that is let go of before it is done is told to the server as aborted.
 void GameSession::stopDigging(bool abort) {
-    if (abort && digPos_ && remote_) remote_->sendDig(1, (*digPos_)[0], (*digPos_)[1], (*digPos_)[2], digFace_);
+    if (abort && digPos_ && remote_) remote_->sendDig(net::kActionAbortDestroy, (*digPos_)[0], (*digPos_)[1], (*digPos_)[2], digFace_);
     digPos_.reset();
     digProgress_ = 0.0f;
     digTicks_ = 0;
@@ -315,7 +315,7 @@ void GameSession::digSurvival(double dt, bool fresh) {
         if (registry_->isAir(block) || pos[1] <= kMinY) return;
         if (digDelay_ > 0 && !fresh) return;
         digFace_ = target_->face;
-        if (remote_) remote_->sendDig(0, pos[0], pos[1], pos[2], digFace_);  // (START_DESTROY_BLOCK, also for a block that goes at once)
+        if (remote_) remote_->sendDig(net::kActionStartDestroy, pos[0], pos[1], pos[2], digFace_);  // (also for a block that goes at once)
         if (perTick(block) >= 1.0f) {
             breakBlockAt(pos[0], pos[1], pos[2], true);
             return;
@@ -342,7 +342,7 @@ void GameSession::digSurvival(double dt, bool fresh) {
         ++digTicks_;
         swingArm();
         if (digProgress_ >= 1.0f) {
-            if (remote_) remote_->sendDig(2, pos[0], pos[1], pos[2], digFace_);  // STOP_DESTROY_BLOCK: the block is done
+            if (remote_) remote_->sendDig(net::kActionStopDestroy, pos[0], pos[1], pos[2], digFace_);  // the block is done
             breakBlockAt(pos[0], pos[1], pos[2], true);
             stopDigging(false);
             digDelay_ = 5;
@@ -411,6 +411,14 @@ void GameSession::interact(double dt, bool active) {
     useRawO_ = useDown;
     bool attack = services_.options.toggleAttack ? attackLatched_ : attackDown;
     const bool use = services_.options.toggleUse ? useLatched_ : useDown;
+    if (std::getenv("FALCON_USE_LOG") != nullptr) {  // (a test aid: the use key and whether a screen is taking the tick)
+        static int lastUseState = -1, lastActiveState = -1;
+        if (static_cast<int>(use) != lastUseState || static_cast<int>(active) != lastActiveState) {
+            lastUseState = use ? 1 : 0;
+            lastActiveState = active ? 1 : 0;
+            falcon::log::line("--use: use %d, active %d, using %d, held %d\n", use ? 1 : 0, active ? 1 : 0, usingRemote_ ? 1 : 0, useHeld_ ? 1 : 0);
+        }
+    }
     bool hitEntity = false;  // this click hit a mob, not the block behind it
     useHeld_ = use;
     const bool pressed = attack;
@@ -600,23 +608,30 @@ void GameSession::interact(double dt, bool active) {
     }
     // (the game's right-click delay is not cleared by letting go: clicking again at once must not place a second block, and it put gravity
     // blocks inside the one that had only just started to fall when it was)
+    //
+    // The order is Minecraft.startUseItem's: a block under the crosshair takes the click first (MultiPlayerGameMode.useItemOn, sent below),
+    // and the item's use (ServerboundUseItemPacket) is what the click falls back to when no block took it. This block used to send the item's
+    // use first, and the use cooldown it set then swallowed the block's click in the same press: a chest stayed shut (the lab's container row
+    // saw no use_item_on at all), and a riptide trident's use was started and then stopped again by the block click that followed.
+    const ItemStack& heldStack = useStack;
+    const std::string heldName = heldStack.isEmpty() ? std::string() : heldStack.type().name;
+    // On a server the packet goes for whatever is in the hand, empty or not: the server is what decides whether the item does anything (a plugin's
+    // lobby selector, a written book, a menu item, an item that answers a click). Only what Falcon itself *shows* has to be recognised here.
+    const bool chargeable = heldName == "bow" || heldName == "crossbow" || heldName == "shield" || heldName == "trident";
+    const bool showsLocally = !heldStack.isEmpty() && (heldStack.type().food.has_value() || heldName == "spyglass" || heldStack.type().consumable ||
+                                                       heldStack.type().armorSlot != EquipSlot::None || chargeable);  // (a chargeable item: the pose and the charge are predicted, the arrow is the server's)
+    const auto startHeldItemUse = [&] {
+        if (std::getenv("FALCON_USE_LOG") != nullptr) falcon::log::line("--use: '%s' sent, pitch %.1f\n", heldName.c_str(), player_.pitch);  // (a test aid)
+        remote_->sendUseItem(player_.yaw, player_.pitch, useOffHand);
+        usingRemote_ = true;
+        placeCooldown_ = kPlaceDelay;
+        if (heldName == "spyglass") startUsingSpyglass();
+        else if (showsLocally && !usingItem_ && (!heldStack.type().consumable || canConsume(heldStack))) startUsingItem(useOffHand);  // (the bites are heard and the hand brings it up while the server counts)
+    };
     if (remote_) {  // using an item (eating, drawing a bow ...) goes to the server once; letting go tells it that the use stopped
-        const ItemStack& held = useStack;
-        const std::string& heldName = held.isEmpty() ? std::string() : held.type().name;
-        // On a server the packet goes for whatever is in the hand, empty or not: the server is what decides whether the item does anything (a plugin's
-        // lobby selector, a written book, a menu item, an item that answers a click). Only what Falcon itself *shows* has to be recognised here.
-        const bool chargeable = heldName == "bow" || heldName == "crossbow" || heldName == "shield" || heldName == "trident";
-        const bool showsLocally = !held.isEmpty() && (held.type().food.has_value() || heldName == "spyglass" || held.type().consumable ||
-                                                      held.type().armorSlot != EquipSlot::None || chargeable);  // (a chargeable item: the pose and the charge are predicted, the arrow is the server's)
-        if (use && !usingRemote_ && placeCooldown_ <= 0.0) {
-            remote_->sendUseItem(player_.yaw, player_.pitch, useOffHand);
-            usingRemote_ = true;
-            placeCooldown_ = kPlaceDelay;
-            if (heldName == "spyglass") startUsingSpyglass();
-            else if (showsLocally && !usingItem_ && (!held.type().consumable || canConsume(held))) startUsingItem(useOffHand);  // (the bites are heard and the hand brings it up while the server counts)
-        }
+        if (use && !usingRemote_ && placeCooldown_ <= 0.0 && !target_) startHeldItemUse();  // (no block to take the click: the item is used here)
         if (!use && usingRemote_) {
-            remote_->sendAction(5);  // RELEASE_USE_ITEM
+            remote_->sendAction(net::kActionReleaseUse);
             usingRemote_ = false;
             if (usingSpyglass_) stopUsingSpyglass();
             if (usingItem_) releaseUsingItem();  // (a predicted bow comes down; the arrow is the server's and none is shot here)
@@ -786,8 +801,8 @@ void GameSession::interact(double dt, bool active) {
             return;
         }
         // GoatHornItem.use: play the horn and wait its seven seconds.
-        const std::string& heldName = useStack.type().name;
-        if (heldName == "goat_horn") {
+        const std::string& hornName = useStack.type().name;
+        if (hornName == "goat_horn") {
             playWorldSound("item.goat_horn.sound.0", SoundSource::Players, 1.0f, 1.0f);
             placeCooldown_ = 7.0;
             swingArm(useOffHand);
@@ -835,7 +850,7 @@ void GameSession::interact(double dt, bool active) {
     if (attack && creative() && breakCooldown_ <= 0.0) {  // creative: every block goes at once, five ticks apart
         breakCooldown_ = kRepeatDelay;
         if (target_->y > kMinY) {  // the floor of the world stays
-            if (remote_) remote_->sendDig(0, target_->x, target_->y, target_->z, target_->face);
+            if (remote_) remote_->sendDig(net::kActionStartDestroy, target_->x, target_->y, target_->z, target_->face);
             breakBlockAt(target_->x, target_->y, target_->z, false);
             target_ = raycastBlocks(renderer_.level(), eye, look, kReach);
         }
@@ -844,6 +859,9 @@ void GameSession::interact(double dt, bool active) {
     if (use && placeCooldown_ <= 0.0 && target_) {
         placeCooldown_ = kPlaceDelay;
         if (remote_ && !useItemRemote()) return;  // (the server answers a lever, a chest ...: only a block put down is shown at once)
+        // MultiPlayerGameMode.useItemOn answered PASS (the block said nothing to the click): the press goes on to the item in the hand, as
+        // Minecraft.startUseItem does. A chest, a lever or a door returns above and never reaches this; a trident, a bow or a bucket does.
+        if (remote_ && use && !usingRemote_) startHeldItemUse();
         // A lever, button, door, trapdoor or fence gate answers to the right click (sneaking with something in the hand puts the item down instead).
         if (redstone_ && !(player_.sneaking && !useStack.isEmpty()) && redstone_->use(target_->x, target_->y, target_->z)) {
             swingArm(useOffHand);
@@ -876,8 +894,8 @@ void GameSession::interact(double dt, bool active) {
             // axe loses a point of durability (not in creative).
             if (!remote_) {
                 const ItemStack& held = useStack;
-                const std::string heldName = held.isEmpty() ? std::string() : held.type().name;
-                if (!held.isEmpty() && heldName.size() > 4 && heldName.compare(heldName.size() - 4, 4, "_axe") == 0) {
+                const std::string axeName = held.isEmpty() ? std::string() : held.type().name;
+                if (!held.isEmpty() && axeName.size() > 4 && axeName.compare(axeName.size() - 4, 4, "_axe") == 0) {
                     const std::string blockName = registry_->type(clicked).name;
                     const std::size_t colon = blockName.find(':');
                     const std::string path = colon == std::string::npos ? blockName : blockName.substr(colon + 1);
@@ -927,9 +945,9 @@ void GameSession::interact(double dt, bool active) {
             }
         }
         if (!useStack.isEmpty()) {
-            const std::string& heldName = useStack.type().name;
-            if ((heldName == "flint_and_steel" || heldName == "fire_charge") && useFireStarter(heldName, *target_)) return;
-            if (heldName == "ender_eye" && !remote_) {  // EndPortalFrameBlock / EnderEyeItem: an eye of ender goes into a frame, and a ring of twelve filled frames opens the portal
+            const std::string& clickedWith = useStack.type().name;  // (a name of its own: two others are already in scope)
+            if ((clickedWith == "flint_and_steel" || clickedWith == "fire_charge") && useFireStarter(clickedWith, *target_)) return;
+            if (clickedWith == "ender_eye" && !remote_) {  // EndPortalFrameBlock / EnderEyeItem: an eye of ender goes into a frame, and a ring of twelve filled frames opens the portal
                 const Block frame = renderer_.level().block(target_->x, target_->y, target_->z);
                 if (isBlockNamed(frame, "end_portal_frame") && registry_->get(frame, "eye") == "false") {
                     setBlock(target_->x, target_->y, target_->z, registry_->with(frame, "eye", "true"));
@@ -979,8 +997,8 @@ void GameSession::interact(double dt, bool active) {
         // The stack that places a block puts its block down (in the state blockStateForPlacement() chooses) and, outside creative, is used up one at a time.
         // A use press tries the main hand and then the offhand, so a stack of blocks held off hand goes down when the main hand holds nothing
         // that can be put there.
-        const auto placeFrom = [&](ItemStack& heldStack, bool offhand) -> bool {
-            const int heldBlock = heldStack.isEmpty() ? -1 : heldStack.type().blockIndex;
+        const auto placeFrom = [&](ItemStack& placing, bool offhand) -> bool {
+            const int heldBlock = placing.isEmpty() ? -1 : placing.type().blockIndex;
             if (heldBlock < 0 || !inWorld || !registry_->state(there).has(kStateReplaceable) || insidePlayer) return false;
             const std::array<double, 3> cursor = {eye[0] + look[0] * target_->distance - target_->x, eye[1] + look[1] * target_->distance - target_->y, eye[2] + look[2] * target_->distance - target_->z};
             Block placed = blockStateForPlacement({*registry_, heldBlock, *target_, player_.yaw, player_.pitch, player_.sneaking, cursor});
@@ -1022,8 +1040,8 @@ void GameSession::interact(double dt, bool active) {
                 playBlockSound(placed, "place", breakOrPlaceMix(type.soundVolume, type.soundPitch), SoundSource::Blocks, &where);
             }
             if (!creative() && !remote_) {
-                heldStack.shrink(1);
-                if (heldStack.isEmpty()) heldStack = ItemStack();
+                placing.shrink(1);
+                if (placing.isEmpty()) placing = ItemStack();
             }
             return true;
         };

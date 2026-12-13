@@ -99,6 +99,8 @@ inline constexpr int kShieldDisableTicks = 100;
 
 // ThrownEnderpearl: the pearl takes its thrower where it broke, at the price of five points of damage (DamageTypes.ENDER_PEARL).
 inline constexpr float kPearlDamage = 5.0f;
+// ThrownEnderpearl.onHit: one pearl in twenty (random.nextFloat() < 0.05) brings an endermite with it, where the thrower stood.
+inline constexpr float kPearlEndermiteChance = 0.05f;
 
 // ThrownEgg.onHitEntity / Snowball.onHitEntity: three points against a blaze or the ender dragon, nothing against anything else (they
 // are still hit, and pushed).

@@ -453,6 +453,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     };
     h.inventorySlot = [this](int slot, const ItemStack& stack) {
         if (slot < 0 || slot >= 41) return;
+        if (std::getenv("FALCON_SLOT_LOG") != nullptr) falcon::log::line("slot %d <- '%s' x%d\n", slot, stack.isEmpty() ? "" : stack.type().name.c_str(), stack.count);
         inventory_.item(slot) = stack;
         remoteSlots_[static_cast<std::size_t>(slot)] = stack;  // (the server knows it: nothing to tell back)
     };

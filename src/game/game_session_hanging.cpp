@@ -345,7 +345,9 @@ void GameSession::renderLocalHangings(const std::array<double, 3>& camPos) {
                 const int key = static_cast<int>(hanging.item.item);
                 auto found = frameIcons_.find(key);
                 if (found == frameIcons_.end()) {
-                    const Image picture = itemIcons_.render(hanging.item, 32);
+                    // (no owner: a frame's item is never in the state the player holding one is in — the game resolves a
+                    // frame's contents with no entity)
+                    const Image picture = itemIcons_.renderInWorld(hanging.item, 32);
                     found = frameIcons_.emplace(key, picture.empty() ? nullptr : std::make_unique<Texture2D>(picture, FilterMode::Nearest)).first;
                 }
                 icon = found->second.get();

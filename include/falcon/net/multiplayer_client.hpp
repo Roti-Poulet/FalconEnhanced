@@ -169,6 +169,19 @@ struct MoveState {
     bool horizontalCollision = false;
 };
 
+// ServerboundPlayerActionPacket.Action, numbered as 26.3 numbers it. 26.3 put CHANGE_DESTROY_DIRECTION second and STAB last, so every
+// action after START_DESTROY_BLOCK moved up one from the versions before it: plain numbers taken from those versions abort a dig instead
+// of finishing it, and *drop the item that is being used* instead of letting go of it (a riptide trident never gets its release).
+inline constexpr int kActionStartDestroy = 0;
+inline constexpr int kActionChangeDirection = 1;
+inline constexpr int kActionAbortDestroy = 2;
+inline constexpr int kActionStopDestroy = 3;
+inline constexpr int kActionDropAll = 4;
+inline constexpr int kActionDropItem = 5;
+inline constexpr int kActionReleaseUse = 6;
+inline constexpr int kActionSwapOffhand = 7;
+inline constexpr int kActionStab = 8;
+
 // The measurement behind the chunk batch answer (the game's ChunkBatchSizeCalculator): how fast a batch of chunks came, as chunks a second,
 // kept as an average that follows the newest batches (a link or a PC that gets slower lowers the ask instead of sending one bad ask for ever).
 // The client asks the server for `perTick()` chunks a tick, which is the rate divided by the game's twenty ticks; the server itself keeps the
@@ -406,7 +419,7 @@ public:
     void sendCommand(const std::string& textWithoutSlash);
     void sendRespawn();
     void sendHeldSlot(int slot);
-    void sendDig(int action, int x, int y, int z, int face);  // 0 start, 1 abort, 2 finish
+    void sendDig(int action, int x, int y, int z, int face);  // kActionStartDestroy, kActionAbortDestroy or kActionStopDestroy
     void sendUseItemOn(int x, int y, int z, int face, double cx, double cy, double cz, bool offHand = false);
     // The player uses something on an entity (ServerboundInteractPacket): the point that was hit, relative to the entity, and whether sneaking. A boat is boarded, a villager trades,
     // a frame takes the item, an armor stand is dressed ... all of it by the server's answer.
@@ -424,7 +437,7 @@ public:
     // A click in a menu (container 0 is the player's own): the slot, the button, the kind (ClickType's number), the slots it changed with what they hold now, the stack on the cursor.
     void sendContainerClick(int containerId, int slot, int button, int mode, const std::vector<std::pair<int, ItemStack>>& changed, const ItemStack& carried);
     void sendUseItem(float yaw, float pitch, bool offHand = false);  // the item in the hand is used (eaten, drawn, thrown)
-    void sendAction(int action);               // ServerboundPlayerActionPacket without a block: 3 drop one, 4 drop all, 5 let go of a used item, 6 swap with the offhand
+    void sendAction(int action);               // ServerboundPlayerActionPacket without a block: kActionDropItem, kActionDropAll, kActionReleaseUse or kActionSwapOffhand
     // A middle click on the block at (x, y, z), or on an entity: the server brings that item to the hand and answers with the slot
     // (MultiPlayerGameMode.handlePickItemFromBlock / handlePickItemFromEntity; `includeData` is the Ctrl click, which copies a
     // block entity's contents into the item - creative only).

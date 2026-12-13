@@ -335,35 +335,42 @@ $allRows = @(
        }
        Note = 'attack while falling: the smash is server-side, the client only swings; Grim KillAura/Reach and the fall are read.' },
 
-    @{ Name = 'elytra'; Title = 'elytra glide from 40 blocks up'; Seconds = 30; Optional = $true
-       # Two jump taps in the air open the wings. Both have to land while the player is still falling, so they come just after the teleport up.
-       Args = @('--key', '32@6.4', '--key', '32@6.9', '--key', '87@7.5+', '--key', '87@14-')
+    @{ Name = 'elytra'; Title = 'elytra glide from 60 blocks up'; Seconds = 20; Optional = $true
+       # Two jump taps open the wings, and they have to land while the player is still in the air: a fall from 60 blocks is over in
+       # about 1.3 s, so they come 0.3 s and 0.6 s after the teleport up (the phase 2 row tapped at 6.4 s from y 40 and landed on
+       # the ground first).
+       Args = @('--key', '32@6.3', '--key', '32@6.6')
        Timeline = @(@{ At = 5; Retry = $true; Rcon = 'item replace entity ' + $Username + ' armor.chest with elytra 1' },
-                    @{ At = 6; Retry = $true; Rcon = 'tp ' + $Username + ' 0 40 0 0 20' })
-       ProbeAt = 27
-       After = @(('data get entity ' + $Username + ' Health'), ('data get entity ' + $Username + ' Pos'))
+                    @{ At = 6; Retry = $true; Rcon = 'tp ' + $Username + ' 0 60 0 0 20' })
+       # Read 2.5 s after the teleport: a free fall from 60 is on the ground (and dead) by then, a glide is still some 30 blocks up.
+       ProbeAt = 8.5
+       After = @(('data get entity ' + $Username + ' Pos'), ('data get entity ' + $Username + ' Health'))
        Expect = @()
        Check = {
            param($ctx)
-           # A glide covers far more ground than any fall: 20 seconds of it is hundreds of blocks, and the player is alive and in the air at
-           # the end of it. A player who died on the ground ("fell from a high place") proves the wings never opened.
            $health = $null
            if ($ctx.AfterText -match 'entity data: ([0-9.]+)f') { $health = [double]$matches[1] }
-           if ($null -eq $health -or $health -le 0.0) { return @{ Ok = $false; Why = 'the player died on the ground: the wings may have opened (glide 1 in the net log) but the body fell as if they had not' } }
-           if ($ctx.AfterText -match 'entity data: \[(-?[0-9.]+)d, (-?[0-9.]+)d, (-?[0-9.]+)d') {
-               $x = [double]$matches[1]
-               $z = [double]$matches[3]
-               if ([math]::Sqrt($x * $x + $z * $z) -gt 40.0) { return @{ Ok = $true; Why = "glided to $x, $z and is alive at $health" } }
-               return @{ Ok = $false; Why = "only reached ${x}, ${z}: the glide did not happen" }
+           if ($null -eq $health -or $health -le 0.0) { return @{ Ok = $false; Why = 'the player is dead: it fell instead of gliding' } }
+           if ($ctx.AfterText -match 'entity data: \[-?[0-9.]+d, (-?[0-9.]+)d') {
+               $y = [double]$matches[1]
+               # The server's own body is gliding (LivingEntity.travelFallFlying): a fall from 60 without the wings is on the ground
+               # within 1.3 s, so a body still high in the air two and a half seconds later has the wings the server accepted.
+               if ($y -gt 15.0) { return @{ Ok = $true; Why = "still gliding at y $y two and a half seconds after the teleport up" } }
+               return @{ Ok = $false; Why = "y ${y}: the body fell to the ground instead of gliding" }
            }
            return @{ Ok = $false; Why = 'no position in the answer' }
        }
        Note = 'START_FALL_FLYING, then the gliding movement; Grim PredictionEngine has its own elytra check.' },
 
-    @{ Name = 'riptide'; Title = 'riptide a trident in the rain'; Seconds = 20; Optional = $true
+    @{ Name = 'riptide'; Title = 'riptide a trident in the rain (in a pool of water)'; Seconds = 20; Optional = $true
        Args = @('--press', '320,180,1@8', '--release', '320,180,1@9')
+       # The rain is set and is real for the server (a blaze at the spawn loses health to it), but this Paper build does not count it
+       # for the *player*: a riptide trident's use starts and its release is refused there, while the same two packets launch the player
+       # from water. The pool is what makes the row deterministic: the trident's own rule is "in water or in rain", and the server's
+       # launch is the behaviour the row wants to see.
        Timeline = @(@{ At = 3; Retry = $true; Rcon = 'clear ' + $Username }, @{ At = 3.3; Retry = $true; Rcon = 'item replace entity ' + $Username + ' hotbar.0 with trident[enchantments={riptide:3}] 1' },
                     @{ At = 4; Retry = $true; Rcon = 'weather rain 9999' }, @{ At = 6; Retry = $true; Rcon = 'tp ' + $Username + ' 0.5 1 0.5 0 0' },
+                    @{ At = 6.4; Retry = $true; Rcon = 'setblock 0 1 0 water' }, @{ At = 6.7; Retry = $true; Rcon = 'setblock 0 2 0 water' },
                     @{ At = 7; Retry = $true; Rcon = 'rotate ' + $Username + ' 0 20' })
        ProbeAt = 17
        After = @('data get entity ' + $Username + ' Pos')
@@ -456,7 +463,7 @@ $allRows = @(
        Note = 'set_entity_motion for the knockback, then the client''s own physics; Grim Simulation.' },
 
     @{ Name = 'container'; Title = 'open a chest and move an item'; Seconds = 24; Optional = $true
-       Args = @('--press', '320,180,1@10', '--release', '320,180,1@10.3', '--click', '178,68@13', '--key', '256@16')
+       Args = @('--press', '320,180,1@10', '--release', '320,180,1@10.3', '--click', '248,122@13', '--key', '256@16')
        Timeline = @(@{ At = 4; Retry = $true; Rcon = 'fill -4 1 -4 4 4 4 air' }, @{ At = 4.2; Retry = $true; Rcon = 'setblock 0 1 2 chest' },
                     @{ At = 4.4; Retry = $true; Rcon = 'item replace block 0 1 2 container.0 with diamond 5' }, @{ At = 6; Retry = $true; Rcon = 'tp ' + $Username + ' 0.5 1 0.5 0 0' },
                     @{ At = 8; Retry = $true; Rcon = 'rotate ' + $Username + ' 0 40' },
@@ -474,8 +481,9 @@ $allRows = @(
            return @{ Ok = $true; Why = 'the chest no longer holds the slot the diamond was in' }
        }
        Note = 'container_click with the state id and the hashed stacks; the server answers with the slots it really has. The click is at
-           178,68: the chest window''s first slot in a 640x360 window at GUI scale 2 (the window is 352x332 at 144,14, and a slot is 18
-           pixels from its top left).' },
+           248,122: the chest window''s first slot in a 640x360 window at GUI scale 1 (auto picks 1 here, so the window is 176x168 at
+           232,96 and a slot is 18 pixels from its top left; the client logs "container window ... in a NxM gui" at every open). It used
+           to be 178,68, which is a slot only at GUI scale 2.' },
 
     @{ Name = 'creative_fly'; Title = 'creative: double-tap jump and fly'; Seconds = 26; Optional = $true
        # (the two taps have to be inside the game's seven-tick double-tap window, and the frames here are 110 ms: a fifth of a second

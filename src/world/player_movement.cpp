@@ -2,6 +2,7 @@
 #include "player_internal.hpp"
 
 #include "falcon/game/effect_rules.hpp"
+#include "falcon/util/log.hpp"
 #include "falcon/world/fluids.hpp"
 
 #include <algorithm>
@@ -227,6 +228,10 @@ void Player::travelFallFlying(Vec3 input) {
     vx = next.x;
     vy = next.y;
     vz = next.z;
+    if (std::getenv("FALCON_GLIDE_LOG") != nullptr) {  // (a test aid: what the glide does to the motion each tick)
+        static int logged = 0;
+        if (++logged % 5 == 0) falcon::log::line("glide: pitch %.1f, motion %.4f %.4f %.4f -> %.4f %.4f %.4f, glider %d\n", pitch, vx, vy, vz, next.x, next.y, next.z, gliderEquipped ? 1 : 0);
+    }
     moveSelf({vx, vy, vz});
     const double after = std::sqrt(vx * vx + vz * vz);
     if (horizontalCollision) {
@@ -443,6 +448,12 @@ void Player::aiStep(const PlayerInput& input) {
     }
     startedGliding = false;
     if (keys_.jump && !toggled && !wasJumping && !onClimbable() && tryToStartFallFlying()) startedGliding = true;  // A fresh jump in the air opens the wings
+    if (keys_.jump && !wasJumping && !startedGliding) {  // (a test aid: why a jump in the air did not open the wings)
+        static const bool log = std::getenv("FALCON_GLIDE_LOG") != nullptr;
+        if (log) falcon::log::line("glide: jump not taken: toggled %d climbable %d onGround %d glider %d levitation %d water %d lava %d flying %d fallFlying %d\n", toggled ? 1 : 0,
+                                   onClimbable() ? 1 : 0, onGround ? 1 : 0, gliderEquipped ? 1 : 0, levitation, inWater ? 1 : 0, isInLava() ? 1 : 0,
+                                   flying ? 1 : 0, fallFlying ? 1 : 0);
+    }
     if (inWater && keys_.shift && !flying) vy += -0.03999999910593033;  // sink
     if (flying) {
         const int dy = (keys_.shift ? -1 : 0) + (keys_.jump ? 1 : 0);
