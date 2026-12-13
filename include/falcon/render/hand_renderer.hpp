@@ -60,6 +60,11 @@ struct HandFrame {
     std::array<double, 3> player{0.0, 0.0, 0.0};
     std::array<double, 3> spawn{0.0, 0.0, 0.0};
     int dimension = 0;
+    // The picture of a filled map in the main and in the off hand (GameSession::mapTexture, the pixels the world has filled in):
+    // a map is drawn as itself in the hand rather than as the flat parchment its item model is (ItemInHandRenderer.renderMap).
+    // Null for a stack that is not a map, or a map nothing has been drawn on yet.
+    const Texture2D* mapMain = nullptr;
+    const Texture2D* mapOff = nullptr;
 };
 
 // The player's hand in first person: the bare arm (from the skin) or the held item at the bottom right (or left) of the
@@ -84,6 +89,9 @@ public:
     void tick(const ItemStack& held, const ItemStack& offhand, float yaw, float pitch);
     // An attack, a block broken or placed: starts the swing of that hand (a swing already past its middle restarts).
     void swing(bool offhand = false);
+    // LivingEntity.swinging: a swing of either hand is under way (the game gives a loaded crossbow its held-up pose only when the
+    // player is not swinging).
+    [[nodiscard]] bool swinging() const { return swinging_; }
     [[nodiscard]] bool swingOffHand() const { return swingOffHand_; }
     // Attacking the air starts the attack cooldown over (the hand dips a little while it recovers).
     void resetAttackStrength() { attackTicker_ = 0; }
@@ -96,8 +104,10 @@ public:
     void renderGroundItems(WorldRenderer& world, const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::vector<ItemEntity>& items, double partialTick);
 
     // Draws an item in the hand of a player seen from outside (ItemInHandLayer): `arm` is the arm's place in the camera-relative world (PlayerBodyRenderer's BodyHands); the item is
-    // turned a quarter and a half over, moved to the palm and then placed as its own model says for the third-person view.
-    void renderItemInHand(WorldRenderer& world, const Matrix4f& viewProj, const ItemStack& stack, const std::array<double, 16>& arm, bool left, int sky, int block);
+    // turned a quarter and a half over, moved to the palm and then placed as its own model says for the third-person view. `properties` is the use state of that player's hand
+    // (a bow drawn, a crossbow wound up, a shield raised): empty for a player whose state is not known here, which draws the item at rest.
+    void renderItemInHand(WorldRenderer& world, const Matrix4f& viewProj, const ItemStack& stack, const std::array<double, 16>& arm, bool left, int sky, int block,
+                          const ItemModelProperties& properties = {});
 
     // Draws the blocks that fall and the TNT that burns (FallingBlockRenderer, TntRenderer): a whole block, the TNT swelling and flashing white at the end.
     void renderBlockEntities(WorldRenderer& world, const Matrix4f& viewProj, const std::vector<FallingBlock>& falling, const std::vector<PrimedTnt>& tnt, const std::array<double, 3>& cam,
@@ -136,6 +146,9 @@ private:
     HeldModel buildHeldModel(const ItemStack& stack, const ItemModelProperties& properties, const std::string& resolveContext = "firstperson_righthand");
     const std::vector<ModelQuad>& blockQuads(Block state);
     void drawArm(WorldRenderer& world, const HandFrame& frame, float side, float swing, float equip, float swayX, float swayY, bool sleeve);
+    // The parchment a map in the hand is drawn on (textures/map/map_background_checkerboard.png, the map's border with its
+    // checkerboard showing through what has not been drawn): null when the game has none.
+    const Texture2D* mapBackground();
 
     BlockModels& models_;
     ItemIcons& icons_;
@@ -150,6 +163,8 @@ private:
     gl::GLint uFogColor_ = -1, uFogRange_ = -1, uEnvFog_ = -1;
     gl::GLuint armVao_ = 0, armVbo_ = 0;
     std::unordered_map<std::string, HeldModel> heldModels_;
+    std::unique_ptr<Texture2D> mapBackground_;  // the parchment a held map is drawn on, loaded the first time one is seen
+    bool mapBackgroundTried_ = false;
     std::unordered_map<std::string, DisplayModel> displayModels_;  // the same models, resolved for a display context
     // The quads of a block state's model, as a display draws it (a plain cube's six faces made into quads too), tint index and layer kept so that
     // each display of it can be tinted for where it stands.

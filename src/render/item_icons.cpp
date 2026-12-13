@@ -82,12 +82,22 @@ void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel&
         part.tints = readTints(node, colors, part.fromStack);
         if (!part.model.empty()) out.parts.push_back(std::move(part));
     } else if (type == "condition") {
-        // A compass asks whether it carries the lodestone_tracker component; anything else is not being used, selected or broken
-        // here, so it takes the "off" branch.
+        // A condition takes on_true or on_false by what one property says of the stack and the player holding it
+        // (ConditionalItemModel: minecraft:using_item, has_component, broken, damaged ...). Everything Falcon cannot answer
+        // takes the off branch: a fishing rod is never cast, a bundle never holds a selected item, a stack carries no
+        // custom_model_data, and there are no captions here to key an item's model off.
         const std::string property = stripNamespace(node.value("property", std::string()));
         const std::string component = stripNamespace(node.value("component", std::string()));
-        const bool asksLodestone = property == "has_component" && component == "lodestone_tracker" && properties.hasCompass;
-        const bool on = asksLodestone && properties.lodestone;
+        bool on = false;
+        if (property == "has_component") {
+            on = component == "lodestone_tracker" && properties.lodestone;
+        } else if (property == "using_item") {
+            on = properties.usingItem;
+        } else if (property == "broken") {
+            on = properties.broken;
+        } else if (property == "damaged") {
+            on = properties.damaged;
+        }
         if (const auto branch = node.find(on ? "on_true" : "on_false"); branch != node.end()) resolveNode(*branch, colors, out, depth + 1, context, properties);
     } else if (type == "select") {
         const std::string property = stripNamespace(node.value("property", std::string()));
@@ -98,6 +108,16 @@ void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel&
         if (property == "display_context" && cases != node.end() && cases->is_array()) {
             for (const json& c : *cases) {
                 if (c.contains("when") && contextMatches(c["when"], context) && c.contains("model")) {
+                    chosen = &c["model"];
+                    break;
+                }
+            }
+        } else if (property == "charge_type" && properties.charged && cases != node.end() && cases->is_array()) {
+            // CrossbowItem.ChargeType (Charge.get): what a loaded crossbow holds picks the case. Falcon's crossbow loads arrows
+            // (CrossbowItem.tryLoadProjectile into `charged`), so that is the case it takes; the empty crossbow falls through to
+            // the fallback, which is the condition on being wound up.
+            for (const json& c : *cases) {
+                if (c.contains("when") && c.contains("model") && contextMatches(c["when"], "arrow")) {
                     chosen = &c["model"];
                     break;
                 }
@@ -114,23 +134,48 @@ void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel&
     } else if (type == "range_dispatch") {
         const json* chosen = nullptr;
         const std::string property = stripNamespace(node.value("property", std::string()));
-        if (const auto f = node.find("fallback"); f != node.end()) {
-            chosen = &*f;
-        } else if (const auto entries = node.find("entries"); entries != node.end() && entries->is_array()) {
-            if (property == "compass" && properties.hasCompass) {
-                // ItemProperties.COMPASS, scaled by the model's "scale": the entry with the highest threshold not past the needle.
-                const double value = static_cast<double>(properties.compassAngle) * node.value("scale", 32.0);
-                double best = -1.0e300;
-                for (const json& e : *entries) {
-                    const double threshold = e.value("threshold", 0.0);
-                    if (e.contains("model") && threshold <= value && threshold > best) {
-                        best = threshold;
-                        chosen = &e["model"];
-                    }
+        const auto entries = node.find("entries");
+        const bool haveEntries = entries != node.end() && entries->is_array();
+        // RangeSelectItemModel.update: the property's value times the model's "scale", then the entry with the highest
+        // threshold not past it, and the fallback when none is.
+        const double scale = node.value("scale", 1.0);
+        double value = 0.0;
+        bool known = false;
+        if (property == "compass" && properties.hasCompass) {
+            // ItemProperties.COMPASS: how far round the needle points.
+            value = static_cast<double>(properties.compassAngle) * scale;
+            known = true;
+        } else if (property == "use_duration") {
+            // UseDuration.get: the ticks the use has run (a bow's draw: 0.05 a tick, so 13 ticks is 0.65 of the draw),
+            // or the ticks it has left for a model that asks for "remaining".
+            value = static_cast<double>(node.value("remaining", false) ? properties.useRemaining : properties.useDuration) * scale;
+            known = true;
+        } else if (property == "crossbow/pull") {
+            // CrossbowPull.get: the wind-up over the charge it takes, 0..1.
+            value = static_cast<double>(properties.crossbowPull) * scale;
+            known = true;
+        }
+        if (known && haveEntries) {
+            double best = -1.0e300;
+            for (const json& e : *entries) {
+                const double threshold = e.value("threshold", 0.0);
+                if (e.contains("model") && threshold <= value && threshold > best) {
+                    best = threshold;
+                    chosen = &e["model"];
                 }
             }
-            if (chosen == nullptr) {
-                double best = 1e300;  // the lowest threshold: a clock at the start
+        }
+        if (chosen == nullptr && known && node.contains("fallback")) {
+            chosen = &node["fallback"];
+        }
+        if (chosen == nullptr && !known) {
+            // A property Falcon cannot work out keeps the picture this client has always drawn for it: the fallback where the
+            // model has one (a brush at rest), and otherwise the lowest threshold, which is a clock at midnight. Neither is the
+            // game's own answer (the world's time), and both are listed as approximations.
+            if (const auto f = node.find("fallback"); f != node.end()) {
+                chosen = &*f;
+            } else if (haveEntries) {
+                double best = 1e300;
                 for (const json& e : *entries) {
                     const double threshold = e.value("threshold", 0.0);
                     if (e.contains("model") && threshold < best) {
@@ -558,18 +603,22 @@ void ItemIcons::workerLoop() {
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 5);  // (on Linux a "nice" value belongs to a thread: this one only)
 #endif
     for (;;) {
-        ItemStack stack;
+        Queued job;
         {
             std::unique_lock<std::mutex> lock(queueMutex_);
             idle_.notify_all();
             wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
             if (stopping_) return;
-            stack = std::move(queue_.front());
+            job = std::move(queue_.front());
             queue_.pop_front();
             busy_ = true;
         }
-        const std::string key = iconKey(stack);
-        Image image = render(stack, iconPixels_.load(std::memory_order_relaxed));
+        std::string key;
+        {
+            std::lock_guard<std::mutex> lock(renderMutex_);
+            key = pictureKey(job.stack, job.properties);
+        }
+        Image image = renderWith(job.stack, iconPixels_.load(std::memory_order_relaxed), job.properties);
         {
             std::lock_guard<std::mutex> lock(queueMutex_);
             ready_[key] = std::move(image);
@@ -581,11 +630,16 @@ void ItemIcons::workerLoop() {
 
 void ItemIcons::prefetch(const ItemStack& stack) {
     if (stack.isEmpty()) return;
-    const std::string key = iconKey(stack);
+    Queued job{stack, propertiesFor(stack)};  // (the state is read here, on the thread that draws: the worker never touches it)
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lock(renderMutex_);
+        key = pictureKey(stack, job.properties);
+    }
     if (cell_.count(key) != 0) return;
     std::lock_guard<std::mutex> lock(queueMutex_);
     if (ready_.count(key) != 0 || !queued_.insert(key).second) return;
-    queue_.push_back(stack);
+    queue_.push_back(std::move(job));
     if (!worker_.joinable()) worker_ = std::thread([this] { workerLoop(); });
     wake_.notify_one();
 }
@@ -603,12 +657,10 @@ std::size_t ItemIcons::readyCount() {
 // (Callers hold renderMutex_, or are the only ones: tests.)
 const ResolvedItemModel& ItemIcons::resolved(const std::string& itemModel, const std::string& context, const ItemModelProperties& properties) {
     std::string cacheKey = context == "gui" ? itemModel : itemModel + "|" + context;
-    if (properties.hasCompass) {
-        // A compass has a picture for each of its 32 needle positions; only the frame that is showing matters here.
-        int frame = static_cast<int>(std::floor(properties.compassAngle * 32.0f + 0.5f)) % 32;
-        if (frame < 0) frame += 32;
-        cacheKey += "|compass:" + std::to_string(frame) + (properties.lodestone ? "l" : "s");
-    }
+    // The state the model dispatches on: a compass's needle (32 frames and the bound-to-a-lodestone pair), a bow's draw, a
+    // crossbow's wind-up and what it holds, a worn-out elytra.
+    const std::string state = properties.keySuffix();
+    if (!state.empty()) cacheKey += "|" + state;
     const auto found = resolved_.find(cacheKey);
     if (found != resolved_.end()) return found->second;
     ResolvedItemModel result;
@@ -780,15 +832,70 @@ std::string ItemIcons::iconKey(const ItemStack& stack) {
     return stack.tintColor >= 0 ? model + "#" + std::to_string(stack.tintColor) : model;
 }
 
-Image ItemIcons::render(const ItemStack& stack, int size) {
-    if (stack.isEmpty()) return blankImage(size);
-    return renderModel(stack.type().itemModel, size, stack.tintColor);
+// The part of a cache key a state adds. The numbers are kept coarse on purpose: they only have to be fine enough that two
+// states choosing different models are two keys, and a bow's draw changes at 13 and 18 ticks (a whole tick apart) while a
+// crossbow's wind-up changes at 0.58 (a twentieth apart). The draw is capped at 40 ticks (two whole draws): a bow held drawn
+// for longer picks the same model, and the key is what the resolution is cached under.
+std::string ItemModelProperties::keySuffix() const {
+    std::string out;
+    if (hasCompass) {
+        int frame = static_cast<int>(std::floor(compassAngle * 32.0f + 0.5f)) % 32;
+        if (frame < 0) frame += 32;
+        out += "c" + std::to_string(frame) + (lodestone ? "l" : "s");
+    }
+    if (usingItem) out += "|u" + std::to_string(std::min<long long>(std::llround(useDuration), 40));  // the ticks of the use
+    if (crossbowPull > 0.0f) out += "|p" + std::to_string(static_cast<long long>(std::llround(crossbowPull * 20.0f)));
+    if (charged) out += "|C";
+    if (broken) out += "|B";
+    if (damaged) out += "|D";
+    return out;
 }
 
-Image ItemIcons::renderModel(const std::string& itemModel, int size, int stackColor) {
+// What a stack is like by its own components: worn down, loaded, broken. The game answers these from the stack wherever it is
+// drawn (ItemStack.nextDamageWillBreak, isDamaged, the charged_projectiles), with or without an owner.
+ItemModelProperties ItemIcons::stackProperties(const ItemStack& stack) {
+    ItemModelProperties properties;
+    if (stack.isEmpty()) return properties;
+    properties.broken = stack.isDamageable() && stack.damage >= stack.maxDamage() - 1;
+    properties.damaged = stack.isDamaged();
+    properties.charged = stack.charged;
+    return properties;
+}
+
+// The same plus the local player's use state: the game's GUI resolves every item it draws against the player.
+ItemModelProperties ItemIcons::propertiesFor(const ItemStack& stack) const {
+    ItemModelProperties properties = stackProperties(stack);
+    if (stack.isEmpty()) return properties;
+    if (useState_.appliesTo(stack)) {
+        properties.usingItem = true;
+        properties.useDuration = useState_.elapsed;
+        properties.useRemaining = useState_.remaining;
+        properties.crossbowPull = useState_.pull;
+    }
+    return properties;
+}
+
+Image ItemIcons::render(const ItemStack& stack, int size) {
+    if (stack.isEmpty()) return blankImage(size);
+    return renderWith(stack, size, propertiesFor(stack));
+}
+
+Image ItemIcons::renderInWorld(const ItemStack& stack, int size) {
+    if (stack.isEmpty()) return blankImage(size);
+    return renderWith(stack, size, stackProperties(stack));
+}
+
+Image ItemIcons::renderWith(const ItemStack& stack, int size, const ItemModelProperties& properties) {
+    if (stack.isEmpty()) return blankImage(size);
+    return renderModelWith(stack.type().itemModel, size, stack.tintColor, properties);
+}
+
+Image ItemIcons::renderModel(const std::string& itemModel, int size, int stackColor) { return renderModelWith(itemModel, size, stackColor, ItemModelProperties{}); }
+
+Image ItemIcons::renderModelWith(const std::string& itemModel, int size, int stackColor, const ItemModelProperties& properties) {
     Image out = blankImage(size);
     std::lock_guard<std::mutex> lock(renderMutex_);
-    const ResolvedItemModel& model = resolved(itemModel);
+    const ResolvedItemModel& model = resolved(itemModel, "gui", properties);
     if (model.missing) {
         IconPart part;
         part.model = "builtin/missing";
@@ -829,9 +936,24 @@ void ItemIcons::setScale(int guiScale) {
     queue_.clear();
 }
 
+// The atlas cell of a stack: the model it resolves to this frame, not the numbers that picked it, so that a bow drawn and a bow
+// at rest that come to the same model share one picture and one cell.
+std::string ItemIcons::pictureKey(const ItemStack& stack, const ItemModelProperties& properties) {
+    std::string key = iconKey(stack);
+    if (stack.isEmpty()) return key;
+    const ResolvedItemModel& model = resolved(stack.type().itemModel, "gui", properties);
+    for (const IconPart& part : model.parts) key += "|" + part.model + "/" + part.special + "/" + part.specialDetail + "/" + part.specialTexture;
+    return key;
+}
+
 ItemIcons::Slot ItemIcons::slot(const ItemStack& stack) {
     if (atlas_.id() == 0) atlas_ = Texture2D::empty(kMaxSize * kColumns, kMaxSize * kRows, FilterMode::Nearest);  // (the first picture: now there is a GL context)
-    const std::string key = iconKey(stack);
+    const ItemModelProperties properties = propertiesFor(stack);
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lock(renderMutex_);  // (pictureKey reads the resolved models)
+        key = pictureKey(stack, properties);
+    }
     auto it = cell_.find(key);
     if (it == cell_.end()) {
         const int capacity = kColumns * kRows;
@@ -855,7 +977,7 @@ ItemIcons::Slot ItemIcons::slot(const ItemStack& stack) {
                 prepared = true;
             }
         }
-        if (!prepared || picture.width != iconPixels_.load(std::memory_order_relaxed)) picture = render(stack, iconPixels_.load(std::memory_order_relaxed));
+        if (!prepared || picture.width != iconPixels_.load(std::memory_order_relaxed)) picture = renderWith(stack, iconPixels_.load(std::memory_order_relaxed), properties);
         atlas_.upload((index % kColumns) * kMaxSize, (index / kColumns) * kMaxSize, picture);
         it = cell_.emplace(key, index).first;
     }

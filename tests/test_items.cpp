@@ -383,6 +383,45 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
         CHECK(compassModel(compassProps) == "item/compass_18");
         compassProps.lodestone = true;
         CHECK(compassModel(compassProps) == "item/compass_00");
+        // The use state: a drawn bow (UseDuration at 0.05 a tick, so 13 ticks is 0.65 of the draw and 18 is 0.9), a crossbow
+        // wound up and one that holds a bolt (CrossbowPull and Charge), a raised shield and an elytra one point from tearing.
+        const auto bowDoc = parse(
+            R"({"model":{"type":"minecraft:condition","property":"minecraft:using_item","on_false":{"type":"minecraft:model","model":"minecraft:item/bow"},"on_true":{"type":"minecraft:range_dispatch","property":"minecraft:use_duration","scale":0.05,"entries":[{"threshold":0.65,"model":{"type":"minecraft:model","model":"minecraft:item/bow_pulling_1"}},{"threshold":0.9,"model":{"type":"minecraft:model","model":"minecraft:item/bow_pulling_2"}}],"fallback":{"type":"minecraft:model","model":"minecraft:item/bow_pulling_0"}}}})");
+        const auto bowModel = [&](const ItemModelProperties& p) { return resolveItemModel(bowDoc, &models, "gui", p).parts.at(0).model; };
+        CHECK(bowModel({}) == "item/bow");
+        ItemModelProperties drawing;
+        drawing.usingItem = true;
+        drawing.useDuration = 12.0f;
+        CHECK(bowModel(drawing) == "item/bow_pulling_0");
+        drawing.useDuration = 13.0f;
+        CHECK(bowModel(drawing) == "item/bow_pulling_1");
+        drawing.useDuration = 18.0f;
+        CHECK(bowModel(drawing) == "item/bow_pulling_2");
+        const auto crossbowDoc = parse(
+            R"({"model":{"type":"minecraft:select","property":"minecraft:charge_type","cases":[{"when":"arrow","model":{"type":"minecraft:model","model":"minecraft:item/crossbow_arrow"}}],"fallback":{"type":"minecraft:condition","property":"minecraft:using_item","on_false":{"type":"minecraft:model","model":"minecraft:item/crossbow"},"on_true":{"type":"minecraft:range_dispatch","property":"minecraft:crossbow/pull","entries":[{"threshold":0.58,"model":{"type":"minecraft:model","model":"minecraft:item/crossbow_pulling_1"}},{"threshold":1.0,"model":{"type":"minecraft:model","model":"minecraft:item/crossbow_pulling_2"}}],"fallback":{"type":"minecraft:model","model":"minecraft:item/crossbow_pulling_0"}}}}})");;
+        const auto crossbowModel = [&](const ItemModelProperties& p) { return resolveItemModel(crossbowDoc, &models, "gui", p).parts.at(0).model; };
+        CHECK(crossbowModel({}) == "item/crossbow");
+        ItemModelProperties loaded;
+        loaded.charged = true;
+        CHECK(crossbowModel(loaded) == "item/crossbow_arrow");  // what it holds is picked before whether it is being used
+        ItemModelProperties winding;
+        winding.usingItem = true;
+        winding.crossbowPull = 0.5f;
+        CHECK(crossbowModel(winding) == "item/crossbow_pulling_0");
+        winding.crossbowPull = 0.75f;
+        CHECK(crossbowModel(winding) == "item/crossbow_pulling_1");
+        const auto shieldDoc = parse(
+            R"({"model":{"type":"minecraft:condition","property":"minecraft:using_item","on_false":{"type":"minecraft:special","base":"minecraft:item/shield","model":{"type":"minecraft:shield"}},"on_true":{"type":"minecraft:special","base":"minecraft:item/shield_blocking","model":{"type":"minecraft:shield"}}}})");
+        CHECK(resolveItemModel(shieldDoc, &models, "gui", {}).parts.at(0).model == "item/shield");
+        ItemModelProperties raised;
+        raised.usingItem = true;
+        CHECK(resolveItemModel(shieldDoc, &models, "gui", raised).parts.at(0).model == "item/shield_blocking");
+        const auto elytraDoc =
+            parse(R"({"model":{"type":"minecraft:condition","property":"minecraft:broken","on_false":{"type":"minecraft:model","model":"minecraft:item/elytra"},"on_true":{"type":"minecraft:model","model":"minecraft:item/elytra_broken"}}})");
+        CHECK(resolveItemModel(elytraDoc, &models, "gui", {}).parts.at(0).model == "item/elytra");
+        ItemModelProperties worn;
+        worn.broken = true;
+        CHECK(resolveItemModel(elytraDoc, &models, "gui", worn).parts.at(0).model == "item/elytra_broken");
         // The needle points up when the target is straight ahead, a quarter turn clockwise when it is to the right.
         CHECK(std::abs(compassAngleFor(0, 0, 0, -10, 180.0f)) < 1e-5f);       // north target, looking north
         CHECK(std::abs(compassAngleFor(0, 0, 0, 10, 0.0f)) < 1e-5f);          // south target, looking south

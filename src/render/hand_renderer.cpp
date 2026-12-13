@@ -2,6 +2,7 @@
 
 #include "falcon/render/world_renderer.hpp"
 #include "falcon/util/log.hpp"
+#include "falcon/world/enchantments.hpp"
 #include "falcon/world/projectile_rules.hpp"
 
 #include <algorithm>
@@ -614,29 +615,49 @@ HandRenderer::DisplayModel HandRenderer::displayModel(const ItemStack& stack, co
 
 const HandRenderer::HeldModel& HandRenderer::modelFor(const ItemStack& stack, const ItemModelProperties& properties) {
     std::string key = ItemIcons::iconKey(stack);  // (a stack with a colour of its own is a model of its own)
-    if (properties.hasCompass) {                  // (a compass is a model for each needle position, so the hand's picture can turn)
-        int frame = static_cast<int>(std::floor(properties.compassAngle * 32.0f + 0.5f)) % 32;
-        if (frame < 0) frame += 32;
-        key += "|compass:" + std::to_string(frame) + (properties.lodestone ? "l" : "s");
-    }
+    // The state the model dispatches on: a compass's needle position, a bow's draw, a crossbow's wind-up. A model that comes
+    // to the same parts for two states is built twice here (a handful of small vertex lists), which is cheaper than a second
+    // cache under the resolved model.
+    const std::string state = properties.keySuffix();
+    if (!state.empty()) key += "|" + state;
     auto it = heldModels_.find(key);
     if (it == heldModels_.end()) it = heldModels_.emplace(key, buildHeldModel(stack, properties)).first;
     return it->second;
 }
 
-// What a compass stack points at and how far round its needle is: the lodestone it is bound to (in this dimension), or the world
-// spawn. The needle turns with the view, as the game's ItemProperties.COMPASS does.
-static ItemModelProperties compassProperties(const ItemStack& stack, const HandFrame& frame) {
+// What an item's model asks of the stack and its owner while it is held: a compass's needle (the lodestone it is bound to in
+// this dimension, or the world spawn) and the use state of the hand it is in — a bow being drawn, a crossbow winding up, a
+// shield raised (IsUsingItem, UseDuration, CrossbowPull). The needle turns with the view, as the game's ItemProperties.COMPASS
+// does.
+static ItemModelProperties heldProperties(const ItemStack& stack, const HandFrame& frame, bool offhand) {
     ItemModelProperties properties;
-    if (stack.isEmpty() || stack.type().name != "compass") return properties;
-    properties.hasCompass = true;
-    properties.lodestone = stack.lodestone.present;
-    double tx = frame.spawn[0], tz = frame.spawn[2];
-    if (properties.lodestone && stack.lodestone.dimension == frame.dimension) {
-        tx = static_cast<double>(stack.lodestone.x) + 0.5;
-        tz = static_cast<double>(stack.lodestone.z) + 0.5;
+    if (stack.isEmpty()) return properties;
+    if (stack.type().name == "compass") {
+        properties.hasCompass = true;
+        properties.lodestone = stack.lodestone.present;
+        double tx = frame.spawn[0], tz = frame.spawn[2];
+        if (properties.lodestone && stack.lodestone.dimension == frame.dimension) {
+            tx = static_cast<double>(stack.lodestone.x) + 0.5;
+            tz = static_cast<double>(stack.lodestone.z) + 0.5;
+        }
+        properties.compassAngle = compassAngleFor(frame.player[0], frame.player[2], tx, tz, frame.yaw);
     }
-    properties.compassAngle = compassAngleFor(frame.player[0], frame.player[2], tx, tz, frame.yaw);
+    properties.broken = stack.isDamageable() && stack.damage >= stack.maxDamage() - 1;
+    properties.damaged = stack.isDamaged();
+    properties.charged = stack.charged;
+    if (frame.useDuration > 0 && offhand == frame.useOffhand) {
+        // The use has run for its duration less what is left, counted as the game does (the item hanging on the same number the
+        // hand's animation reads: Item.getUseDuration less getUseItemRemainingTicks).
+        const float elapsed = static_cast<float>(frame.useDuration) - frame.useRemaining + 1.0f;
+        properties.usingItem = true;
+        properties.useDuration = elapsed;
+        properties.useRemaining = frame.useRemaining;
+        if (stack.type().name == "crossbow" && !stack.charged) {
+            // CrossbowPull.get: the wind-up over the ticks the crossbow takes (five less a level of quick charge).
+            const int chargeTicks = projectiles::crossbowChargeTicks(enchantmentLevel(stack, "minecraft:quick_charge"));
+            properties.crossbowPull = chargeTicks > 0 ? std::clamp(elapsed / static_cast<float>(chargeTicks), 0.0f, 1.0f) : 0.0f;
+        }
+    }
     return properties;
 }
 
@@ -656,6 +677,74 @@ falcon::IrisObject handKind(WorldRenderer& world, const HandFrame& frame) {
     // (a pack without gbuffers_hand_water draws the hand under water with gbuffers_hand, as Iris does)
     if (frame.underwater && world.packDraws(falcon::IrisObject::HandWater)) return falcon::IrisObject::HandWater;
     return falcon::IrisObject::Hand;
+}
+
+// Draws camera-space hand vertices with a picture on them: through the pack's hand program when the pack draws the hand (the
+// picture as its `texture`, the vertex shade as the colour, the light where the player stands), and otherwise through the hand's
+// own program with that light and the fog of the medium the eyes are in. The arm and the map in the hand are both drawn here.
+void drawHandVertices(WorldRenderer& world, const HandFrame& frame, ShaderProgram& shader, gl::GLint uProj, gl::GLint uLight, gl::GLint uSkin, gl::GLint uFogColor,
+                      gl::GLint uFogRange, gl::GLint uEnvFog, gl::GLuint vao, gl::GLuint vbo, const std::vector<ArmVertex>& vertices, const Texture2D& picture) {
+    if (world.packDraws(handKind(world, frame))) {
+        setHandView(world, frame);
+        std::vector<IrisCloudVertex> stream;
+        stream.reserve(vertices.size());
+        for (const ArmVertex& v : vertices) {
+            IrisCloudVertex point{};
+            point.position[0] = v.x;
+            point.position[1] = v.y;
+            point.position[2] = v.z;
+            point.uv[0] = v.u;
+            point.uv[1] = v.v;
+            point.normal[0] = 0.0f;
+            point.normal[1] = 0.0f;
+            point.normal[2] = 1.0f;
+            point.color[0] = point.color[1] = point.color[2] = v.shade;
+            point.color[3] = 1.0f;
+            point.light[0] = static_cast<float>(frame.block) * (1.0f / 15.0f);
+            point.light[1] = static_cast<float>(frame.sky) * (1.0f / 15.0f);
+            stream.push_back(point);
+        }
+        if (world.drawPackObjects(handKind(world, frame), picture.id(), stream.data(), stream.size())) return;
+    }
+    const float aspect = static_cast<float>(frame.width) / static_cast<float>(std::max(1, frame.height));
+    const Matrix4f proj = perspective(70.0f, aspect, 0.05f, 128.0f) * frame.bob;
+    shader.use();
+    gl::UniformMatrix4fv(uProj, 1, 0, proj.m.data());
+    const auto color = lightMapColor(frame.sky, frame.block, frame.brightness);
+    gl::Uniform3f(uLight, color[0], color[1], color[2]);
+    picture.bind(0);
+    gl::Uniform1i(uSkin, 0);
+    if (uFogColor >= 0) gl::Uniform3f(uFogColor, frame.fogColor[0], frame.fogColor[1], frame.fogColor[2]);
+    if (uFogRange >= 0) gl::Uniform2f(uFogRange, frame.fogRange[0], frame.fogRange[1]);
+    if (uEnvFog >= 0) gl::Uniform2f(uEnvFog, frame.envFog[0], frame.envFog[1]);
+    gl::BindVertexArray(vao);
+    gl::BindBuffer(gl::ARRAY_BUFFER, vbo);
+    gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(vertices.size() * sizeof(ArmVertex)), vertices.data(), gl::STREAM_DRAW);
+    gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(vertices.size()));
+    gl::BindVertexArray(0);
+}
+
+// One quad of a map in the hand, in the item model's own centred space: `half` is how far it reaches from the middle on each
+// side (half of the map's 128 pixels, plus the seven the border adds), `z` where it sits in the plate, and `towardViewer`
+// which way its picture faces (the back of a map is drawn from its own side, mirrored so the picture reads).
+void pushMapQuad(std::vector<ArmVertex>& out, const M4& pose, float half, float z, bool towardViewer) {
+    const float s = half;
+    const std::array<std::array<float, 3>, 4> corners = towardViewer
+        ? std::array<std::array<float, 3>, 4>{{{-s, s, z}, {-s, -s, z}, {s, -s, z}, {s, s, z}}}
+        : std::array<std::array<float, 3>, 4>{{{s, s, z}, {s, -s, z}, {-s, -s, z}, {-s, s, z}}};
+    const std::array<std::array<float, 2>, 4> uv = {{{0.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}}};
+    std::array<std::array<float, 3>, 4> placed{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto p = pose.point(static_cast<double>(corners[i][0]), static_cast<double>(corners[i][1]), static_cast<double>(corners[i][2]));
+        placed[i] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+    }
+    const auto vert = [&](std::size_t i) { return ArmVertex{placed[i][0], placed[i][1], placed[i][2], uv[i][0], uv[i][1], 1.0f}; };  // (a picture: no shade of its own)
+    out.push_back(vert(0));
+    out.push_back(vert(2));
+    out.push_back(vert(3));
+    out.push_back(vert(0));
+    out.push_back(vert(3));
+    out.push_back(vert(1));
 }
 }  // namespace
 
@@ -712,46 +801,19 @@ void HandRenderer::drawArm(WorldRenderer& world, const HandFrame& frame, float s
         out.push_back(vert(b, u1, v0));
     }
 
-    const float aspect = static_cast<float>(frame.width) / static_cast<float>(std::max(1, frame.height));
-    const Matrix4f proj = perspective(70.0f, aspect, 0.05f, 128.0f) * frame.bob;
-    // A pack with gbuffers_hand draws the arm itself: the skin as its `texture`, the arm's own shade
-    // as the vertex colour, and the light where the player stands.
-    if (world.packDraws(handKind(world, frame))) {
-        setHandView(world, frame);
-        std::vector<IrisCloudVertex> stream;
-        stream.reserve(out.size());
-        for (const ArmVertex& v : out) {
-            IrisCloudVertex point{};
-            point.position[0] = v.x;
-            point.position[1] = v.y;
-            point.position[2] = v.z;
-            point.uv[0] = v.u;
-            point.uv[1] = v.v;
-            point.normal[0] = 0.0f;
-            point.normal[1] = 0.0f;
-            point.normal[2] = 1.0f;
-            point.color[0] = point.color[1] = point.color[2] = v.shade;
-            point.color[3] = 1.0f;
-            point.light[0] = static_cast<float>(frame.block) * (1.0f / 15.0f);
-            point.light[1] = static_cast<float>(frame.sky) * (1.0f / 15.0f);
-            stream.push_back(point);
+    drawHandVertices(world, frame, armShader_, uProj_, uLight_, uSkin_, uFogColor_, uFogRange_, uEnvFog_, armVao_, armVbo_, out, skin_);
+}
+
+// ItemInHandRenderer.MAP_BACKGROUND_CHECKERBOARD: the parchment a map is drawn on, its border and the checkerboard that shows
+// through the part of the map nothing has been drawn on. Read the first time a map is held.
+const Texture2D* HandRenderer::mapBackground() {
+    if (!mapBackgroundTried_) {
+        mapBackgroundTried_ = true;
+        if (const auto bytes = models_.resources().readBytes(ResourceLocation("minecraft", "textures/map/map_background_checkerboard.png"))) {
+            if (auto image = decodePng(*bytes); image && !image->empty()) mapBackground_ = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
         }
-        if (world.drawPackObjects(handKind(world, frame), skin_.id(), stream.data(), stream.size())) return;
     }
-    armShader_.use();
-    gl::UniformMatrix4fv(uProj_, 1, 0, proj.m.data());
-    const auto color = lightMapColor(frame.sky, frame.block, frame.brightness);
-    gl::Uniform3f(uLight_, color[0], color[1], color[2]);
-    skin_.bind(0);
-    gl::Uniform1i(uSkin_, 0);
-    if (uFogColor_ >= 0) gl::Uniform3f(uFogColor_, frame.fogColor[0], frame.fogColor[1], frame.fogColor[2]);
-    if (uFogRange_ >= 0) gl::Uniform2f(uFogRange_, frame.fogRange[0], frame.fogRange[1]);
-    if (uEnvFog_ >= 0) gl::Uniform2f(uEnvFog_, frame.envFog[0], frame.envFog[1]);
-    gl::BindVertexArray(armVao_);
-    gl::BindBuffer(gl::ARRAY_BUFFER, armVbo_);
-    gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(out.size() * sizeof(ArmVertex)), out.data(), gl::STREAM_DRAW);
-    gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(out.size()));
-    gl::BindVertexArray(0);
+    return mapBackground_.get();
 }
 
 void HandRenderer::render(WorldRenderer& world, const HandFrame& frame, const ItemStack* offhand) {
@@ -761,7 +823,7 @@ void HandRenderer::render(WorldRenderer& world, const HandFrame& frame, const It
     const float equip = equipProgress(frame.partialTick, other);
     const float swayX = frame.pitch - (xBobO_ + (xBob_ - xBobO_) * static_cast<float>(frame.partialTick));
     const float swayY = frame.yaw - (yBobO_ + (yBob_ - yBobO_) * static_cast<float>(frame.partialTick));
-    const HeldModel& model = modelFor(stack, compassProperties(stack, frame));
+    const HeldModel& model = modelFor(stack, heldProperties(stack, frame, other));
     const float side = (frame.rightHanded ? 1.0f : -1.0f) * (other ? -1.0f : 1.0f);
     // Which arm the item is in, and so which display context the game uses: FirstPersonHandsAndItems.extractRenderState
     // picks FIRST_PERSON_RIGHT_HAND for the main arm of a right-handed player and FIRST_PERSON_LEFT_HAND otherwise (the
@@ -851,6 +913,26 @@ void HandRenderer::render(WorldRenderer& world, const HandFrame& frame, const It
     pose = pose * applyTransform(transform, mirrorItem) * modelTurn * translate(-0.5, -0.5, -0.5);
 
     const float aspect = static_cast<float>(frame.width) / static_cast<float>(std::max(1, frame.height));
+    // ItemInHandRenderer.renderArmWithItem takes a stack that carries a map_id (a filled map) out of the item's own model and draws
+    // the map itself: its parchment border, then the picture the world has filled in, both flat where the item's model would be
+    // (`renderMap` scales the map's 128 pixels into the plate). The item's model is only drawn when there is no picture yet.
+    if (const Texture2D* picture = other ? frame.mapOff : frame.mapMain; picture != nullptr && stack.type().name == "filled_map") {
+        if (const Texture2D* background = mapBackground(); background != nullptr) {
+            // The map's border runs seven of its 128 pixels out on every side and the picture fills the plate; each is drawn from
+            // both sides (the back mirrored), the border a hair behind the picture.
+            constexpr float kBorder = 7.0f / 128.0f;
+            std::vector<ArmVertex> border, filled;
+            pushMapQuad(border, pose, 0.5f + kBorder, 0.02f, false);
+            pushMapQuad(border, pose, 0.5f + kBorder, 0.03f, true);
+            pushMapQuad(filled, pose, 0.5f, 0.04f, false);
+            pushMapQuad(filled, pose, 0.5f, 0.05f, true);
+            gl::Disable(gl::CULL_FACE);
+            drawHandVertices(world, frame, armShader_, uProj_, uLight_, uSkin_, uFogColor_, uFogRange_, uEnvFog_, armVao_, armVbo_, border, *background);
+            drawHandVertices(world, frame, armShader_, uProj_, uLight_, uSkin_, uFogColor_, uFogRange_, uEnvFog_, armVao_, armVbo_, filled, *picture);
+            if (frame.preserveDepth) gl::DepthRange(0.0, 1.0);
+            return;
+        }
+    }
     if (world.packDraws(handKind(world, frame))) setHandView(world, frame);
     const Matrix4f mvp = perspective(70.0f, aspect, 0.05f, 128.0f) * frame.bob * pose.toFloat();
     std::vector<MeshVertex> vertices = model.vertices;
@@ -920,9 +1002,10 @@ void HandRenderer::renderGroundItems(WorldRenderer& world, const Matrix4f& viewP
     }
 }
 
-void HandRenderer::renderItemInHand(WorldRenderer& world, const Matrix4f& viewProj, const ItemStack& stack, const std::array<double, 16>& arm, bool left, int sky, int block) {
+void HandRenderer::renderItemInHand(WorldRenderer& world, const Matrix4f& viewProj, const ItemStack& stack, const std::array<double, 16>& arm, bool left, int sky, int block,
+                                   const ItemModelProperties& properties) {
     if (stack.isEmpty()) return;
-    const HeldModel& model = modelFor(stack);
+    const HeldModel& model = modelFor(stack, properties);
     if (model.empty) return;
     gl::Enable(gl::DEPTH_TEST);
     // The item is a plate a pixel thick: a face for each side, wound opposite ways. It is drawn with the model's own
