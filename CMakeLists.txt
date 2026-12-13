@@ -415,6 +415,18 @@ add_library(falcon_core
     src/world/features.cpp
     src/world/feature_tree.cpp
     src/world/feature_kinds.cpp
+    src/world/feature_helpers.cpp
+    src/world/feature_simple.cpp
+    src/world/feature_ores.cpp
+    src/world/feature_caves.cpp
+    src/world/feature_dripstone.cpp
+    src/world/feature_large_dripstone.cpp
+    src/world/feature_end.cpp
+    src/world/feature_nether.cpp
+    src/world/feature_geology.cpp
+    src/world/feature_lake.cpp
+    src/world/feature_iceberg.cpp
+    src/world/feature_sculk.cpp
     src/world/structures.cpp
     src/world/structure_stronghold.cpp
     src/world/structure_nether_end.cpp
@@ -445,10 +457,12 @@ add_library(falcon_core
     src/world/maps.cpp
     src/world/books.cpp
     src/world/block_containers.cpp
+    src/world/container_access.cpp
     src/world/collision_shapes.cpp
     src/world/block_outlines.cpp
     src/world/block_support.cpp
     src/world/block_tags.cpp
+    src/world/tag_index.cpp
     src/world/block_behaviours.cpp
     src/world/block_physics.cpp
     src/world/redstone.cpp
@@ -478,6 +492,7 @@ add_library(falcon_core
     src/render/sprite_renderer.cpp
     src/render/particle_system.cpp
     src/render/particle_emitters.cpp
+    src/render/mod_world_draw.cpp
     src/world/server_list.cpp
     src/worldgen/random.cpp
     src/worldgen/json_tree.cpp
@@ -539,6 +554,7 @@ add_library(falcon_core
     src/game/game_session.cpp
     src/game/in_game_screen.cpp
     src/game/mod_screen.cpp
+    src/game/mod_screens.cpp
     src/game/death_screen.cpp
     src/game/lighting_audit.cpp
     src/game/vanilla_compare.cpp

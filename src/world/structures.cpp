@@ -103,7 +103,7 @@ Structures::Structures(std::filesystem::path dataRoot, const worldgen::Overworld
         {"trail_ruins", "trail_ruins", kSurface, 12},
         {"mineshaft", "mineshafts", kUnderground, 10},
         // (a monster room is not a structure in 26.3: it is the monster_room feature, placed ten times a chunk; it lives in
-        // world/feature_kinds.cpp now, so there is no grid here for it)
+        // world/feature_geology.cpp now, so there is no grid here for it)
         {"shipwreck", "shipwrecks", kSeaFloor, 12},
         {"shipwreck_beached", "shipwrecks", kBeach, 12},
         {"monument", "ocean_monuments", kSeaFloor, 30},

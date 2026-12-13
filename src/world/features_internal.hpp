@@ -1,8 +1,8 @@
 #pragma once
 
 // The data model behind world/features.hpp: the numbers and shapes the game's feature JSON carries, the decoration
-// random, and the per-chunk world the features read and write. Only features.cpp, feature_tree.cpp and feature_kinds.cpp
-// see this.
+// random, and the per-chunk world the features read and write. Only features.cpp, feature_tree.cpp and the feature_*.cpp
+// files (feature_kinds.cpp's dispatch table and the one file per kind of feature it routes to) see this.
 
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
@@ -65,9 +65,12 @@ private:
 // The vertical extent of a dimension's generator (NoiseSettings.minY / height): the Overworld's -64..320, the
 // Nether's and the End's 0..128. A height provider's anchors ("above_bottom", "below_top") and the height_match rule
 // test are resolved against it when the data is read, so the same JSON gives the game's numbers in every dimension.
+// `seaLevel` is that dimension's own (NoiseSettings.sea_level: 63, the Nether's 32, the End's 0), which
+// "relative_to_sea_level" anchors count from.
 struct HeightBounds {
     int minY = kMinY;
     int height = kWorldHeight;
+    int seaLevel = 63;
 };
 inline constexpr HeightBounds kOverworldBounds{};
 
@@ -303,7 +306,7 @@ struct Context {
 
 // features.cpp: the data of one placement modifier / predicate, and a placed feature written inside a selector's config.
 [[nodiscard]] IntProvider parseIntProvider(const nlohmann::json& j);
-[[nodiscard]] BlockPredicate parsePredicate(const nlohmann::json& j);
+[[nodiscard]] BlockPredicate parsePredicate(const nlohmann::json& j, const HeightBounds& bounds = kOverworldBounds);
 void resolvePredicateStates(BlockPredicate& predicate, const BlockRegistry& registry);
 [[nodiscard]] bool testPredicate(const BlockPredicate& predicate, Context& context, int x, int y, int z);
 [[nodiscard]] Modifier parseModifier(const nlohmann::json& j, const HeightBounds& bounds = kOverworldBounds);
@@ -315,6 +318,9 @@ void resolvePredicateStates(BlockPredicate& predicate, const BlockRegistry& regi
 // A block state out of the game's JSON: a plain id, a {id, properties} object, or a weighted provider (which draws from
 // `random`). Air when the entry is of a kind this port does not read.
 [[nodiscard]] Block stateOf(const nlohmann::json& entry, const BlockRegistry& registry, DecorationRandom& random);
+// BlockStateProvider.getOptionalState: the state a provider gives, and false when it gives none. Only a rule_based
+// provider can give none (no rule matched and it has no fallback), which a caller that must write nothing reads.
+[[nodiscard]] bool stateOptional(Context& context, const nlohmann::json& entry, int x, int y, int z, Block& out);
 // The generator's surface estimate for one column (+1), kept across the chunks this thread decorates: it is what
 // FeatureWorld::height answers for a column of another chunk (see features.cpp).
 [[nodiscard]] int surfaceColumnHeight(const worldgen::OverworldGenerator& generator, int x, int z);
