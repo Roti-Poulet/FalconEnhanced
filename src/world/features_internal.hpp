@@ -42,7 +42,7 @@ public:
     }
     [[nodiscard]] std::int32_t nextInt();
     [[nodiscard]] std::int32_t nextInt(std::int32_t bound);
-    [[nodiscard]] std::int64_t nextLong() { return source_.nextLong(); }
+    [[nodiscard]] std::int64_t nextLong() { return (static_cast<std::int64_t>(next(32)) << 32) + next(32); }
     [[nodiscard]] bool nextBoolean();
     [[nodiscard]] float nextFloat();
     [[nodiscard]] double nextDouble();

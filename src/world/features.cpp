@@ -520,6 +520,9 @@ Modifier parseModifier(const nlohmann::json& j, const HeightBounds& bounds) {
 // ---------------------------------------------------------------------------------------------------------------
 // The random
 
+// (WorldgenRandom extends LegacyRandomSource, so the decoration's draws are the legacy ones: nextInt() is next(32),
+// nextInt(bound) is java.util.Random's, nextDouble is two draws -- and next(bits) is the *wrapped* source's, which for
+// the decoration is a XoroshiroRandomSource: its nextBits, the top `bits` of one 64-bit draw.)
 std::int32_t DecorationRandom::next(int bits) { return static_cast<std::int32_t>(static_cast<std::uint64_t>(source_.nextLong()) >> (64 - bits)); }
 
 std::int32_t DecorationRandom::nextInt() { return next(32); }
@@ -1466,6 +1469,12 @@ void Features::decorateFiltered(Chunk& chunk, int chunkX, int chunkZ, const worl
             // of the 3 x 3 chunks and filters each position by the biome there). This chunk's own cells are exact; a
             // neighbour's come from the biome at its middle, which is the small approximation this port makes.
             const std::vector<worldgen::BiomeId> biomes = own ? ownBiomes(extras) : neighbourBiomes(impl, cx, cz);
+            static const bool traceBiomes = std::getenv("FALCON_FEATURE_BIOME_TRACE") != nullptr;
+            if (traceBiomes && own) {
+                std::string names;
+                for (worldgen::BiomeId biome : biomes) names += impl.generator->biomes().name(biome) + std::string(" ");
+                std::fprintf(stderr, "[biomes] chunk %d,%d: %s\n", cx, cz, names.c_str());
+            }
             for (int step = 0; step < kSteps; ++step) {
                 std::vector<std::int32_t> sortedPositions;
                 for (worldgen::BiomeId biome : biomes) {
@@ -1485,7 +1494,18 @@ void Features::decorateFiltered(Chunk& chunk, int chunkX, int chunkZ, const worl
                     const std::int32_t placedIndex = impl.stepFeatures[static_cast<std::size_t>(step)][static_cast<std::size_t>(sortedPosition)];
                     if (static_cast<std::size_t>(placedIndex) >= impl.placed.size() || !impl.placed[static_cast<std::size_t>(placedIndex)].supported) continue;
                     if (configuredType != nullptr && impl.configuredOf(impl.placed[static_cast<std::size_t>(placedIndex)]).type != *configuredType) continue;
-                    random.setFeatureSeed(decorationSeed, sortedPosition, step);
+                    // FALCON_FEATURE_INDEX=<part of a placed feature's id>=<n>: place that feature as if its sorted position
+                    // in this step were n. A measurement tool for the one thing about FeatureSorter that cannot be read out
+                    // of the data (the order it gives the features of a step): the game's own chunk then says which n it used.
+                    std::int32_t featureIndex = sortedPosition;
+                    if (const char* forced = std::getenv("FALCON_FEATURE_INDEX")) {
+                        const std::string want(forced);
+                        const std::size_t eq = want.rfind('=');
+                        if (eq != std::string::npos && impl.placed[static_cast<std::size_t>(placedIndex)].id.find(want.substr(0, eq)) != std::string::npos) {
+                            featureIndex = static_cast<std::int32_t>(std::atoi(want.c_str() + eq + 1));
+                        }
+                    }
+                    random.setFeatureSeed(decorationSeed, featureIndex, step);
                     // The feature is placed from the corner of the chunk it belongs to (the pass's), not from this
                     // chunk's: a neighbour's tree stands where the neighbour puts it, and only the part of it that reaches
                     // into this chunk is kept (FeatureWorld::set drops the rest). Running it from this chunk's corner
