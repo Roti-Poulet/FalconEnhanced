@@ -48,6 +48,7 @@
 #include "falcon/render/block_models.hpp"
 #include "falcon/render/hand_renderer.hpp"
 #include "falcon/render/item_icons.hpp"
+#include "falcon/render/mod_world_draw.hpp"
 #include "falcon/render/player_preview.hpp"
 #include "falcon/render/world_renderer.hpp"
 #include "falcon/ui/gui_graphics.hpp"
@@ -203,6 +204,10 @@ public:
     // The emitters of this world: a place a mod makes that keeps putting particles out, one tick after another (render/particle_emitters.hpp). They are the
     // session's own and go where the world goes, so a mod's emitter survives a portal even though the particles themselves do not.
     [[nodiscard]] ParticleEmitters& emitters() { return emitters_; }
+    // What a mod draws in the world itself, every frame (render/mod_world_draw.hpp): quads, boxes, lines and billboards in world space, drawn after the
+    // world's own geometry and before the hand. Fabric's WorldRenderEvents, which particles and displays cannot stand in for. The list is emptied by the frame
+    // that draws it, and a mod that is unloaded should clearOwner() what it left (see ModWorldDraw).
+    [[nodiscard]] ModWorldDraw& worldDraw() { return modWorldDraw_; }
     [[nodiscard]] const std::optional<BlockHit>& target() const { return target_; }
 
     // ---- what a mod may see and change of the player, and what it keeps for a world (game/mod_player.cpp) ----
@@ -1011,6 +1016,8 @@ private:
     // Falcon's own mods (mods/wasm/): the same tick, HUD and key hooks as the VM's, beside them. The bridge is what a mod may reach of the world.
     void tickWasmMods();
     void renderWasmModHud(GuiGraphics& graphics, int guiWidth, int guiHeight);
+    // The GUI units the mod HUD was last drawn in: what hud_size answers (a mod places things beside the centred hotbar with it).
+    int wasmGuiWidth_ = 0, wasmGuiHeight_ = 0;
     void wasmModKeyEvent(const KeyId& key, bool pressed);
     [[nodiscard]] wasm::ModBridge wasmBridge();
     // The mods, unless one is already running: a host call that comes back to the world (a mod placing a block, say) must not deliver an event into it again.
@@ -1090,6 +1097,7 @@ private:
     WorldRenderer renderer_;
     ParticleSystem particles_;  // the particles of this world (render/particle_system.hpp), ticked with it and drawn over it
     ParticleEmitters emitters_;  // the places that keep putting particles out (render/particle_emitters.hpp), ticked just before the particles
+    ModWorldDraw modWorldDraw_;  // what the mods draw in the world itself (render/mod_world_draw.hpp), added by them each frame and gone with it
     bool emitterAidStarted_ = false;  // FALCON_EMITTER has been read once this session (a test aid, as FALCON_TEST_ANIMALS is)
     ModWorldStore modData_;          // what the mods keep in the dimension that is open (world/world_save.hpp); the other two keep theirs in dims_
     // The maps of the dimension that is open (world/maps.hpp), and the book a window has open: the lectern's block, or the slot of the
@@ -1187,6 +1195,14 @@ private:
     void stopUsingSpyglass();
     int useTicksLeft_ = 0;       // ticks of the use that are left
     int useDuration_ = 0;        // the whole use
+    // What the item in a hand is doing, as an item model's own properties read it (the game's minecraft:using_item,
+    // use_duration, crossbow/pull and charge_type): whether that hand's stack is the one being used, how far its use (a bow's
+    // draw, a crossbow's wind-up) has run, and what it is worn down to. The arm pose of the body seen from outside, the model
+    // of the item drawn in that hand, and the hotbar's icons are all decided by the same numbers.
+    [[nodiscard]] ItemModelProperties heldItemProperties(bool offhand) const;
+    // The same for the whole GUI: the stack being used and how far its use has run (ItemIcons::setUseState). The game's GUI
+    // resolves every item it draws against the local player, and Falcon has one player.
+    [[nodiscard]] ItemUseState itemUseState() const;
     int shieldDisabled_ = 0;     // ticks until a shield an axe took out (Player.disableShield) can be raised again: five seconds
     int usedSlot_ = -1;          // the hotbar slot of the item that is used (Inventory::kOffhand for the off hand)
     bool usedOffhand_ = false;   // the item being eaten or drunk is in the off hand

@@ -26,6 +26,11 @@ namespace falcon::wasm {
 //   calls is unchanged and answers as it did: register_block and register_item still take their own arguments, every version 1 event keeps its number and its
 //   fields. The differences a version 1 mod does not see are the numbers after the old ones here: the new events start at 18, the new fields after 4, and a
 //   version 2 record is only ever read by the calls that take one.
+//
+// hud_item and player_slot_damage were added to version 2 after it shipped, and it stays 2: adding a *function* is additive (a mod that does not import it
+// cannot tell, and a mod that does is refused when it loads, by a client this old, with "it imports falcon.hud_item, which this client does not have" - the
+// same clear answer a newer api_version gets). Adding a *field* to a record would not be: an older client reads the record's size and silently defaults every
+// field past it, so a record only ever grows inside one version number's calls, never across one.
 inline constexpr int kApiVersion = 2;
 
 // The only import module a mod may name, and the only export the client calls.
@@ -235,13 +240,17 @@ enum HudAlign : std::int32_t {
 // What a mod drew while its kEventFrame ran. The host keeps them for the frame, then hands them to the client's own HUD renderer, which is what makes a mod's drawing
 // go through exactly the same path as the game's (and lets it be scaled with the GUI scale, clipped by the screen and drawn in the right layer).
 struct HudCommand {
-    enum class Kind { Text, Rect, Gradient, Sprite };
+    enum class Kind { Text, Rect, Gradient, Sprite, Item };
     Kind kind = Kind::Text;
     float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
     std::uint32_t color = 0xFFFFFFFFu, color2 = 0xFFFFFFFFu;  // ARGB (the game's own format)
     int align = kAlignLeft;
     bool shadow = true;
     std::string text;  // the text, or the resource location of the picture ("minecraft:textures/gui/...", or "modid:textures/gui/...")
+    // Item: the inventory slot whose stack is drawn (hud_item). The slot is kept rather than the stack, and the client reads the stack itself where it draws,
+    // so the icon is a real ItemStack - its picture, its wear bar and its count are the ones the player's own inventory shows this frame - without an item
+    // type crossing the boundary in a record. -1 is nothing to draw.
+    int slot = -1;
 };
 
 // ---- the content records (version 2) ------------------------------------------------------------------------------------------------

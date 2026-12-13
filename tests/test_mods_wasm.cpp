@@ -952,6 +952,7 @@ struct BridgeLog2 {
     std::string lastState;
     int lastLight = 0;
     int playerWrites = 0, gives = 0, slots = 0;
+    int damageReads = 0;  // (how often a slot's wear was asked for)
     std::map<std::string, std::string> data;
     std::vector<wasm::ModEntitySpec> spawned, updated;
     std::vector<std::string> movedTypes;
@@ -1030,9 +1031,21 @@ wasm::ModBridge recordingBridge2(BridgeLog2& log) {
     bridge.setVelocity = [](double, double, double) { return true; };
     bridge.playerSlot = [&log](int slot, std::string& item, int& count) {
         ++log.slots;
+        if (slot < 0 || slot > 40) return -1;  // (the inventory's own slots, as the client answers: a slot past 40 is not there)
         if (slot != 0) return 0;
         item = "minecraft:stone";
         count = 3;
+        return 1;
+    };
+    // Slot 36 is the boots and they are a quarter worn; a slot the inventory does not have is -1; the rest are empty.
+    bridge.playerSlotDamage = [&log](int slot, int& damage, int& maxDamage) {
+        ++log.damageReads;
+        damage = 0;
+        maxDamage = 0;
+        if (slot < 0 || slot > 40) return -1;
+        if (slot != 36) return 0;
+        damage = 100;
+        maxDamage = 400;
         return 1;
     };
     bridge.countItem = [](const std::string&) { return 5; };
@@ -1245,6 +1258,194 @@ void testSecondHalf() {
         CHECK(settingOf(settings, "s_entity") == static_cast<double>(kErrPermission));
         CHECK(settingOf(settings, "s_emit") == static_cast<double>(kErrPermission));
         CHECK(settingOf(settings, "s_recipe") == static_cast<double>(kErrPermission));
+    }
+
+    fs::remove_all(root, ignored);
+}
+
+// ---- the armour HUD: hud_item and player_slot_damage --------------------------------------------------------------------------------
+// The calls a mod builds an armour HUD out of: how worn each piece is (player_slot_damage), and the piece's own icon with its wear bar (hud_item).
+// The module is the same hand-written straight line of calls the rest of this file builds.
+
+namespace armour {
+
+constexpr std::uint32_t kWorn = 128, kMax = 160, kEmpty = 192, kBad = 224, kWhich = 256, kItem = 288, kBadItem = 320, kEmptyItem = 352;
+
+std::vector<Segment> data() {
+    return {{kWorn, "s_worn"},   {kMax, "s_max"},      {kEmpty, "s_empty"},     {kBad, "s_bad"},
+            {kWhich, "s_which"}, {kItem, "s_item"},    {kBadItem, "s_baditem"}, {kEmptyItem, "s_emptyitem"}};
+}
+
+std::vector<Import> imports() {
+    return {{"falcon", "player_slot_damage", {kI32, kI32}},
+            {"falcon", "hud_item", {kI32, kI32, kI32, kI32, kI32}},
+            {"falcon", "config_set_number", {kI32, kI32, kF32}}};
+}
+
+// The answer of the call just made (left in local 3) into one of the mod's own settings: a status is a negative number, so it crosses as one.
+void probe(Bytes& body, std::uint32_t keyAt, const char* key) {
+    pushI32(body, static_cast<std::int32_t>(keyAt));
+    pushI32(body, static_cast<std::int32_t>(std::strlen(key)));
+    localGet(body, 3);
+    body.push_back(0xB2);  // f32.convert_i32_s
+    callDrop(body, 2);     // falcon.config_set_number
+}
+
+// One icon, in the arguments hud_item takes.
+void icon(Bytes& body, std::int32_t slot, std::int32_t align, std::int32_t x, std::int32_t y, std::int32_t shadow) {
+    pushI32(body, slot);
+    pushI32(body, align);
+    pushI32(body, x);
+    pushI32(body, y);
+    pushI32(body, shadow);
+    call(body, 1);  // falcon.hud_item
+}
+
+Bytes body() {
+    Bytes out;
+    // kEventWorldLoad: the questions and their answers. It runs with the 50 ms budget (SandboxLimits::initBudgetMillis) rather than the 2 ms one of a frame,
+    // which matters here: every answer is written with config_set_number, and that writes the mod's file to disk each time - eight of those do not fit in a
+    // frame's budget, and the calls after the deadline would answer kErrBudget without writing anything at all.
+    localGet(out, 0);
+    pushI32(out, 3);       // kEventWorldLoad
+    out.push_back(0x46);   // i32.eq
+    ifVoid(out);
+    // How worn the slots are: the boots (36) twice, an empty one, a slot that is not there, and a question that is neither wear nor maximum.
+    pushI32(out, 36);
+    pushI32(out, 0);
+    call(out, 0);
+    localSet(out, 3);
+    probe(out, kWorn, "s_worn");
+    pushI32(out, 36);
+    pushI32(out, 1);
+    call(out, 0);
+    localSet(out, 3);
+    probe(out, kMax, "s_max");
+    pushI32(out, 37);
+    pushI32(out, 0);
+    call(out, 0);
+    localSet(out, 3);
+    probe(out, kEmpty, "s_empty");
+    pushI32(out, 41);
+    pushI32(out, 0);
+    call(out, 0);
+    localSet(out, 3);
+    probe(out, kBad, "s_bad");
+    pushI32(out, 36);
+    pushI32(out, 7);
+    call(out, 0);
+    localSet(out, 3);
+    probe(out, kWhich, "s_which");
+    // The three slots the icons are asked for: the boots, a slot the inventory does not have (refused, so nothing is drawn for it) and an empty slot.
+    icon(out, 36, 0, 10, 20, 1);
+    localSet(out, 3);
+    probe(out, kItem, "s_item");
+    icon(out, 41, 0, 10, 40, 1);
+    localSet(out, 3);
+    probe(out, kBadItem, "s_baditem");
+    icon(out, 37, 2, 100, 20, 0);
+    localSet(out, 3);
+    probe(out, kEmptyItem, "s_emptyitem");
+    endBlock(out);
+    // kEventFrame: what is drawn for this frame, and only this. Two of them are drawn; the third is a slot that is not there and answers a status instead.
+    // (Every answer is dropped here: a WebAssembly function must leave exactly its one result on the stack, and a body that does not is not compiled at all -
+    // wasm3 then reports the module as having no falcon_on_event.)
+    localGet(out, 0);
+    pushI32(out, 2);       // kEventFrame
+    out.push_back(0x46);
+    ifVoid(out);
+    icon(out, 36, 0, 10, 20, 1);   // the boots at (10, 20), left aligned, the count with its shadow
+    drop(out);
+    icon(out, 41, 0, 10, 40, 1);   // (not a slot: refused, nothing in the list)
+    drop(out);
+    icon(out, 37, 2, 100, 20, 0);  // an empty slot at the right edge, no count shadow
+    drop(out);
+    endBlock(out);
+    pushI32(out, 0);
+    out.push_back(0x0B);
+    return out;
+}
+
+}  // namespace armour
+
+// `events` is there because kEventWorldLoad (where the module asks its questions) is one of the events a mod must ask for; kEventFrame needs no permission.
+const char* const kArmourManifest = R"({"id":"armourhud","name":"Armour HUD","version":"1.0.0","api_version":2,
+    "permissions":["events","hud","player","storage"]})";
+// The same module with neither of the two groups it needs: both calls must be refused, and nothing drawn.
+const char* const kArmourNoPermManifest =
+    R"({"id":"armournone","name":"No Armour","version":"1.0.0","api_version":2,"permissions":["events","storage"]})";
+
+void testArmourHud() {
+    using namespace falcon::wasm;
+    if (!Runtime::compiledIn()) {
+        std::printf("mods wasm: no WebAssembly runtime in this build, the armour HUD tests are skipped\n");
+        return;
+    }
+    const fs::path root = fs::temp_directory_path() / "falcon-wasm-tests-armour";
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    fs::create_directories(root / "all" / "mods", ignored);
+    fs::create_directories(root / "none" / "mods", ignored);
+    writeFile(root / "all" / "mods" / "armourhud.wasm", buildModule(kArmourManifest, armour::body(), armour::imports(), true, false, armour::data(), 1));
+    writeFile(root / "none" / "mods" / "armournone.wasm",
+              buildModule(kArmourNoPermManifest, armour::body(), armour::imports(), true, false, armour::data(), 1));
+
+    // ---- a mod that asked for `hud` and `player` ----
+    BridgeLog2 log;
+    ModHost host({root / "all" / "mods"}, root / "all" / "config");
+    host.scan();
+    CHECK(host.find("armourhud") != nullptr && host.find("armourhud")->state == ModState::Loaded);
+    host.setBridge(recordingBridge2(log));
+    // tick() is where kEventWorldLoad is delivered (the bridge says a world is open), and frame() where kEventFrame is: the mod asks its questions on the first
+    // and draws on the second. What it drew in the frame is all that is in hud() - the frame clears what world load left behind.
+    host.tick();
+    host.frame(0.0);
+
+    CHECK(log.damageReads == 4);  // (the boots twice, the empty slot and the bad one: a bad `which` never reaches the bridge)
+    // The icons reached the HUD list, carrying the slot and the place the mod asked for. The refused slot's icon is not there; the empty slot's is, and the
+    // client draws nothing for it (that is the draw path's job, not the host's).
+    CHECK(host.hud().size() == 2);
+    const std::vector<HudCommand>& commands = host.hud();
+    if (commands.size() == 2) {
+        CHECK(commands[0].kind == HudCommand::Kind::Item && commands[0].slot == 36);
+        CHECK(commands[0].align == kAlignLeft && commands[0].x0 == 10.0f && commands[0].y0 == 20.0f && commands[0].shadow);
+        CHECK(commands[1].kind == HudCommand::Kind::Item && commands[1].slot == 37);
+        CHECK(commands[1].align == kAlignRight && commands[1].x0 == 100.0f && commands[1].y0 == 20.0f && !commands[1].shadow);
+    }
+    {
+        std::ifstream settingsFile(root / "all" / "config" / "armourhud.json");
+        const nlohmann::json settings = nlohmann::json::parse(settingsFile, nullptr, false);
+        CHECK(settings.is_object());
+        CHECK(settingOf(settings, "s_worn") == 100.0);  // (a quarter worn of 400)
+        CHECK(settingOf(settings, "s_max") == 400.0);
+        CHECK(settingOf(settings, "s_empty") == 0.0);  // (nothing there is not worn)
+        CHECK(settingOf(settings, "s_bad") == static_cast<double>(kErrInvalid));
+        CHECK(settingOf(settings, "s_which") == static_cast<double>(kErrInvalid));
+        CHECK(settingOf(settings, "s_item") == static_cast<double>(kOk));
+        CHECK(settingOf(settings, "s_baditem") == static_cast<double>(kErrInvalid));
+        CHECK(settingOf(settings, "s_emptyitem") == static_cast<double>(kOk));  // (a slot that exists but holds nothing: not an error, draws nothing)
+    }
+
+    // ---- the same module without `player` or `hud`: both calls are refused, and no icon is drawn ----
+    BridgeLog2 refused;
+    ModHost denied({root / "none" / "mods"}, root / "none" / "config");
+    denied.scan();
+    const ModEntry* deniedEntry = denied.find("armournone");
+    CHECK(deniedEntry != nullptr && deniedEntry->state == ModState::Loaded);
+    denied.setBridge(recordingBridge2(refused));
+    denied.tick();      // (kEventWorldLoad: both calls are asked for and both are refused)
+    denied.frame(0.0);  // (kEventFrame: the icons are asked for and refused too)
+    CHECK(deniedEntry != nullptr && deniedEntry->state == ModState::Loaded);  // (a refusal is a status, not a trap)
+    CHECK(denied.hud().empty() && refused.damageReads == 0);                   // (the bridge was never reached)
+    {
+        std::ifstream settingsFile(root / "none" / "config" / "armournone.json");
+        const nlohmann::json settings = nlohmann::json::parse(settingsFile, nullptr, false);
+        CHECK(settings.is_object());
+        CHECK(settingOf(settings, "s_worn") == static_cast<double>(kErrPermission));
+        CHECK(settingOf(settings, "s_max") == static_cast<double>(kErrPermission));
+        CHECK(settingOf(settings, "s_empty") == static_cast<double>(kErrPermission));
+        CHECK(settingOf(settings, "s_item") == static_cast<double>(kErrPermission));
+        CHECK(settingOf(settings, "s_emptyitem") == static_cast<double>(kErrPermission));
     }
 
     fs::remove_all(root, ignored);
@@ -1920,6 +2121,61 @@ Bytes demoBody(bool withBlocks) {
 // FALCON_WASM_DEMO=<dir> writes those modules into <dir>: blackhole.wasm (the whole scene) and blackhole-particles.wasm (the same without the blocks, so a
 // capture can tell the vortex from the blocks). The end-to-end run a screenshot came from can be made again, and nothing is written without it. They are built
 // from the same bytes as everything else here, so no C or Rust toolchain is needed to try the new API.
+// FALCON_WASM_ARMOUR=<dir> writes armourhud.wasm into <dir>: a mod that frames six inventory slots and draws what each one holds - the four worn pieces, the off
+// hand and the first hotbar slot - so a hidden capture can check that a mod's icon lands in the box it asked for, without a C or Rust toolchain to build a mod.
+namespace armourdemo {
+
+std::vector<Import> imports() {
+    return {{"falcon", "hud_rect", {kI32, kI32, kI32, kI32, kI32}}, {"falcon", "hud_item", {kI32, kI32, kI32, kI32, kI32}}};
+}
+
+// One slot: the frame the icon must fill, then the icon.
+void box(Bytes& body, std::int32_t slot, std::int32_t y) {
+    pushI32(body, 10);
+    pushI32(body, y);
+    pushI32(body, 26);
+    pushI32(body, y + 16);
+    pushI32(body, 0x40FFFFFF);  // (a quarter-opaque white frame, so the capture shows where the icon belongs)
+    callDrop(body, 0);
+    pushI32(body, slot);
+    pushI32(body, 0);  // kAlignLeft
+    pushI32(body, 10);
+    pushI32(body, y);
+    pushI32(body, 1);
+    callDrop(body, 1);
+}
+
+Bytes body() {
+    Bytes out;
+    localGet(out, 0);
+    pushI32(out, 2);  // kEventFrame
+    out.push_back(0x46);
+    ifVoid(out);
+    box(out, 36, 10);   // the boots
+    box(out, 37, 30);   // the legs
+    box(out, 38, 50);   // the chest
+    box(out, 39, 70);   // the helmet
+    box(out, 40, 90);   // the off hand
+    box(out, 0, 110);   // the first hotbar slot
+    endBlock(out);
+    pushI32(out, 0);
+    out.push_back(0x0B);
+    return out;
+}
+
+}  // namespace armourdemo
+
+const char* const kArmourDemoManifest =
+    R"({"id":"armourhud","name":"Armour HUD","version":"1.0.0","api_version":2,"permissions":["hud"]})";
+
+void writeArmourHudDemo() {
+    const char* into = std::getenv("FALCON_WASM_ARMOUR");
+    if (into == nullptr || into[0] == '\0') return;
+    const fs::path file = fs::path(into) / "armourhud.wasm";
+    writeFile(file, buildModule(kArmourDemoManifest, armourdemo::body(), armourdemo::imports()));
+    std::printf("mods wasm: wrote %s\n", file.string().c_str());
+}
+
 void writeDemoMod() {
     const char* into = std::getenv("FALCON_WASM_DEMO");
     if (into == nullptr || into[0] == '\0') return;
@@ -1937,9 +2193,11 @@ int main() {
     testModHost();
     testNewSystems();
     testSecondHalf();
+    testArmourHud();
     testCaptureModule();
     writeSecondHalfDemo();
     writeDemoMod();
+    writeArmourHudDemo();
     if (g_failures == 0) std::printf("mods (wasm) tests passed\n");
     return g_failures == 0 ? 0 : 1;
 }

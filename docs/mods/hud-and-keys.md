@@ -2,9 +2,13 @@
 
 ## Drawing
 
-`hud_text`, `hud_rect`, `hud_gradient` and `hud_sprite` ([api-reference.md](api-reference.md)) add to a list that belongs to **one frame**. The list is cleared at the
+`hud_text`, `hud_rect`, `hud_gradient`, `hud_sprite` and `hud_item` ([api-reference.md](api-reference.md)) add to a list that belongs to **one frame**. The list is cleared at the
 start of every `kEventFrame`, and drawn by the client right after the mods' frame events, with the client's own HUD graphics - so a mod's drawing is in the same layer,
 at the same GUI scale, clipped by the same window, with the same font and the same pictures as the game's own.
+
+`hud_item` is an inventory slot's own icon, drawn by the game's item renderer in the game's 16 x 16 box, with its wear bar and its count: the pieces of an
+armour HUD, or a hotbar, made of the same pictures the game's own HUD and inventory use. (No enchantment glint: Falcon's GUI does not draw one on any item yet,
+so a mod's icon looks exactly like the player's own slot and not better than it.)
 
 The rule that follows from that: **draw from `kEventFrame`**. Anything added during `kEventTick` or another event is cleared again at the next frame before it is drawn
 (or drawn once, in the frame after - either way it stutters). `hud_clear` empties what the mod has added so far this frame, for a mod that draws a variable part of
@@ -97,3 +101,36 @@ if (event == 13 && a0 == g_scanKey) {  /* kEventKeyPressed */
 
 The other worked example is the one this API was widened for: [blackhole.md](blackhole.md) - a boss bar, a particle vortex and thousands of block displays being
 pulled into a point, in about eighty lines of C.
+
+## An armour strip beside the hotbar
+
+The case the API was widened for a second time: the four worn armour pieces, drawn where the player can see them, with their wear. It needs three of the calls above -
+`player_slot_damage`, `hud_item` and `hud_size` - and it is the reason each of them exists.
+
+```c
+/* kEventFrame. The hotbar is 182 GUI units wide and centred, so its right edge is
+   width / 2 + 91: the armour goes just beyond that, one 16-wide slot per piece,
+   bottom-up (boots lowest, helmet highest), as the inventory lays them out. */
+static void armour_strip(void) {
+    int size[2];
+    if (hud_size((uint32_t)size, 8) < 0) return;          /* the two i32s: width, height */
+    const int x = size[0] / 2 + 91 + 3;
+    for (int piece = 0; piece < 4; ++piece) {
+        const int slot = 39 - piece;                      /* 36 leggings, 37 chest, 38 head... see below */
+        const int y = size[1] - 22 - piece * 18;
+        hud_sprite(x - 1, y - 1, 18, 18,                             /* the game's own slot frame */
+                   "minecraft:textures/gui/sprites/container/slot.png", 52);
+        hud_item(slot, 0, x, y, 1);                       /* the piece, with its wear bar */
+        const int wear = player_slot_damage(slot, 0);
+        const int most = player_slot_damage(slot, 1);
+        if (wear > 0 && most > 0) {                       /* and the bar again, bigger */
+            hud_rect(x, y + 17, x + 16, y + 18, 0xFF202020);
+            hud_rect(x, y + 17, x + 16 - (16 * wear) / most, y + 18, 0xFF00D000);
+        }
+    }
+}
+```
+
+The slots are the inventory's own numbers: **36–39 are the worn pieces** (boots, leggings, chestplate, helmet in that order), 40 the off hand and 0–8 the hotbar, so the
+same loop draws a hotbar mirror or a tool-wear panel. An empty slot answers 0 from `player_slot_damage` and draws nothing from `hud_item`, so no `player_slot` call is
+needed first, and a mod cannot draw an item the player does not have.

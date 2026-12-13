@@ -380,6 +380,11 @@ wasm::ModHost* GameSession::wasmMods() {
 wasm::ModBridge GameSession::wasmBridge() {
     wasm::ModBridge bridge;
     bridge.worldOpen = [this] { return ready_; };
+    // hud_size: the GUI units this frame is drawn in (renderWasmModHud records them before the frame event fires).
+    bridge.hudSize = [this](int& width, int& height) {
+        width = wasmGuiWidth_;
+        height = wasmGuiHeight_;
+    };
     bridge.blockAt = [this](int x, int y, int z, std::string& name) {
         const Block block = renderer_.level().block(x, y, z);
         const std::string& id = blockRegistry().type(block).name;
@@ -510,6 +515,14 @@ wasm::ModBridge GameSession::wasmBridge() {
         count = stack.count;
         const std::string& id = stack.type().name;
         item = id.find(':') == std::string::npos ? "minecraft:" + id : id;
+        return 1;
+    };
+    bridge.playerSlotDamage = [this](int slot, int& damage, int& maxDamage) -> int {
+        if (slot < 0 || slot > 40) return -1;
+        const ItemStack stack = modPlayer().itemInSlot(slot);
+        if (stack.isEmpty()) return 0;
+        damage = stack.damage;
+        maxDamage = stack.maxDamage();
         return 1;
     };
     bridge.countItem = [this](const std::string& id) -> int {
@@ -772,10 +785,12 @@ void GameSession::wasmModKeyEvent(const KeyId& key, bool pressed) {
 // What the mods drew this frame, with the client's own graphics: the same shapes the VM mods draw (game/mod_content_apply.cpp), so a mod's HUD is drawn in the same
 // layer, at the same GUI scale, and clipped by the same screen.
 void GameSession::renderWasmModHud(GuiGraphics& g, int guiWidth, int guiHeight) {
-    (void)guiWidth;   // (a mod's HUD commands are already in GUI units: the client draws them as they come)
-    (void)guiHeight;
+    // (a mod's HUD commands are already in GUI units: the client draws them as they come. The size is passed on so a mod can ask for it: hud_size.)
     wasm::ModHost* host = wasmMods();
     if (host == nullptr) return;
+    wasmGuiWidth_ = guiWidth;
+    wasmGuiHeight_ = guiHeight;
+    host->setGuiSize(guiWidth, guiHeight);  // (the space a mod places things in: hud_size answers it)
     host->frame(partialTick_);
     const auto round = [](float v) { return static_cast<int>(std::lround(v)); };
     static std::set<std::string> missing;  // (a picture a mod names that is not there is looked for once)
@@ -819,6 +834,18 @@ void GameSession::renderWasmModHud(GuiGraphics& g, int guiWidth, int guiHeight) 
                 } catch (const std::exception&) {
                     missing.insert(command.text);
                 }
+                break;
+            }
+            case wasm::HudCommand::Kind::Item: {
+                if (command.slot < 0) break;
+                // The stack is read here rather than carried by the command: what is drawn is the very ItemStack the player's inventory holds this frame -
+                // its own picture, its wear bar and its count - so a mod never has to say what its icon became and cannot draw an item the player does not have.
+                const ItemStack stack = modPlayer().itemInSlot(command.slot);
+                if (stack.isEmpty()) break;
+                float x = command.x0;
+                if (command.align == wasm::kAlignCentre) x -= 8.0f;  // (the game's own 16 x 16 box)
+                else if (command.align == wasm::kAlignRight) x -= 16.0f;
+                drawItemStack(g, itemIcons_, stack, round(x), round(command.y0), nullptr, 0xFFFFFFFFu, command.shadow);
                 break;
             }
         }

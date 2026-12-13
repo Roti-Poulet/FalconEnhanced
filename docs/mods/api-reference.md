@@ -34,7 +34,8 @@ through a record would silently lose the fields a version 1 client's `register_b
 - **The world**: a block write, a box fill (five modes, capped), a break, an explosion, spawning a mob or an item, a sound; and the queries - a block state with its
   properties, light, biome, whether a chunk is loaded, the highest solid block, a raycast with its face, a block's facts, the player's eye and look, the dimension.
 - **The player**: health, absorption, food, experience, gametype, position, velocity and flags; a `/tp`-style teleport; and the inventory, which answers with what
-  could not be placed.
+  could not be placed - and `player_slot_damage`, the wear of what a slot holds.
+- **The HUD**: `hud_item`, the icon of an inventory slot drawn by the game's own item renderer, with its wear bar - what an armour HUD is made of.
 - **Data**: a small key/value store per mod that is saved inside the world's own save file, per dimension, and cut down to its caps when it is read.
 - **Entities**: a mod entity with a hitbox, health, gravity, collision, an optional save, and a model that is none, an item, a block, or a list of boxes with their own
   pictures and tints.
@@ -132,6 +133,13 @@ of it).
 | `hud_rect` | `i(iiiii)` | `x0`, `y0`, `x1`, `y1`, ARGB colour |
 | `hud_gradient` | `i(iiiiii)` | `x0`, `y0`, `x1`, `y1`, ARGB colour at the top, ARGB colour at the bottom |
 | `hud_sprite` | `i(iiiiii)` | `x`, `y`, width, height, `ptr`, `len`: a resource location such as `"minecraft:textures/gui/sprites/hud/heart/full.png"` or `"examplemod:textures/gui/icon.png"` |
+| `hud_size` | `i(ii)` | `ptr`, `cap`: writes the width and the height of the screen, as two `i32`, **in GUI units** — the same space `hud_rect`, `hud_item` and the rest take. Answers `8`. A mod needs it to place something against the edge or beside the hotbar, which is centred, so where it sits depends on the width. |
+| `hud_item` | `i(iiiii)` | `slot`, `align` (as `hud_text`), `x`, `y`, `shadow` (the count's, 0/1): what that inventory slot holds, drawn the way the game's own slot draws it - the icon, the wear bar of a worn item and the count of more than one, in the game's 16 x 16 box. `-3` for a slot the inventory does not have, nothing drawn for an empty one |
+
+`hud_item` is the one that makes an armour HUD possible: `player_slot_damage` answers how worn each piece is (below), and `hud_item(36, 0, 10, 10, 1)` draws the
+boots' icon at the top left of the screen, from the same `ItemIcons` pictures the hotbar and the inventory draw, so the mod's armour HUD is pixel-for-pixel the
+game's own slots. It needs only `hud`: it draws what the HUD already shows and answers no item id - a mod that wants to know what it is drawing reads
+`player_slot` (`player`).
 
 Coordinates are GUI units (the same as every screen: 427x240 at GUI scale 2 on an 854x480 window). A picture that is not there is asked for once and then skipped.
 [hud-and-keys.md](hud-and-keys.md) has the details and the pitfalls.
@@ -225,6 +233,7 @@ displays back summons them again from `kEventWorldLoad`.
 | `player_teleport` | `i(fffffi)` | `x`, `y`, `z`, yaw, pitch, and whether to turn the view (0 keeps it). The loading screen holds until the chunks are there |
 | `player_set_velocity` | `i(fff)` | blocks a tick |
 | `player_slot` | `i(iiii)` | a slot (0-8 the hotbar, 9-35 the rest, 36-39 the four worn, 40 the off hand), a buffer for the count, a buffer for the item's id. Returns 1 for a slot with something in it, 0 for an empty one, `-3` for a slot that is not there |
+| `player_slot_damage` | `i(ii)` | a slot, and `which`: 0 its wear, 1 the item's maximum wear (0 for an item that cannot be damaged). Answers the number, `-3` for a slot that is not there. An empty slot answers 0 for both, so the armour slots can be walked without asking `player_slot` first |
 | `player_count` | `i(ii)` | `ptr`, `len` (an item id) -> how many the inventory holds |
 | `player_give` | `i(iii)` | `ptr`, `len`, count -> how many went in (past the space in the inventory, the rest is not given) |
 | `player_take` | `i(iii)` | `ptr`, `len`, count -> how many were taken |

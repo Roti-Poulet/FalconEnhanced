@@ -529,6 +529,32 @@ FALCON_HOST(host_recipe_brewing) {
 
 // ---- the HUD -----------------------------------------------------------------------------------------------------------------------
 
+FALCON_HOST(host_hud_size) {
+    FALCON_BEGIN();
+    // Two i32s: the width and the height of the screen this frame is drawn in, in GUI units - the same space hud_rect and hud_item take. A mod needs it
+    // to place something against the edge or beside the hotbar, which is centred, so its position depends on the width.
+    const std::uint32_t ptr = static_cast<std::uint32_t>(args.i32());
+    const std::uint32_t cap = static_cast<std::uint32_t>(args.i32());
+    auto* out = static_cast<std::uint8_t*>(memory);
+    if (out == nullptr || static_cast<std::uint64_t>(ptr) + 8 > memSize) {
+        *ret = static_cast<std::uint32_t>(kErrRange);
+        return nullptr;
+    }
+    if (cap < 8) {
+        *ret = static_cast<std::uint32_t>(kErrFull);
+        return nullptr;
+    }
+    const ModBridge* bridge = mod->bridge();
+    int width = 0, height = 0;
+    if (bridge != nullptr && bridge->hudSize) bridge->hudSize(width, height);
+    const std::int32_t numbers[2] = {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)};
+    for (int i = 0; i < 2; ++i) {
+        for (int byte = 0; byte < 4; ++byte) out[ptr + static_cast<std::uint32_t>(i * 4 + byte)] = static_cast<std::uint8_t>((static_cast<std::uint32_t>(numbers[i]) >> (byte * 8)) & 0xFFu);
+    }
+    *ret = 8;
+    return nullptr;
+}
+
 FALCON_HOST(host_hud_clear) {
     FALCON_BEGIN();
     if (const std::int32_t status = mod->requirePermission(kPermHud); status != kOk) {
@@ -619,6 +645,40 @@ FALCON_HOST(host_hud_sprite) {
         *ret = static_cast<std::uint32_t>(kErrRange);
         return nullptr;
     }
+    mod->addHud(std::move(command));
+    *ret = static_cast<std::uint32_t>(kOk);
+    return nullptr;
+}
+
+// hud_item: the picture of what one inventory slot holds, at (x, y), 16 x 16 like the game's own slot - its icon, its wear bar and its count. Only `hud` is
+// asked for: it draws what the HUD already shows, and it answers no id (a mod that wants to know what it is drawing reads player_slot, behind `player`).
+// The slot is checked here, where a status can still be answered; the client reads the stack itself where it draws, so what appears is the item the player has
+// in that slot this frame.
+FALCON_HOST(host_hud_item) {
+    FALCON_BEGIN();
+    if (const std::int32_t status = mod->requirePermission(kPermHud); status != kOk) {
+        *ret = static_cast<std::uint32_t>(status);
+        return nullptr;
+    }
+    const int slot = args.i32();
+    HudCommand command;
+    command.kind = HudCommand::Kind::Item;
+    command.align = args.i32();
+    command.x0 = static_cast<float>(args.i32());
+    command.y0 = static_cast<float>(args.i32());
+    command.shadow = args.i32() != 0;
+    const ModBridge* bridge = mod->bridge();
+    std::string item;
+    int count = 0;
+    if (bridge == nullptr || !bridge->playerSlot || !bridge->hasWorld()) {
+        *ret = static_cast<std::uint32_t>(kErrUnavailable);
+        return nullptr;
+    }
+    if (bridge->playerSlot(slot, item, count) < 0) {  // (a slot the inventory does not have; an empty one is fine and draws nothing)
+        *ret = static_cast<std::uint32_t>(kErrInvalid);
+        return nullptr;
+    }
+    command.slot = slot;
     mod->addHud(std::move(command));
     *ret = static_cast<std::uint32_t>(kOk);
     return nullptr;
@@ -1373,6 +1433,36 @@ FALCON_HOST(host_player_slot) {
     }
     const std::int32_t written = mod->writeMemory(memory, memSize, namePtr, nameCap, item);
     *ret = static_cast<std::uint32_t>(written < 0 ? written : 1);
+    return nullptr;
+}
+
+// player_slot_damage: how worn what a slot holds is. `which` picks the number - 0 the wear, 1 the item's own maximum (0 for an item that cannot be damaged) -
+// rather than one packed word, because the two do not fit: register_item takes a maxDamage up to 100000, more than the 16 bits a packed half would leave, and a
+// mod that draws a wear bar needs the two numbers apart anyway (damage / maxDamage is the fraction). An empty slot answers 0 for both: there is nothing there
+// and it is not worn, so a mod can walk the armour slots without asking player_slot first.
+FALCON_HOST(host_player_slot_damage) {
+    FALCON_BEGIN();
+    if (const std::int32_t status = mod->requirePermission(kPermPlayer); status != kOk) {
+        *ret = static_cast<std::uint32_t>(status);
+        return nullptr;
+    }
+    const int slot = args.i32();
+    const int which = args.i32();
+    if (which != 0 && which != 1) {
+        *ret = static_cast<std::uint32_t>(kErrInvalid);  // (neither the wear nor the maximum: not a question this call can answer)
+        return nullptr;
+    }
+    const ModBridge* bridge = mod->bridge();
+    if (bridge == nullptr || !bridge->playerSlotDamage || !bridge->hasWorld()) {
+        *ret = static_cast<std::uint32_t>(kErrUnavailable);
+        return nullptr;
+    }
+    int damage = 0, maxDamage = 0;
+    if (bridge->playerSlotDamage(slot, damage, maxDamage) < 0) {
+        *ret = static_cast<std::uint32_t>(kErrInvalid);  // (a slot the inventory does not have)
+        return nullptr;
+    }
+    *ret = static_cast<std::uint32_t>(which == 0 ? damage : maxDamage);
     return nullptr;
 }
 
@@ -2273,11 +2363,13 @@ const std::vector<HostFunction>& hostFunctions() {
         {"recipe_cooking", "i(iiiiiiif)", host_recipe_cooking},
         {"recipe_brewing", "i(iiiiii)", host_recipe_brewing},
         // the HUD
+        {"hud_size", "i(ii)", host_hud_size},
         {"hud_clear", "i()", host_hud_clear},
         {"hud_text", "i(iiiiiii)", host_hud_text},
         {"hud_rect", "i(iiiii)", host_hud_rect},
         {"hud_gradient", "i(iiiiii)", host_hud_gradient},
         {"hud_sprite", "i(iiiiii)", host_hud_sprite},
+        {"hud_item", "i(iiiii)", host_hud_item},
         // particles
         {"particles_spawn", "i(iiffffffiffffii)", host_particles_spawn},
         // displays
@@ -2322,6 +2414,7 @@ const std::vector<HostFunction>& hostFunctions() {
         {"player_teleport", "i(fffffi)", host_player_teleport},
         {"player_set_velocity", "i(fff)", host_player_set_velocity},
         {"player_slot", "i(iiii)", host_player_slot},
+        {"player_slot_damage", "i(ii)", host_player_slot_damage},
         {"player_count", "i(ii)", host_player_count},
         {"player_give", "i(iii)", host_player_give},
         {"player_take", "i(iii)", host_player_take},

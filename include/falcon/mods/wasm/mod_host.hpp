@@ -158,6 +158,8 @@ struct ModBridge {
     std::function<bool(const std::string& item, int count, double x, double y, double z)> spawnItem;
     std::function<void(const std::string& text)> chat;
     std::function<void(const std::string& event, float volume, float pitch)> playSound;
+    // The screen this frame is drawn in, in GUI units (hud_size): a mod places things against it, and the hotbar it sits beside is centred.
+    std::function<void(int&, int&)> hudSize;
     std::function<bool(int key)> keyDown;  // (only for a mod that asked for its key's own state; the keys it bound go through keyEvent)
     std::function<float(int which)> playerNumber;  // PlayerNumber (api.hpp)
     std::function<std::string(int which)> worldText;  // WorldText (api.hpp)
@@ -187,6 +189,9 @@ struct ModBridge {
     // What a slot of the inventory holds (0-8 the hotbar, 9-35 the rest, 36-39 the armour, 40 the off hand): 0 for an empty one, -1 for a slot that is not
     // there, 1 with `item` and `count` filled in.
     std::function<int(int slot, std::string& item, int& count)> playerSlot;
+    // How worn what a slot holds is: -1 for a slot that is not there, 0 for an empty one (`damage` and `maxDamage` are then both 0 - an empty slot is not a
+    // worn one, so a mod loops over the armour without special-casing it), 1 with the wear and the item's own maximum (0 for an item that cannot be damaged).
+    std::function<int(int slot, int& damage, int& maxDamage)> playerSlotDamage;
     std::function<int(const std::string& item)> countItem;
     std::function<int(const std::string& item, int count)> giveItem;  // how much of it went in
     std::function<int(const std::string& item, int count)> takeItem;  // how much of it was taken
@@ -273,6 +278,7 @@ public:
     // ---- the game's side --------------------------------------------------------------------------------------------------
     void setBridge(ModBridge bridge);
     void tick();                    // kEventTick on every loaded mod, then kEventKeyHeld for the keys held down
+    void setGuiSize(int width, int height);  // the graphical size this frame is drawn in, in GUI units, before frame() (a mod reads it with hud_size)
     void frame(double partialTick);  // kEventFrame; what they drew is then in hud()
     // A game tick of the displays ran, and these of them were mod entities: each one's own mod hears kEventModEntityTick(a0 = id, a1 = its tag). The
     // host dispatches it, the entity's display carries no callback of the mod's: the mod moves its entity from the event, as it moves everything else.

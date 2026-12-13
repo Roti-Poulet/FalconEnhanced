@@ -1180,6 +1180,7 @@ struct ModHost::Impl {
     }
 
     std::int32_t eventArg = 0;  // the a0 of the next fireAll
+    int guiWidth = 0, guiHeight = 0;  // the screen this frame is in, in GUI units (hud_size: what a mod places things against)
 
     // Every call into a module goes through here, so that the game can tell (busy()) that it must not start another one.
     std::int32_t fire(Mod& mod, int event, std::int32_t a0 = 0, std::int32_t a1 = 0) {
@@ -1358,6 +1359,11 @@ void ModHost::tick() {
         if (open) worldLoaded();
     }
     impl_->fireAll(kEventTick, [](Mod&) {});
+}
+
+void ModHost::setGuiSize(int width, int height) {
+    impl_->guiWidth = width;
+    impl_->guiHeight = height;
 }
 
 void ModHost::frame(double partialTick) {
