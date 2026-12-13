@@ -330,6 +330,8 @@ void testJungleTrees(const GameData& gd, const falcon::BlockRegistry& registry) 
         ++g_failures;
         return;
     }
+    long bestLogs = 0, bestVines = 0, bestGreat = 0;
+    int bestX = 0, bestZ = 0;
     for (int cz = 44; cz <= 52; ++cz) {
         for (int cx = -4; cx <= 4; ++cx) {
             falcon::worldgen::ChunkExtras extras;
@@ -361,13 +363,26 @@ void testJungleTrees(const GameData& gd, const falcon::BlockRegistry& registry) 
                     }
                 }
             }
-            std::printf("  jungle chunk %d,%d: %d jungle logs, %d vines, %d great trunk%s\n", cx, cz, logs, vines, greatTrunks, greatTrunks == 1 ? "" : "s");
-            CHECK(logs > 0);
-            CHECK(vines > 0);  // (a jungle tree that has none is fine; a whole jungle chunk of them is the bug)
-            return;
+            if (logs > bestLogs) {
+                bestLogs = logs;
+                bestVines = vines;
+                bestGreat = greatTrunks;
+                bestX = cx;
+                bestZ = cz;
+            }
         }
     }
-    std::printf("  (no jungle chunk near chunk 0,48 of seed 0: the jungle's trees and vines were not checked)\n");
+    if (bestLogs == 0) {
+        std::printf("  (no jungle chunk near chunk 0,48 of seed 0: the jungle's trees and vines were not checked)\n");
+        CHECK(bestLogs > 0);
+        return;
+    }
+    // The thickest jungle of the window, not the first one: with the decoration's random drawn as the game draws it, the
+    // first chunk whose middle column is jungle sits on the biome's edge and can hold a single tree, which proves nothing
+    // about the vines of a stand.
+    std::printf("  jungle chunk %d,%d (the thickest of the window): %ld jungle logs, %ld vines, %ld great trunk%s\n", bestX, bestZ, bestLogs, bestVines,
+                bestGreat, bestGreat == 1 ? "" : "s");
+    CHECK(bestVines > 0);  // (a jungle tree that has none is fine; a whole jungle chunk of them is the bug)
 }
 
 void performanceReport(const GameData& gd, const falcon::BlockRegistry& registry) {
