@@ -662,6 +662,10 @@ int Client::run() {
     bool particlesUsed = false;
     navigator.setHoldShift(options_.holdShift);
     bool leftWorld = false;  // a world was played and then quit (a --capture run then no longer waits for one)
+    // Leaving a world puts the title screen under the cursor the player just used to press "Save and Quit to Title", and the
+    // next press (or a held button that fires again) landed on whatever the title screen has there -- Quit Game among them.
+    // Input is ignored for a moment after a world goes, which is the same thing the game does while a screen is changing.
+    double ignoreInputUntilMillis = 0.0;
     services.startWorld = [&worldToStart](const std::string& folder) { worldToStart = folder; };
     services.quitWorld = [&quitWorldRequested] { quitWorldRequested = true; };
     services.joinServer = [&serverToJoin](const std::string& address) { serverToJoin = address; };
@@ -713,6 +717,7 @@ int Client::run() {
     window.onMouseButton = [&](int button, int action) {
         constexpr int kRelease = 0;  // GLFW_RELEASE
         constexpr int kPress = 1;    // GLFW_PRESS
+        if (nowMillis < ignoreInputUntilMillis) return;  // (see ignoreInputUntilMillis)
         double x = 0.0;
         double y = 0.0;
         guiMouse(x, y);
@@ -737,6 +742,7 @@ int Client::run() {
         constexpr int kEscape = 256;  // GLFW_KEY_ESCAPE
         constexpr int kPress = 1;     // GLFW_PRESS
         constexpr int kRepeat = 2;    // GLFW_REPEAT
+        if (nowMillis < ignoreInputUntilMillis) return;  // (see ignoreInputUntilMillis)
         if (action == 0) {            // GLFW_RELEASE: the top screen hears it (the game mode switcher acts when F3 is let go), and so does the world
             screens.back()->keyReleased(key, mods);
             if (session != nullptr) session->onKeyReleased(key);
@@ -992,6 +998,8 @@ int Client::run() {
                 disconnected.reset();
             }
             screens.back()->resize(guiWidth, guiHeight);
+            ignoreInputUntilMillis = nowMillis + 250.0;  // (the press that quit must not also press the title screen)
+            falcon::log::line("left the world (%s)\n", disconnected ? "the server ended" : "save and quit");
         }
         // Joining a server (--connect, or Join Server in the list): a session that plays on a server.
         if (serverToJoin && session == nullptr) {
