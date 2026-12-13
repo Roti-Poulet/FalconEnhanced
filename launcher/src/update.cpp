@@ -8,6 +8,9 @@
 #include <windows.h>
 #include <shlwapi.h>  // (PathGetArgsW)
 #include <winver.h>
+#elif defined(__linux__) && defined(__x86_64__)
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include <nlohmann/json.hpp>
@@ -33,7 +36,11 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kLatestReleaseUrl = "https://api.github.com/repos/itarqos5/Falcon/releases/latest";
+#if defined(__linux__) && defined(__x86_64__)
+constexpr const char* kLauncherAssetName = "FalconLauncher-linux-x86_64";
+#else
 constexpr const char* kLauncherAssetName = "FalconLauncher.exe";
+#endif
 
 }  // namespace
 
@@ -85,7 +92,8 @@ bool launcherIsDevelopmentBuild() {
 // The latest release
 // ---------------------------------------------------------------------------------------------------------------------------
 
-Result<LatestRelease> parseLatestRelease(std::string_view jsonText) {
+Result<LatestRelease> parseLatestRelease(std::string_view jsonText, const std::string& assetName) {
+    const std::string wanted = lowerCase(assetName);
     using R = Result<LatestRelease>;
     const nlohmann::json answer = nlohmann::json::parse(jsonText.begin(), jsonText.end(), nullptr, false);
     if (answer.is_discarded() || !answer.is_object()) return R::fail("bad_answer", "GitHub's answer to the update check could not be read.");
@@ -96,10 +104,10 @@ Result<LatestRelease> parseLatestRelease(std::string_view jsonText) {
         for (const auto& asset : answer["assets"]) {
             if (!asset.is_object() || !asset.contains("name") || !asset["name"].is_string()) continue;
             const std::string name = lowerCase(asset["name"].get<std::string>());
-            if (name != lowerCase(kLauncherAssetName) && name != lowerCase(std::string(kLauncherAssetName) + ".sha256")) continue;
+            if (name != wanted && name != wanted + ".sha256") continue;
             std::string url;
             if (asset.contains("browser_download_url") && asset["browser_download_url"].is_string()) url = asset["browser_download_url"].get<std::string>();
-            if (name != lowerCase(kLauncherAssetName)) {
+            if (name != wanted) {
                 if (!url.empty()) release.launcher.sha256Url = url;
                 continue;
             }
@@ -121,7 +129,7 @@ Result<LatestRelease> fetchLatestRelease(HttpClient& http) {
     if (!answer.ok()) {
         return R::fail("network", "Could not ask GitHub for the latest release: " + (answer.error.empty() ? "status " + std::to_string(answer.status) : answer.error));
     }
-    return parseLatestRelease(answer.body);
+    return parseLatestRelease(answer.body, kLauncherAssetName);
 }
 
 Result<std::string> assetSha256(HttpClient& http, const ReleaseAsset& asset) {
@@ -153,7 +161,11 @@ Result<fs::path> downloadVerifiedLauncher(HttpClient& http, const ReleaseAsset& 
     fs::create_directories(folder, ec);
     if (ec) return R::fail("disk", "Cannot create " + narrow(folder.wstring()) + ": " + ec.message());
     // A name of its own: nothing already in the folder is ever written over.
+#ifdef _WIN32
     const fs::path file = folder / fs::path(widen("launcher-" + randomHex(6) + ".exe"));
+#else
+    const fs::path file = folder / (".falcon-" + randomHex(6));
+#endif
     const HttpResponse answer = http.download(asset.url, file, nullptr, nullptr);
     if (!answer.ok()) {
         fs::remove(file, ec);
@@ -384,6 +396,12 @@ void removeLauncherLeftovers(const fs::path& canonical) {
     }
 }
 
+}  // namespace
+#endif
+
+#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+namespace {
+
 // The update check on its own thread with its own HTTP client: a network that does not answer must not hold up the window.
 // After `milliseconds` the launcher carries on without the answer (the thread owns everything it touches and is detached).
 std::optional<Result<LatestRelease>> checkForRelease(int milliseconds) {
@@ -416,7 +434,8 @@ std::optional<Result<LatestRelease>> checkForRelease(int milliseconds) {
 
 }  // namespace
 
-SelfAction maintainSelf(HttpClient& http, const std::function<void()>& beforeHandOver) {
+SelfAction maintainSelf(HttpClient& http, bool autoUpdate, const std::function<void()>& beforeHandOver) {
+#ifdef _WIN32
     const fs::path self = runningExecutable();
     if (self.empty()) {
         logLine("the path of this program could not be read: not looking after the launcher's own copy");
@@ -481,6 +500,20 @@ SelfAction maintainSelf(HttpClient& http, const std::function<void()>& beforeHan
 
     // One Start menu entry, pointing here.
     ensureStartMenuShortcut(canonical);
+    if (!autoUpdate) return SelfAction::Continue;
+    const fs::path folder = updateFolder();
+#else
+    // Only the standalone release, never a package, a development build or a privileged process.
+    (void)beforeHandOver;
+    if (!autoUpdate || geteuid() == 0 || geteuid() != getuid()) return SelfAction::Continue;
+    std::error_code ec;
+    const fs::path canonical = fs::read_symlink("/proc/self/exe", ec);
+    if (ec || canonical.filename() != kLauncherAssetName) return SelfAction::Continue;
+    const fs::path folder = canonical.parent_path();
+    struct stat file{}, dir{};
+    if (stat(canonical.c_str(), &file) || stat(folder.c_str(), &dir) || file.st_uid != getuid() || dir.st_uid != getuid() ||
+        (dir.st_mode & (S_IWGRP | S_IWOTH)) != 0 || access(folder.c_str(), W_OK) != 0) return SelfAction::Continue;
+#endif
 
     // A newer release: download it, check it, swap, and start it.
     const auto checked = checkForRelease(6000);
@@ -501,22 +534,28 @@ SelfAction maintainSelf(HttpClient& http, const std::function<void()>& beforeHan
         logLine("release " + release.tag + " is not newer than " + FALCON_LAUNCHER_VERSION + ": nothing to update");
         return SelfAction::Continue;
     }
+#ifdef _WIN32
     if (appliedRelease() == release.tag) {
         logLine("already updated from release " + release.tag + ": not downloading it again");
         return SelfAction::Continue;
     }
+#endif
     logLine("release " + release.tag + " is newer than " + FALCON_LAUNCHER_VERSION + ": updating");
     const auto sha256 = assetSha256(http, release.launcher);
     if (!sha256) {
         logLine("the update was refused: " + sha256.error.message);
         return SelfAction::Continue;
     }
-    const auto download = downloadVerifiedLauncher(http, release.launcher, *sha256, updateFolder());
+#ifndef _WIN32
+    if (sha256FileHex(canonical) == *sha256) return SelfAction::Continue;  // a hotfix tag with the same compiled version
+#endif
+    const auto download = downloadVerifiedLauncher(http, release.launcher, *sha256, folder);
     if (!download) {
         logLine("the update was refused: " + download.error.message);
         return SelfAction::Continue;
     }
     logLine("downloaded " + release.launcher.name + " " + release.tag + ", sha256 " + *sha256 + " verified");
+#ifdef _WIN32
     const auto swapped = replaceLauncherFile(*download, canonical);
     if (!swapped) {
         logLine("the update could not be put in place: " + swapped.error.message);
@@ -532,14 +571,24 @@ SelfAction maintainSelf(HttpClient& http, const std::function<void()>& beforeHan
     }
     logLine("updated to release " + release.tag + " and started it");
     return SelfAction::HandedOver;
+#else
+    // POSIX rename replaces the path atomically. The running image stays mapped until the player exits.
+    fs::permissions(*download, static_cast<fs::perms>(file.st_mode & 0777), ec);
+    if (!ec && fs::equivalent(canonical, "/proc/self/exe", ec)) {
+        fs::rename(*download, canonical, ec);
+        if (!ec) {
+            logLine("updated to " + release.tag + " for the next launch");
+            return SelfAction::Continue;
+        }
+    }
+    logLine("could not replace the portable launcher: " + (ec ? ec.message() : "the file changed"));
+    fs::remove(*download, ec);
+    return SelfAction::Continue;
+#endif
 }
 
 #else
-
-// A Linux or Mac launcher is a system program: the package manager owns it, and the system does not let a running file be
-// replaced. Nothing to install, nothing to update, no Start menu.
-SelfAction maintainSelf(HttpClient&, const std::function<void()>&) { return SelfAction::Continue; }
-
+SelfAction maintainSelf(HttpClient&, bool, const std::function<void()>&) { return SelfAction::Continue; }
 #endif
 
 }  // namespace launcher

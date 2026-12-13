@@ -57,13 +57,13 @@ struct ReleaseAsset {
 
 struct LatestRelease {
     std::string tag;      // "v1.4.4"
-    ReleaseAsset launcher;  // empty (`url` empty) when the release carries no Windows launcher
+    ReleaseAsset launcher;  // empty (`url` empty) when the release carries no matching launcher
 };
 
 // Reads api.github.com/repos/<owner>/<repo>/releases/latest.
-[[nodiscard]] Result<LatestRelease> parseLatestRelease(std::string_view json);
+[[nodiscard]] Result<LatestRelease> parseLatestRelease(std::string_view json, const std::string& assetName = "FalconLauncher.exe");
 
-// Asks GitHub for the project's latest release. The answer is a few hundred bytes; a release with nothing for Windows
+// Asks GitHub for the project's latest release. The answer is a few hundred bytes; a release with nothing for this platform
 // comes back as a success with an empty `launcher`.
 [[nodiscard]] Result<LatestRelease> fetchLatestRelease(HttpClient& http);
 
@@ -122,9 +122,9 @@ enum class SelfAction {
 // The whole of it, when the launcher started from the installed place: removes what an earlier update left, deletes the
 // copies of earlier starts, checks GitHub for a newer release, verifies and swaps itself, and starts the new copy. Started
 // from anywhere else it first installs itself at canonicalLauncherPath() -- unless the copy there is newer -- and starts
-// that one. Windows only: elsewhere the program belongs to the package manager and a running file cannot be replaced.
+// that one. Linux only updates the user-owned portable release in place, for the next launch.
 // `beforeHandOver` runs just before another copy is started, so the caller can let go of the single-instance mutex (the copy
 // that starts next makes its own). Never throws: everything that goes wrong is logged and the current copy carries on.
-[[nodiscard]] SelfAction maintainSelf(HttpClient& http, const std::function<void()>& beforeHandOver);
+[[nodiscard]] SelfAction maintainSelf(HttpClient& http, bool autoUpdate, const std::function<void()>& beforeHandOver);
 
 }  // namespace launcher

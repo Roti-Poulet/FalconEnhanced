@@ -199,7 +199,7 @@ App::App(HttpClient& http, AppOptions options, AppHooks hooks, Blob bundledClien
                   {"auth", {{"configured", auth_.configured() || mock}, {"status", "signedOut"}, {"message", ""}, {"error", nullptr}}},
                   {"account", nullptr},
                   {"game", {{"status", "unknown"}, {"phase", ""}, {"label", ""}, {"done", 0}, {"total", 0}, {"error", nullptr}, {"version", options_.gameVersion}, {"data", mock || files_.findGameData(options_.gameVersion).has_value()}}},
-                  {"settings", {{"keepOpen", true}}},
+                  {"settings", {{"keepOpen", true}, {"autoUpdate", true}}},
                   {"mods", {{"dir", narrow(modsDir().wstring())}, {"gameVersion", options_.gameVersion}, {"installed", json::object()}, {"busy", json::object()}, {"blocked", json::array()}}},
                   {"shaders", {{"dir", narrow(shaderpacksDir().wstring())}, {"gameVersion", options_.gameVersion}, {"installed", json::object()}, {"busy", json::object()}, {"enabled", enabledShader}}}};
 }
@@ -284,7 +284,7 @@ std::string App::gameIdleStatus() const { return files_.isInstalled(options_.gam
 
 fs::path App::accountFile() const { return dataRoot() / "account.bin"; }
 
-json App::loadConfig() const {
+json App::loadConfig() {
     std::string text;
     if (readFile(dataRoot() / "launcher.json", text)) {
         json j = json::parse(text, nullptr, false);
@@ -293,7 +293,12 @@ json App::loadConfig() const {
     return json::object();
 }
 
-void App::saveConfig(const json& config) const { writeFileAtomic(dataRoot() / "launcher.json", dump(config)); }
+bool App::autoUpdate() {
+    const json config = loadConfig();
+    return !config.contains("autoUpdate") || config["autoUpdate"] != false;
+}
+
+bool App::saveConfig(const json& config) const { return writeFileAtomic(dataRoot() / "launcher.json", dump(config)); }
 
 bool App::sleepUnlessCancelled(int milliseconds) {
     for (int waited = 0; waited < milliseconds; waited += 100) {
@@ -467,12 +472,12 @@ std::string App::handleMessage(const std::string& message) {
     }
     if (method == "setSetting") {
         const std::string key = stringParam(params, "key");
-        if (key == "keepOpen" && params.contains("value") && params["value"].is_boolean()) {
+        if ((key == "keepOpen" || key == "autoUpdate") && params.contains("value") && params["value"].is_boolean()) {
             const bool value = params["value"].get<bool>();
             json config = loadConfig();
-            config["keepOpen"] = value;
-            saveConfig(config);
-            mutate([&](json& s) { s["settings"]["keepOpen"] = value; });
+            config[key] = value;
+            if (!saveConfig(config)) return fail("disk", "Could not save launcher settings.");
+            mutate([&](json& s) { s["settings"][key] = value; });
             return ok();
         }
         return fail("bad_setting", "Unknown setting.");
@@ -523,6 +528,7 @@ void App::uiReady() {
     if (!booted_.exchange(true)) {
         mutate([&](json& s) {
             s["settings"]["keepOpen"] = loadConfig().value("keepOpen", true);
+            s["settings"]["autoUpdate"] = autoUpdate();
             s["mods"]["installed"] = installed;
             s["mods"]["blocked"] = blocked;
         });

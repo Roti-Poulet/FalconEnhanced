@@ -117,7 +117,7 @@ export interface LauncherState {
     version: string;
     data: boolean;
   };
-  settings: { keepOpen: boolean };
+  settings: { keepOpen: boolean; autoUpdate: boolean };
   mods: { dir: string; gameVersion: string; installed: Record<string, InstalledMod>; busy: Record<string, string>; blocked: BlockedMod[] };
   shaders: { dir: string; gameVersion: string; installed: Record<string, ShaderPackInfo>; busy: Record<string, string>; enabled: string };
 }
