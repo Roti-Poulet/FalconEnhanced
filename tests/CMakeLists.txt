@@ -159,6 +159,11 @@ target_link_libraries(falcon_terrain_compare PRIVATE falcon::core falcon_warning
 # It reads the region files itself, which means stb_image's zlib (stbi_zlib_decode_malloc).
 target_include_directories(falcon_terrain_compare PRIVATE "${stb_image_SOURCE_DIR}")
 
+# The statistics of one of the game's noises (see tools/terrain/noise_stats.cpp): mean and deviation, which every
+# threshold in the data was calibrated against.
+add_executable(falcon_noise_stats EXCLUDE_FROM_ALL ../tools/terrain/noise_stats.cpp)
+target_link_libraries(falcon_noise_stats PRIVATE falcon::core falcon_warnings)
+
 # The resource packs a server sends: the packets that carry them, the SHA-1 a download is checked by, and the pack stack they go on
 # (no network and no graphics card).
 add_executable(falcon_net_pack_tests EXCLUDE_FROM_ALL test_net_server_packs.cpp)
