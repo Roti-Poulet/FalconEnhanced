@@ -212,7 +212,7 @@ Block BlockSupport::connectedState(Block block, int x, int y, int z, const Reade
     for (const auto& side : kSides) {
         const StateInfo& neighbour = registry_->state(at(x + side.dx, y, z + side.dz));
         const auto other = static_cast<std::size_t>(neighbour.block);
-        const bool joined = neighbour.block >= 0 && other < bars_.size() && bars_[other] != 0;
+        const bool joined = other < bars_.size() && bars_[other] != 0;  // (a block id is unsigned: there is no negative one to test for)
         out = registry_->with(out, side.name, (joined || isSupport(at(x + side.dx, y, z + side.dz))) ? "true" : "false");
     }
     return out;

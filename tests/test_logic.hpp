@@ -55,3 +55,4 @@ void testModWorldData();
 void testModWorld();
 void testModBlocks();
 void testMapsAndBooks();  // (the maps, the books and the crafter: test_logic_maps_books.cpp)
+void testClientDataSurfaces();  // (the tags, a container's contents and the creative tabs: test_data_surfaces.cpp)

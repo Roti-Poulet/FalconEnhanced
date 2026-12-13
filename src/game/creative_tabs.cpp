@@ -6,6 +6,7 @@
 #include <cctype>
 #include <fstream>
 #include <mutex>
+#include <optional>
 
 namespace falcon {
 namespace fs = std::filesystem;
@@ -246,19 +247,68 @@ std::shared_ptr<const CreativeTabs> CreativeTabs::loadFromGameData(const fs::pat
     return out;
 }
 
-std::shared_ptr<const CreativeTabs> CreativeTabs::extended(const CreativeTabs& base, const ItemRegistry& items, const std::vector<ExtraEntry>& extra) {
+std::shared_ptr<const CreativeTabs> CreativeTabs::extended(const CreativeTabs& base, const ItemRegistry& items, const std::vector<ExtraEntry>& extra,
+                                                           std::vector<ExtraStatus>* statuses) {
     auto out = std::make_shared<CreativeTabs>(base);
+    if (statuses != nullptr) statuses->clear();
+    // The first entry of a tab that lists `item` (any of its variants): the anchor a mod names with after/before.
+    const auto indexOf = [](const CreativeTab& tab, Item item) -> int {
+        for (std::size_t i = 0; i < tab.entries.size(); ++i) {
+            if (tab.entries[i].stack.item == item) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    // The item a name of the mod's resolves to; an empty name, or one the registry does not have, is no anchor.
+    const auto anchor = [&items](const std::string& name) -> std::optional<Item> {
+        return name.empty() ? std::optional<Item>() : items.find(name);
+    };
     for (const ExtraEntry& e : extra) {
-        const auto item = items.find(e.item);
-        if (!item) continue;
-        for (CreativeTab& tab : out->tabs_) {
-            if (tab.id == e.tab && tab.type == CreativeTabType::Category) tab.entries.push_back({ItemStack(*item, 1), {}, {}});
-            if (tab.type == CreativeTabType::Search) {
-                CreativeEntry entry{ItemStack(*item, 1), {}, {}};
-                entry.searchText = lower(e.displayName) + "\n" + e.item;
-                tab.entries.push_back(std::move(entry));
+        ExtraStatus status = ExtraStatus::UnknownItem;
+        if (const auto item = items.find(e.item)) {
+            const std::optional<Item> after = anchor(e.after);
+            const std::optional<Item> before = anchor(e.before);
+            status = ExtraStatus::UnknownTab;
+            for (CreativeTab& tab : out->tabs_) {
+                if (tab.type == CreativeTabType::Search) {
+                    // The search tab lists the item once, by the name the mod gave it; its place is its place in the list.
+                    bool listed = false;
+                    for (const CreativeEntry& entry : tab.entries) {
+                        if (entry.stack.item == *item) {
+                            listed = true;
+                            break;
+                        }
+                    }
+                    if (!listed) {
+                        CreativeEntry entry{ItemStack(*item, 1), {}, {}};
+                        entry.searchText = lower(e.displayName) + "\n" + e.item;
+                        tab.entries.push_back(std::move(entry));
+                    }
+                    continue;
+                }
+                if (tab.id != e.tab || tab.type != CreativeTabType::Category) continue;
+                if (tab.contains(ItemStack(*item, 1))) {
+                    status = ExtraStatus::AlreadyListed;  // (a second mod putting the same item in, or the game's own tab already there)
+                    continue;
+                }
+                int index = -1;
+                bool anchored = false;
+                if (before) {  // before wins when both name something the tab lists
+                    index = indexOf(tab, *before);
+                    anchored = index >= 0;
+                }
+                if (!anchored && after) {
+                    index = indexOf(tab, *after);
+                    if (index >= 0) {
+                        ++index;
+                        anchored = true;
+                    }
+                }
+                if (index < 0) index = static_cast<int>(tab.entries.size());
+                tab.entries.insert(tab.entries.begin() + index, CreativeEntry{ItemStack(*item, 1), {}, {}});
+                status = anchored || (e.after.empty() && e.before.empty()) ? ExtraStatus::Added : ExtraStatus::AddedAtEnd;
             }
         }
+        if (statuses != nullptr) statuses->push_back(status);
     }
     return out;
 }

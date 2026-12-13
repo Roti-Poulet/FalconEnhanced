@@ -151,10 +151,16 @@ public:
     // The sorted item ids of a tag ("minecraft:planks" or "planks"); empty for an unknown tag.
     [[nodiscard]] const std::vector<std::uint16_t>& items(std::string_view name) const;
     [[nodiscard]] bool contains(std::string_view name) const;
+    // Every tag this table holds, by name without its namespace ("planks", "swords"), sorted (the map's own order).
+    [[nodiscard]] std::vector<std::string> names() const;
+    // The tags that name this item themselves, by name without the namespace, sorted. An item a tag holds only through a "#other" entry is not
+    // in this list: the game's Holder.getTags answers the tags that list a holder, not the ones it is in through another tag.
+    [[nodiscard]] std::vector<std::string> directTags(std::uint16_t item) const;
     [[nodiscard]] std::size_t size() const { return tags_.size(); }
 
 private:
     std::map<std::string, std::vector<std::uint16_t>, std::less<>> tags_;
+    std::map<std::uint16_t, std::vector<std::string>> direct_;  // item -> the tags that name it in their own values
 };
 
 // The result of looking a crafting grid up.

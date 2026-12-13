@@ -38,7 +38,12 @@ std::optional<json> readJson(const fs::path& file) {
 void ItemTags::define(const std::string& name, std::vector<std::uint16_t> items) {
     std::sort(items.begin(), items.end());
     items.erase(std::unique(items.begin(), items.end()), items.end());
-    tags_[std::string(stripNamespace(name))] = std::move(items);
+    const std::string key = std::string(stripNamespace(name));
+    for (const std::uint16_t item : items) {
+        std::vector<std::string>& tags = direct_[item];
+        if (std::find(tags.begin(), tags.end(), key) == tags.end()) tags.push_back(key);
+    }
+    tags_[key] = std::move(items);
 }
 
 const std::vector<std::uint16_t>& ItemTags::items(std::string_view name) const {
@@ -51,6 +56,21 @@ const std::vector<std::uint16_t>& ItemTags::items(std::string_view name) const {
 bool ItemTags::contains(std::string_view name) const {
     if (!name.empty() && name.front() == '#') name.remove_prefix(1);
     return tags_.find(stripNamespace(name)) != tags_.end();
+}
+
+std::vector<std::string> ItemTags::names() const {
+    std::vector<std::string> out;
+    out.reserve(tags_.size());
+    for (const auto& [name, ids] : tags_) {
+        (void)ids;
+        out.push_back(name);
+    }
+    return out;
+}
+
+std::vector<std::string> ItemTags::directTags(std::uint16_t item) const {
+    const auto it = direct_.find(item);
+    return it == direct_.end() ? std::vector<std::string>() : it->second;
 }
 
 ItemTags ItemTags::load(const fs::path& gameDataDir, const ItemRegistry& items, std::string& error) {
@@ -104,6 +124,17 @@ ItemTags ItemTags::load(const fs::path& gameDataDir, const ItemRegistry& items, 
     for (const auto& [name, values] : raw) {
         (void)values;
         resolve(name);
+    }
+    // What each tag names itself (an entry that is not a "#other"): the answer to "which tags is this item in", as the game's Holder.getTags gives it.
+    for (const auto& [name, values] : raw) {
+        for (const std::string& entry : values) {
+            if (!entry.empty() && entry.front() == '#') continue;
+            if (const auto item = items.find(entry)) out.direct_[itemId(*item)].push_back(name);
+        }
+    }
+    for (auto& [item, names] : out.direct_) {
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
     }
     return out;
 }

@@ -47,14 +47,28 @@ public:
 
     // Reads <gameDataDir>/creative-inventory.json. Null and `error` if it is missing or unreadable.
     [[nodiscard]] static std::shared_ptr<const CreativeTabs> loadFromGameData(const std::filesystem::path& gameDataDir, const ItemRegistry& items, std::string& error);
-    // An item a mod put into a tab, with the name the search tab finds it by.
+    // An item a mod put into a tab, with the name the search tab finds it by. `after` / `before` say where among the tab's own entries it goes (the game's
+    // ItemGroupEvents.addAfter / addBefore): after that item's entry, or before it, as that tab lists it now. Empty, or naming an item that tab does not
+    // list, puts it at the end. Several entries may name the same anchor: each lands next to it in the order they are given, so a chain ("B after A",
+    // "C after B") keeps the mod's own order. A tab that is not one of the game's categories (its own "examplemod:ruby_tab", the search tab) takes nothing.
     struct ExtraEntry {
         std::string tab;  // "minecraft:ingredients"
         std::string item; // "examplemod:ruby"
         std::string displayName;
+        std::string after{};   // "minecraft:apple": put it after that item in the tab ("" for the end)
+        std::string before{};  // "minecraft:apple": put it before that item (wins over `after` when both name something the tab lists)
     };
-    // The tabs with these items added at the end of their tab, and to the search tab.
-    [[nodiscard]] static std::shared_ptr<const CreativeTabs> extended(const CreativeTabs& base, const ItemRegistry& items, const std::vector<ExtraEntry>& extra);
+    // What became of one ExtraEntry (see CreativeTabs::extended). Every entry is also put into the search tab, where it is listed once.
+    enum class ExtraStatus : std::uint8_t {
+        Added = 0,          // where it asked to be (or at the end, when it named nothing)
+        AddedAtEnd = 1,     // the item it named after/before is not in that tab: it went to the end instead
+        AlreadyListed = 2,  // that tab already lists the item: nothing was put in
+        UnknownTab = 3,     // there is no such tab (or it is not a category tab): nothing was put in
+        UnknownItem = 4,    // the item registry has no such item: nothing was put in
+    };
+    // The tabs with these items added to their tab (and to the search tab). `statuses`, when given, gets one answer per entry, in the same order.
+    [[nodiscard]] static std::shared_ptr<const CreativeTabs> extended(const CreativeTabs& base, const ItemRegistry& items, const std::vector<ExtraEntry>& extra,
+                                                                      std::vector<ExtraStatus>* statuses = nullptr);
     // A few tabs of a few items (tests without the game's files).
     [[nodiscard]] static std::shared_ptr<const CreativeTabs> makeMinimal(const ItemRegistry& items);
 
