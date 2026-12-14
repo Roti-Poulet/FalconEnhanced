@@ -30,6 +30,20 @@ struct RuleNode {
     Block block = Block::Air;
 };
 
+// The rule tree as one flat program (built by the compiler, run by Impl::run). The game's tree is a sequence of
+// sequences of conditions four or five levels deep and it is walked for every block of every column - 386,000
+// recursive apply() calls a chunk, most of them for a sequence that just goes on to its next child. Inlined into one
+// array the same walk is a loop: a Test that jumps over the block of a rule whose condition does not hold, and a
+// Return where the tree picks a block. The order the conditions are tried in does not change.
+enum class StepKind : std::uint8_t { Test, Return, Bandlands, OreVein };
+struct RuleStep {
+    StepKind kind = StepKind::Test;
+    std::int32_t cond = 0;     // Test: the condition to try
+    std::int32_t target = 0;   // Test: the step to go on at when it does not hold
+    Block block = Block::Air;  // Return: the block the tree picks here
+    std::int32_t ore = 0;      // OreVein: vein index
+};
+
 enum class CondKind : std::uint8_t { Biome, StoneDepth, YAbove, Water, VerticalGradient, NoiseThreshold, Not, Steep, Hole, AbovePreliminarySurface, Temperature };
 struct CondNode {
     CondKind kind = CondKind::Steep;
@@ -111,6 +125,7 @@ struct MaterialSystem::Impl {
     std::vector<OreVein> veins;
     std::vector<VolumeSlot> volumeSlots;  // unique density functions evaluated over (part of) the chunk volume
     std::int32_t rootRule = -1;
+    std::vector<RuleStep> program;        // the rule tree flattened (see RuleStep): what buildSurface runs
 
     // ---- per-column / per-block evaluation context
     struct Ctx {
@@ -219,21 +234,24 @@ struct MaterialSystem::Impl {
         return v.filler;
     }
 
-    [[nodiscard]] Block apply(std::int32_t ri, Ctx& c) const {
-        const RuleNode& r = rules[static_cast<std::size_t>(ri)];
-        switch (r.kind) {
-            case RuleKind::Sequence: {
-                const std::int32_t* kids = &childIndex[static_cast<std::size_t>(r.a)];
-                for (std::int32_t i = 0; i < r.b; ++i) {
-                    const Block b = apply(kids[i], c);
-                    if (b != kNone) return b;
+    // One pass over the flattened rule tree for one block: what a recursion over the tree would do, without the recursion.
+    [[nodiscard]] Block run(Ctx& c) const {
+        const RuleStep* const steps = program.data();
+        const std::size_t n = program.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const RuleStep& s = steps[i];
+            switch (s.kind) {
+                case StepKind::Test:
+                    if (!test(s.cond, c)) i = static_cast<std::size_t>(s.target) - 1u;  // (the loop's own ++i lands on target)
+                    break;
+                case StepKind::Return: return s.block;
+                case StepKind::Bandlands: return bandAt(c.x, c.y, c.z);
+                case StepKind::OreVein: {
+                    const Block b = applyOre(veins[static_cast<std::size_t>(s.ore)], c);
+                    if (b != kNone) return b;  // (an ore vein outside its y range returns kNone: the sequence goes on)
+                    break;
                 }
-                return kNone;
             }
-            case RuleKind::Condition: return test(r.a, c) ? apply(r.b, c) : kNone;
-            case RuleKind::BlockResult: return r.block;
-            case RuleKind::Bandlands: return bandAt(c.x, c.y, c.z);
-            case RuleKind::OreVein: return applyOre(veins[static_cast<std::size_t>(r.a)], c);
         }
         return kNone;
     }

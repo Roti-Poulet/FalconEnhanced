@@ -105,6 +105,7 @@ constexpr int kOffsets[13][2] = {{0, 0}, {-2, -1}, {-1, -1}, {0, -1}, {1, -1}, {
 Aquifer::Aquifer(const AquiferShared& shared, bool trackFluidUpdates) : shared_(shared), track_(trackFluidUpdates) {}
 
 void Aquifer::begin(int chunkX, int chunkZ) {
+    nbValid_ = false;  // (the neighbour cell indices belong to the previous chunk's columns)
     const int minBlockX = chunkX * 16, minBlockZ = chunkZ * 16;
     const int maxBlockX = minBlockX + 15, maxBlockZ = minBlockZ + 15;
     const int maxBlockY = shared_.minY + shared_.height - 1;
@@ -132,7 +133,7 @@ void Aquifer::begin(int chunkX, int chunkZ) {
         for (int qx = x0 >> 2; qx <= (x1 >> 2); ++qx) maxSurface = std::max(maxSurface, shared_.surfaceLevelAt(qx * 4, qz * 4));
     }
     const int top = maxSurface + 8;  // adjustSurfaceLevel
-    const int gy = gridY(top + kSpacingY) + 1;
+    const int gy = gridY(top + kSpacingY) - 1;  // (NoiseBasedAquifer's constructor: one grid layer below the one above the surface)
     skipSamplingAboveY_ = fromGridY(gy, 11) - 1;
 }
 
@@ -290,31 +291,47 @@ Aquifer::Substance Aquifer::computeSubstance(int x, int y, int z, double density
     }
 
     const int gx = gridX(x + kOffsetX), gy = gridY(y + kOffsetY), gz = gridZ(z + kOffsetZ);
-    int d0 = std::numeric_limits<int>::max(), d1 = d0, d2 = d0, d3 = d0;
-    std::size_t i0 = 0, i1 = 0, i2 = 0, i3 = 0;
-    for (int dx = 0; dx <= 1; ++dx) {
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dz = 0; dz <= 1; ++dz) {
-                const std::size_t idx = cellIndex(gx + dx, gy + dy, gz + dz);
-                const Cell& c = cellAt(gx + dx, gy + dy, gz + dz, idx);
-                const int ex = c.x - x, ey = c.y - y, ez = c.z - z;
-                const int dist = ex * ex + ey * ey + ez * ez;
-                if (d0 >= dist) {
-                    i3 = i2; d3 = d2;
-                    i2 = i1; d2 = d1;
-                    i1 = i0; d1 = d0;
-                    i0 = idx; d0 = dist;
-                } else if (d1 >= dist) {
-                    i3 = i2; d3 = d2;
-                    i2 = i1; d2 = d1;
-                    i1 = idx; d1 = dist;
-                } else if (d2 >= dist) {
-                    i3 = i2; d3 = d2;
-                    i2 = idx; d2 = dist;
-                } else if (d3 >= dist) {
-                    i3 = idx; d3 = dist;
+    // The twelve cells, their indices and their centres only change when the grid cell of the block does: doFill walks
+    // one column top down, so the same neighbourhood serves the whole run of blocks of one grid layer (12 of them),
+    // which is where nearly all of this function's time used to go.
+    if (!nbValid_ || gx != nbGx_ || gy != nbGy_ || gz != nbGz_) {
+        int k = 0;
+        for (int dx = 0; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dz = 0; dz <= 1; ++dz) {
+                    const std::size_t idx = cellIndex(gx + dx, gy + dy, gz + dz);
+                    (void)cellAt(gx + dx, gy + dy, gz + dz, idx);  // (fills the cell's centre in on first touch, as before)
+                    neighbour_[k++] = idx;
                 }
             }
+        }
+        nbGx_ = gx;
+        nbGy_ = gy;
+        nbGz_ = gz;
+        nbValid_ = true;
+    }
+
+    int d0 = std::numeric_limits<int>::max(), d1 = d0, d2 = d0, d3 = d0;
+    std::size_t i0 = 0, i1 = 0, i2 = 0, i3 = 0;
+    for (int k = 0; k < kNeighbourCells; ++k) {
+        const std::size_t idx = neighbour_[k];
+        const Cell& c = cells_[idx];
+        const int ex = c.x - x, ey = c.y - y, ez = c.z - z;
+        const int dist = ex * ex + ey * ey + ez * ez;
+        if (d0 >= dist) {
+            i3 = i2; d3 = d2;
+            i2 = i1; d2 = d1;
+            i1 = i0; d1 = d0;
+            i0 = idx; d0 = dist;
+        } else if (d1 >= dist) {
+            i3 = i2; d3 = d2;
+            i2 = i1; d2 = d1;
+            i1 = idx; d1 = dist;
+        } else if (d2 >= dist) {
+            i3 = i2; d3 = d2;
+            i2 = idx; d2 = dist;
+        } else if (d3 >= dist) {
+            i3 = idx; d3 = dist;
         }
     }
 

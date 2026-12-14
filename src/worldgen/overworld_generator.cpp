@@ -1,5 +1,6 @@
 #include "falcon/worldgen/overworld_generator.hpp"
 
+#include "falcon/worldgen/beardifier.hpp"
 #include "falcon/worldgen/java_math.hpp"
 
 #include <algorithm>
@@ -323,6 +324,16 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
 
 // ===============================================================================================================
 void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) const {
+    // Beardifier.forStructuresInChunk: the structures near this chunk carve the noise (an ancient city's cavern, the stone
+    // the trial chambers close their caves with). The provider is the buildings' (world/structures.hpp); a generator
+    // without one fills the chunk with the noise alone. The pointer is set on this thread only, for this fill.
+    const std::shared_ptr<const BeardProvider> provider = beardProvider();
+    const std::shared_ptr<const Beardifier> beard = provider && *provider ? (*provider)(cx, cz) : nullptr;
+    struct BeardScope {
+        const Beardifier* previous;
+        explicit BeardScope(const Beardifier* beard) : previous(threadBeardifier()) { setThreadBeardifier(beard); }
+        ~BeardScope() { setThreadBeardifier(previous); }
+    } beardScope(beard.get());
     const NoiseSettings& st = router_->settings();
     const int minY = st.minY, height = st.height;
 
@@ -464,7 +475,7 @@ std::shared_ptr<Chunk> OverworldGenerator::generate(int chunkX, int chunkZ, Chun
     Workspace& w = workspace();
     runStages(w, chunkX, chunkZ, Stage::Surface);
     Lap lap;
-    if (stage_) stage_(w.blocks, chunkX, chunkZ);
+    if (stage_) stage_(w.blocks, chunkX, chunkZ, w.aquifer);
     lap.to(5);
     auto chunk = std::make_shared<Chunk>();
     buildChunk(w, *chunk, &extras);
@@ -476,7 +487,7 @@ std::shared_ptr<Chunk> OverworldGenerator::generate(int chunkX, int chunkZ, Chun
 std::shared_ptr<Chunk> OverworldGenerator::generate(int chunkX, int chunkZ) const {
     Workspace& w = workspace();
     runStages(w, chunkX, chunkZ, Stage::Surface);
-    if (stage_) stage_(w.blocks, chunkX, chunkZ);
+    if (stage_) stage_(w.blocks, chunkX, chunkZ, w.aquifer);
     auto chunk = std::make_shared<Chunk>();
     buildChunk(w, *chunk, nullptr);
     return chunk;

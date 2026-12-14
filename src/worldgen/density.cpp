@@ -11,6 +11,7 @@
 //      x-lerp, then y by repeated addition of a step), and the nodes above them combine columns elementwise. A column
 //      is 384 floats, so all the temporaries stay in the L1 cache.
 
+#include "falcon/worldgen/beardifier.hpp"
 #include "falcon/worldgen/java_math.hpp"
 #include "density_internal.hpp"
 
@@ -288,6 +289,10 @@ float DensityEvaluator::compute(const Node& n) {
             }
             setPosition(sx, sy, sz);
             return result;
+        }
+        case Op::Beardifier: {
+            const Beardifier* beard = threadBeardifier();
+            return beard != nullptr ? beard->sample(x_, y_, z_) : 0.0f;
         }
         case Op::Interpolated: {
             const int cxz = n.i0, cy = n.i1;

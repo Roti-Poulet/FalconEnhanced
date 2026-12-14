@@ -275,7 +275,7 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
                 c.waterHeight = waterHeight;
                 c.biomeValid = false;
                 c.blockStamp = ++blockStamp;
-                const Block r = m.apply(m.rootRule, c);
+                const Block r = m.run(c);
                 if (r != kNone) m.setBlock(t, lx, lz, y, r);
             }
             if (biome == m.frozenOcean || biome == m.deepFrozenOcean) m.frozenOceanExtension(t, c.minSurface, biome, lx, lz, x, z, firstStartY);

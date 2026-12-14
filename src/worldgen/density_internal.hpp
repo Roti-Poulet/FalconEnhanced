@@ -37,6 +37,7 @@ enum class Op : std::uint8_t {
     DistanceToPoint, // the End's island: i0 = metric (0 euclidean, 1 manhattan, 2 chebyshev), d0, d1, f0 = the point's x, y, z
     Slice,           // a = input, i0 = axis, i1 = coordinate: the input as it is at that coordinate of the axis
     EndOuterIslands, // i0 = slot in GraphData::simplex: the small islands out beyond the main one (EndIslandDensityFunction)
+    Beardifier,      // the structures of the chunk being generated (worldgen/beardifier.hpp): reads the position, no operands
 };
 
 struct Node {
@@ -106,6 +107,11 @@ void forEachChild(const GraphData& g, const Node& n, F&& f) {
         case Op::BlendedNoise:
         case Op::DistanceToPoint:
         case Op::EndOuterIslands:
+        // The beardifier reads the position it is evaluated at and nothing else: a node with no operands, like the ones above.
+        // It must be listed here: the `default` below is "one operand", and falling into it would hand every caller the child
+        // id -1, which add() reads a node from and the plan (parents[], seen[]) writes it to - an out-of-bounds write into the
+        // heap, right before the block it happened to sit in.
+        case Op::Beardifier:
             break;
         case Op::Noise:
             if (n.a >= 0) f(n.a);

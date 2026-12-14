@@ -16,10 +16,56 @@ public:
         const std::int32_t r = rule(JsonValueRef(ruleName));
         if (r < 0) return false;
         m_.rootRule = r;
+        m_.program.clear();
+        emitRule(r);
         return true;
     }
 
 private:
+    // The rule tree as the flat program Impl::run walks (see RuleStep). A sequence inlines its children in order
+    // (a child that finds nothing goes on to the next one, which is exactly falling through in the program), and a
+    // condition becomes a Test that jumps over the steps of its then_run rule when it does not hold.
+    void emitRule(std::int32_t ri) {
+        const RuleNode& r = m_.rules[static_cast<std::size_t>(ri)];
+        switch (r.kind) {
+            case RuleKind::Sequence: {
+                const std::int32_t* kids = &m_.childIndex[static_cast<std::size_t>(r.a)];
+                for (std::int32_t i = 0; i < r.b; ++i) emitRule(kids[i]);
+                return;
+            }
+            case RuleKind::Condition: {
+                RuleStep step;
+                step.kind = StepKind::Test;
+                step.cond = r.a;
+                const std::int32_t at = static_cast<std::int32_t>(m_.program.size());
+                m_.program.push_back(step);
+                emitRule(r.b);
+                m_.program[static_cast<std::size_t>(at)].target = static_cast<std::int32_t>(m_.program.size());
+                return;
+            }
+            case RuleKind::BlockResult: {
+                RuleStep step;
+                step.kind = StepKind::Return;
+                step.block = r.block;
+                m_.program.push_back(step);
+                return;
+            }
+            case RuleKind::Bandlands: {
+                RuleStep step;
+                step.kind = StepKind::Bandlands;
+                m_.program.push_back(step);
+                return;
+            }
+            case RuleKind::OreVein: {
+                RuleStep step;
+                step.kind = StepKind::OreVein;
+                step.ore = r.a;
+                m_.program.push_back(step);
+                return;
+            }
+        }
+    }
+
     // A rule or condition is either an inline object or a string naming a registry entry.
     struct JsonValueRef {
         explicit JsonValueRef(std::string n) : name(std::move(n)) {}
