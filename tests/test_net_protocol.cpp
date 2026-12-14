@@ -1229,6 +1229,330 @@ void test_explode_knockback() {
     }
 }
 
+// The packets by which a server says what its world is doing: its clock, its weather, the status effects on the player and the particles it asks
+// for. Each is written here the way 26.3 writes it (the layouts were read out of paper-26.3.jar) and read back through an injected packet.
+void writeVarLong(Writer& w, std::int64_t value) {
+    std::uint64_t v = static_cast<std::uint64_t>(value);
+    while (v >= 0x80) {
+        w.u8(static_cast<int>((v & 0x7F) | 0x80));
+        v >>= 7;
+    }
+    w.u8(static_cast<int>(v));
+}
+
+// join_game (50): enough of it for the client to know which entity is the player and which world it is in (the fields after the name are not read).
+Bytes join_game(int selfEntity, const std::string& dimension) {
+    Writer w;
+    w.i32(selfEntity);
+    w.boolean(false);  // hardcore
+    w.varint(0);       // the level names a proxy may list
+    w.varint(20);      // the most players
+    w.varint(8);       // the chunk radius
+    w.varint(8);       // the simulation distance
+    w.boolean(false);  // reduced debug
+    w.boolean(true);   // the death screen
+    w.boolean(false);  // limited crafting
+    w.varint(0);       // the dimension type's number
+    w.string(dimension);
+    return w.data;
+}
+
+Bytes weather_event(int event, float value) {
+    Writer w;
+    w.u8(event);
+    w.f32(value);
+    return w.data;
+}
+
+void test_server_world_state() {
+    const auto blocks = BlockRegistry::makeMinimal();
+    MultiplayerClient client(*blocks);
+    client.setEffectNames({"speed", "mining_fatigue", "nausea", "regeneration"});  // (the numbers 0 to 3 of minecraft:mob_effect)
+    client.setParticleNames({{1, "block"}});
+    client.setParticleKinds({{1, ParticleData::BlockState}});  // (minecraft:block carries the number of the block it is made of)
+    std::string particle;
+    int particleCount = 0;
+    double px = 0, py = 0, pz = 0;
+
+    struct TimeSeen {
+        long long gameTime = -1, dayTime = -1;
+        float rate = -1.0f;
+        int calls = 0;
+    } time;
+    struct EffectSeen {
+        std::string name;
+        int duration = 0, amplifier = 0;
+        bool ambient = false, showIcon = false;
+    };
+    std::vector<EffectSeen> effects;
+    std::vector<std::string> removed;
+    struct WeatherSeen {
+        int event = -1;
+        float value = -1.0f;
+        int calls = 0;
+    } weatherSeen;
+
+    RemoteHandler h;
+    h.time = [&](long long gameTime, long long dayTime, float rate) {
+        time.gameTime = gameTime;
+        time.dayTime = dayTime;
+        time.rate = rate;
+        ++time.calls;
+    };
+    h.weatherEvent = [&](int event, float value) {
+        weatherSeen.event = event;
+        weatherSeen.value = value;
+        ++weatherSeen.calls;
+    };
+    h.effect = [&](const std::string& name, int duration, int amplifier, bool ambient, bool showIcon) {
+        effects.push_back(EffectSeen{name, duration, amplifier, ambient, showIcon});
+    };
+    h.removeEffect = [&](const std::string& name) { removed.push_back(name); };
+    h.particles = [&](const std::string& name, double x, double y, double z, double, double, double, double, double, double, int count) {
+        particle = name;
+        px = x;
+        py = y;
+        pz = z;
+        particleCount = count;
+    };
+    client.injectPlayPacket(50, join_game(7, "minecraft:overworld"), h);  // (the player is entity 7 in the overworld)
+
+    // set_time (115): the game time, then one clock: its number in the registry (MobEffect and the clocks write plain ids, unlike the sound events),
+    // the ticks it has run, the part of a tick, and the rate.
+    {
+        Writer w;
+        w.i64(123456);
+        w.varint(1);            // one clock
+        w.varint(0);            // the clock's number: 0, the first in the registry
+        writeVarLong(w, 6000);  // the day time: noon
+        w.f32(0.5f);            // half a tick into it
+        w.f32(1.0f);            // the rate the server's clock runs at
+        client.injectPlayPacket(115, w.data, h);
+        CHECK(time.calls == 1);
+        CHECK(time.gameTime == 123456);
+        CHECK(time.dayTime == 6000);
+        CHECK(time.rate == 1.0f);
+    }
+    {   // a clock that stands still (doDaylightCycle off): the rate is 0
+        Writer w;
+        w.i64(200000);
+        w.varint(1);
+        w.varint(0);
+        writeVarLong(w, 18000);
+        w.f32(0.0f);
+        w.f32(0.0f);
+        client.injectPlayPacket(115, w.data, h);
+        CHECK(time.calls == 2);
+        CHECK(time.dayTime == 18000);
+        CHECK(time.rate == 0.0f);
+    }
+    {   // two clocks: the day is the first one's (nothing has said which of them the overworld's is yet), and the second is left alone
+        Writer w;
+        w.i64(210000);
+        w.varint(2);
+        w.varint(0);
+        writeVarLong(w, 1000);
+        w.f32(0.0f);
+        w.f32(1.0f);
+        w.varint(1);
+        writeVarLong(w, 7000);
+        w.f32(0.0f);
+        w.f32(1.0f);
+        client.injectPlayPacket(115, w.data, h);
+        CHECK(time.calls == 3);
+        CHECK(time.dayTime == 1000);
+    }
+
+    // game_event (39): the weather. 3 changes the game mode and is not a weather event; 1 and 2 begin and end the rain, 7 and 8 give its levels.
+    client.injectPlayPacket(39, weather_event(3, 1.0f), h);
+    CHECK(weatherSeen.calls == 0);
+    client.injectPlayPacket(39, weather_event(1, 0.0f), h);
+    CHECK(weatherSeen.calls == 1 && weatherSeen.event == 1);
+    client.injectPlayPacket(39, weather_event(7, 0.75f), h);
+    CHECK(weatherSeen.calls == 2 && weatherSeen.event == 7 && std::abs(weatherSeen.value - 0.75f) < 1.0E-6f);
+    client.injectPlayPacket(39, weather_event(2, 0.0f), h);
+    CHECK(weatherSeen.calls == 3 && weatherSeen.event == 2);
+    client.injectPlayPacket(39, weather_event(8, 0.25f), h);
+    CHECK(weatherSeen.calls == 4 && weatherSeen.event == 8);
+
+    // update_mob_effect (135): the entity, the effect (its number in the registry: 3 is "regeneration"), the amplifier, the ticks it lasts and the
+    // flags byte (1 ambient, 4 an icon in the HUD).
+    {
+        Writer w;
+        w.varint(7);   // the player's own entity
+        w.varint(3);   // the effect's id
+        w.varint(1);   // amplifier: level II
+        w.varint(200); // ticks
+        w.u8(1 | 4);
+        client.injectPlayPacket(135, w.data, h);
+        CHECK(effects.size() == 1);
+        CHECK(effects.back().name == "regeneration");
+        CHECK(effects.back().duration == 200);
+        CHECK(effects.back().amplifier == 1);
+        CHECK(effects.back().ambient && effects.back().showIcon);
+    }
+    {   // an effect on somebody else is not the player's: nothing is added
+        Writer w;
+        w.varint(9);
+        w.varint(3);
+        w.varint(0);
+        w.varint(20);
+        w.u8(0);
+        client.injectPlayPacket(135, w.data, h);
+        CHECK(effects.size() == 1);
+    }
+    {   // remove_mob_effect (79): the entity and the effect
+        Writer w;
+        w.varint(7);
+        w.varint(3);
+        client.injectPlayPacket(79, w.data, h);
+        CHECK(removed.size() == 1 && removed.back() == "regeneration");
+    }
+
+    // level_particles (44): the type (1, minecraft:block, which carries the block's number), the two limiter flags, the place, the box, the speeds,
+    // the count and the way the game scatters them.
+    {
+        Writer w;
+        w.varint(1);   // the particle type
+        w.varint(9);   // the block it is made of (what ParticleData::BlockState carries)
+        w.boolean(false);
+        w.boolean(true);
+        w.f64(10.5);
+        w.f64(64.0);
+        w.f64(-3.25);
+        w.f32(0.5f);
+        w.f32(0.5f);
+        w.f32(0.5f);
+        w.f32(0.1f);
+        w.f32(0.2f);
+        w.f32(0.3f);
+        w.varint(12);
+        w.varint(0);  // RandomizationType.DEFAULT
+        client.injectPlayPacket(48, w.data, h);
+        CHECK(particle == "block");
+        CHECK(particleCount == 12);
+        CHECK(px == 10.5 && py == 64.0 && pz == -3.25);
+    }
+    {   // a type this build has no name for: the packet is stepped over and nothing is spawned
+        particle.clear();
+        Writer w;
+        w.varint(999);
+        w.boolean(false);
+        w.boolean(false);
+        w.f64(0.0);
+        w.f64(0.0);
+        w.f64(0.0);
+        for (int i = 0; i < 6; ++i) w.f32(0.0f);
+        w.varint(4);
+        w.varint(0);
+        client.injectPlayPacket(48, w.data, h);
+        CHECK(particle.empty());
+    }
+
+    // sound_entity (118): a sound at wherever an entity is. The sound's number (held or written out), the source, the entity, the volume, the pitch
+    // and the seed. A sound of an entity this client does not follow has no place to be played at.
+    struct SoundSeen {
+        std::string name;
+        double x = 0, y = 0, z = 0;
+        float volume = 0, pitch = 0;
+        int calls = 0;
+    } sound;
+    h.sound = [&](const std::string& name, int, double x, double y, double z, float volume, float pitch) {
+        sound.name = name;
+        sound.x = x;
+        sound.y = y;
+        sound.z = z;
+        sound.volume = volume;
+        sound.pitch = pitch;
+        ++sound.calls;
+    };
+    client.setPlayerEntityType(120);
+    {
+        Writer w;  // the entity: add_entity (1), a player at 5, 70, -2
+        w.varint(42);
+        for (int i = 0; i < 16; ++i) w.u8(i);
+        w.varint(120);  // the entity type: a player
+        w.f64(5.0);
+        w.f64(70.0);
+        w.f64(-2.0);
+        w.u8(0);        // no velocity (an LpVec3 of zero is one byte)
+        w.u8(0);        // pitch
+        w.u8(0);        // yaw
+        w.u8(0);        // head yaw
+        w.varint(0);    // the data of the entity
+        client.injectPlayPacket(1, w.data, h);
+    }
+    {
+        Writer w;
+        w.varint(1);  // holder: index 0 of the sound events (this client knows none by that name)
+        w.varint(1);  // source: blocks
+        w.varint(42);
+        w.f32(1.0f);
+        w.f32(2.0f);
+        w.i64(1234);
+        client.injectPlayPacket(118, w.data, h);
+        CHECK(sound.calls == 0);  // (the sound's name is one this client has no table for)
+    }
+    client.setSoundNames({"entity.player.hurt"});
+    {
+        Writer w;
+        w.varint(1);
+        w.varint(1);
+        w.varint(42);
+        w.f32(0.8f);
+        w.f32(1.4f);
+        w.i64(1234);
+        client.injectPlayPacket(118, w.data, h);
+        CHECK(sound.calls == 1);
+        CHECK(sound.name == "entity.player.hurt");
+        CHECK(sound.x == 5.0 && sound.y == 70.0 && sound.z == -2.0);
+        CHECK(std::abs(sound.volume - 0.8f) < 1.0E-6f && std::abs(sound.pitch - 1.4f) < 1.0E-6f);
+    }
+    {   // the same sound for an entity that is not followed: nothing to play at, so nothing is played
+        Writer w;
+        w.varint(1);
+        w.varint(1);
+        w.varint(43);
+        w.f32(1.0f);
+        w.f32(1.0f);
+        w.i64(0);
+        client.injectPlayPacket(118, w.data, h);
+        CHECK(sound.calls == 1);
+    }
+
+    // command_suggestions (15): the number of the question, the range in the command text, and the suggestions (each with an optional tooltip).
+    {
+        struct Seen {
+            int id = -1, start = -1, length = -1;
+            std::vector<std::string> list;
+            int calls = 0;
+        } seen;
+        h.commandSuggestions = [&](int id, int start, int length, const std::vector<std::string>& list) {
+            seen.id = id;
+            seen.start = start;
+            seen.length = length;
+            seen.list = list;
+            ++seen.calls;
+        };
+        Writer w;
+        w.varint(3);      // the question's number
+        w.varint(5);      // the range starts at 5 of the command text
+        w.varint(2);      // two characters are replaced
+        w.varint(2);      // two suggestions
+        w.string("Steve");
+        w.boolean(false);  // no tooltip
+        w.string("Alex");
+        w.boolean(true);   // a tooltip: a network NBT tag (an empty compound)
+        w.u8(10);
+        w.u8(0);
+        w.u8(0);
+        client.injectPlayPacket(15, w.data, h);
+        CHECK(seen.calls == 1);
+        CHECK(seen.id == 3 && seen.start == 5 && seen.length == 2);
+        CHECK(seen.list.size() == 2 && seen.list[0] == "Steve" && seen.list[1] == "Alex");
+    }
+}
+
 int main() {
     test_varints();
     test_reader_runs_out();
@@ -1252,6 +1576,7 @@ int main() {
     test_boss_bars();
     test_teleport_resolution();
     test_explode_knockback();
+    test_server_world_state();
 #ifdef _WIN32
     test_encrypted_connection();
 #endif

@@ -66,12 +66,14 @@ void test_creative_logic() {
     CreativeRig r;
     CHECK(r.creative->tab().id == "minecraft:building_blocks" && !r.creative->isInventoryTab());
     CHECK(r.palette(0) == "stonex1" && r.palette(1) == "dirtx1" && r.palette(7) == "sandstonex1" && r.palette(8) == "-");
-    // A click on a grid item puts it on the cursor: a full stack with the left button, one with the right one.
+    // A click on a grid item puts it on the cursor: ONE with the left button, a full stack only with shift held. (The game
+    // hands out a full stack for either click; a picker that does the same drowns every build in stacks of 64, so this is
+    // the one place the client's inventory is deliberately not the game's.)
     r.click(0);
-    CHECK(r.carried() == "stonex64");
-    r.click(0, 1);  // the right button takes one off the cursor stack
-    CHECK(r.carried() == "stonex63");
-    r.click(0, 0);  // the left button fills it up again
+    CHECK(r.carried() == "stonex1");
+    r.click(0, 1);  // the right button takes one off the cursor stack, which was the only one it had
+    CHECK(r.carried() == "-");
+    r.click(0, 0, ClickType::QuickMove);  // shift + left: a full stack
     CHECK(r.carried() == "stonex64");
     r.click(1);  // another item of the grid: the cursor stack is put away (deleted)
     CHECK(r.carried() == "-");

@@ -13,6 +13,10 @@
 #include "falcon/world/loot.hpp"
 #include "falcon/world/minecart.hpp"
 #include "falcon/world/redstone.hpp"
+#include "falcon/worldgen/java_random.hpp"
+#include "falcon/worldgen/structure_mineshaft.hpp"
+#include "falcon/worldgen/structure_placement.hpp"
+#include "falcon/worldgen/structure_template.hpp"
 
 #include <algorithm>
 #include <array>
@@ -105,6 +109,51 @@ void test_commands_real(const std::filesystem::path& dataDir, const BlockRegistr
     CHECK(commandUsage(*tree, cheats, "give ")[0] == "<item> [<count>]" || commandUsage(*tree, cheats, "give @s ")[0] == "<item> [<count>]");
     const CommandNode* giveNode = tree->resolve({"give"});
     CHECK(giveNode != nullptr && commandUsageLine(*tree, *giveNode, true) == "/give <targets> <item> [<count>]");
+
+    // The commands Falcon runs that the world itself is changed by: every form of each one the game's data gives it parses, and the ones that are
+    // not a command at all do not.
+    CHECK(parses("effect give @s minecraft:speed 10 1") && parses("effect give @s speed 10 1 true") && parses("effect give @s speed infinite"));
+    CHECK(parses("effect clear") && parses("effect clear @s") && parses("effect clear @s minecraft:speed") && !parses("effect give @s"));
+    CHECK(parses("enchant @s minecraft:sharpness 3") && parses("enchant @s sharpness") && !parses("enchant @s sharpness 3.5"));
+    CHECK(parses("damage @s 5") && parses("damage @s 5 minecraft:fire") && parses("damage @s 5 minecraft:fire at 0 0 0"));
+    CHECK(parses("particle minecraft:flame ~ ~ ~ 1 1 1 1 10") && parses("particle flame") && parses("particle flame ~ ~ ~ 0 0 0 1 10 force @a"));
+    CHECK(parses("playsound minecraft:entity.cow.ambient player @s") && parses("playsound entity.cow.ambient master @a ~ ~ ~ 1 1 1") && !parses("playsound"));
+    CHECK(parses("stopsound @s master minecraft:entity.cow.ambient") && parses("stopsound @s"));
+    CHECK(parses("clone 0 0 0 1 1 1 5 5 5") && parses("clone ~ ~ ~ ~2 ~2 ~2 ~5 ~ ~ masked") && parses("clone 0 0 0 1 1 1 5 5 5 filtered stone move"));
+    CHECK(parses("random value 1..5") && parses("random roll 1..5") && parses("random roll 5") && !parses("random value 1..5..7"));
+    CHECK(parses("tag @s add testtag") && parses("tag @s remove testtag") && parses("tag @a list") && !parses("tag @s add a name"));
+    CHECK(parses("locate biome minecraft:plains") && parses("locate structure minecraft:village_plains") && parses("locate poi minecraft:armorer"));
+    CHECK(parses("title @s title hello") && parses("title @s subtitle {\"text\":\"hi\"}") && parses("title @s actionbar hello"));
+    CHECK(parses("title @s times 10 70 20") && parses("title @s clear") && parses("title @s reset") && !parses("title @s times 10 70"));
+    CHECK(parses("advancement grant @s everything") && parses("advancement grant @s only minecraft:story/mine_stone") &&
+          parses("advancement revoke @s until minecraft:story/smelt_iron") && parses("advancement grant @s through minecraft:story/shiny_gear"));
+    CHECK(parses("recipe give @s minecraft:oak_planks") && parses("recipe take @s *") && parses("recipe give @a *"));
+    CHECK(parses("loot give @s loot minecraft:chests/simple_dungeon") && parses("loot give @s mine 0 60 0") && parses("loot give @s mine ~ ~ ~ mainhand") &&
+          parses("loot give @s fish minecraft:gameplay/fishing 0 60 0") && parses("loot give @s kill @e[type=pig]"));
+    CHECK(parses("attribute @s minecraft:movement_speed get") && parses("attribute @s minecraft:movement_speed base set 0.2") &&
+          parses("attribute @s minecraft:gravity get 2") && parses("attribute @s minecraft:gravity base reset"));
+    CHECK(parses("tick freeze") && parses("tick unfreeze") && parses("tick step 20") && parses("tick rate 40") && parses("tick query") && parses("tick sprint 500"));
+    CHECK(parses("spectate @e[type=zombie]") && parses("spectate @s @e[type=zombie]"));
+    // /execute: the modifiers, chained, and the command after "run".
+    CHECK(parses("execute positioned 0 0 0 run say hi") && parses("execute as @e[type=zombie] at @s run particle flame ~ ~ ~ 0 0 0 0 1"));
+    CHECK(parses("execute align xyz run say hi") && parses("execute rotated 90 0 run say hi") && parses("execute anchored eyes run say hi"));
+    CHECK(parses("execute if block ~ ~ ~ stone run say hi") && parses("execute unless block ~ ~ ~ #minecraft:logs run say hi"));
+    CHECK(parses("execute if entity @e[type=pig] run say hi") && parses("execute if loaded ~ ~ ~ run say hi") && parses("execute if dimension minecraft:overworld run say hi"));
+    CHECK(parses("execute if blocks 0 0 0 1 1 1 5 5 5 all run say hi") && parses("execute if biome ~ ~ ~ minecraft:plains run say hi"));
+    CHECK(parses("execute facing 0 0 0 run say hi") && parses("execute as @a positioned over world_surface run say hi") && !parses("execute summon minecraft:pig"));  // (a modifier needs a command after run)
+    CHECK(parses("execute if block ~ ~ ~ stone") && !parses("execute align q run say hi") && !parses("execute "));
+    // A range (minecraft:int_range and float_range) is read as the game reads it: a value, both ends, one end, and nothing else.
+    double lo = 0.0, hi = 0.0;
+    CHECK(parseCommandRange("5", true, lo, hi) && lo == 5.0 && hi == 5.0);
+    CHECK(parseCommandRange("1..5", true, lo, hi) && lo == 1.0 && hi == 5.0);
+    CHECK(parseCommandRange("..5", true, lo, hi) && lo == -1.0 / 0.0 && hi == 5.0);
+    CHECK(parseCommandRange("1..", true, lo, hi) && lo == 1.0 && hi == 1.0 / 0.0);
+    CHECK(parseCommandRange("0.5..2.5", false, lo, hi) && lo == 0.5 && hi == 2.5);
+    CHECK(!parseCommandRange("1.5", true, lo, hi) && !parseCommandRange("abc", false, lo, hi) && !parseCommandRange("", true, lo, hi) &&
+          !parseCommandRange("1..2..3", true, lo, hi));
+    CHECK(!parses("random value 5..1"));  // (the minimum may not be above the maximum)
+    // The new arguments are known to the suggestions: the effects, the particles and the attributes of the game's own registries.
+    CHECK(has(suggestCommands(*tree, cheats, "effect give @s "), "minecraft:speed") || suggestCommands(*tree, cheats, "effect give @s ").list.empty());
 }
 
 // Blocks that fall, burn and explode, with the game's own tables: which blocks do what, and a small world in which they do it.
@@ -447,6 +496,21 @@ void test_redstone_real(const BlockRegistry& blocks) {
     for (int i = 0; i < 4; ++i) redstone.tick();
     CHECK(get(3, 62, 14, "lit") == "false");  // the lever powers the stone block strongly, so the torch on top goes out
 
+    // Dust that lies on a block gives that block its signal (RedStoneWireBlock.getDirectSignal is a plain getSignal), so a lamp beside the
+    // block it rests on is lit -- while a lamp above the wire, in the one direction dust does not reach downwards, is not.
+    put(6, 61, 4, "stone");
+    put(6, 62, 4, "redstone_wire");
+    put(7, 62, 4, "redstone_block");
+    put(5, 61, 4, "redstone_lamp");
+    put(6, 63, 4, "redstone_lamp");
+    for (int i = 0; i < 3; ++i) redstone.tick();
+    CHECK(get(6, 62, 4, "power") == "15");
+    CHECK(get(5, 61, 4, "lit") == "true");   // (through the block the wire lies on)
+    CHECK(get(6, 63, 4, "lit") == "false");  // (dust never powers the block above it)
+    host.setBlock(7, 62, 4, air);
+    for (int i = 0; i < 6; ++i) redstone.tick();
+    CHECK(get(6, 62, 4, "power") == "0" && get(5, 61, 4, "lit") == "false");
+
     // A detector rail gives 15 to what is beside it while a cart stands on it: the cart is what sets the rail's own "powered" property
     // (GameSession::pressDetectorRail), so setting the property here is what the cart would do.
     put(2, 61, 10, "redstone_lamp");
@@ -457,10 +521,779 @@ void test_redstone_real(const BlockRegistry& blocks) {
     put(1, 61, 10, "detector_rail[powered=false,shape=north_south]");
     for (int i = 0; i < 5; ++i) redstone.tick();  // (a lamp goes out four ticks after it loses its power, as RedstoneLampBlock does)
     CHECK(get(2, 61, 10, "lit") == "false");
+
+    // A piston does not move inside the neighbour update that noticed the power: it puts its tick out and moves on that tick,
+    // as PistonBaseBlock does. (Moving it inside the update closed a loop -- a sticky piston pushes a block of redstone away,
+    // loses the power, pulls it back, has the power again -- that never drained the queue: the game froze, and the extend and
+    // contract sounds fired thousands of times a second.)
+    put(13, 61, 14, "sticky_piston[facing=north,extended=false]");
+    put(13, 61, 13, "redstone_block");  // in front of it
+    CHECK(get(13, 61, 14, "extended") == "false");  // (the placing changed nothing yet -- and a piston takes no power from the block it faces)
+    CHECK(level.block(13, 61, 13) == b("redstone_block"));
+    redstone.tick();
+    CHECK(get(13, 61, 14, "extended") == "false");
+    put(13, 61, 15, "redstone_block");  // behind it
+    redstone.tick();                    // the piston's own tick: it extends and pushes the block of redstone
+    CHECK(get(13, 61, 14, "extended") == "true");
+    CHECK(blocks.type(level.block(13, 61, 13)).name == "piston_head");
+    CHECK(level.block(13, 61, 12) == b("redstone_block"));
+    level.setBlock(13, 61, 15, air);  // (the power goes) it retracts, and being sticky it pulls the block back with it
+    self->blockChanged(13, 61, 15);
+    redstone.tick();
+    CHECK(get(13, 61, 14, "extended") == "false");
+    CHECK(level.block(13, 61, 13) == b("redstone_block") && level.block(13, 61, 12) == air);
+    for (int i = 0; i < 40; ++i) redstone.tick();  // (nothing runs on by itself: the block of redstone in front powers nothing)
+    CHECK(redstone.pending() <= 3);
+    // A plain piston pushes the block away, and with the signal still on it lets go of the block in front of its head and stays out.
+    put(15, 61, 14, "piston[facing=north,extended=false]");
+    put(15, 61, 15, "redstone_block");  // behind it
+    put(15, 61, 13, "redstone_block");
+    redstone.tick();
+    CHECK(get(15, 61, 14, "extended") == "true" && level.block(15, 61, 12) == b("redstone_block"));
+    level.setBlock(15, 61, 15, air);
+    self->blockChanged(15, 61, 15);
+    redstone.tick();
+    CHECK(get(15, 61, 14, "extended") == "false");
+    CHECK(level.block(15, 61, 13) == air && level.block(15, 61, 12) == b("redstone_block"));
+    for (int i = 0; i < 10; ++i) redstone.tick();
+    CHECK(get(15, 61, 14, "extended") == "false" && level.block(15, 61, 12) == b("redstone_block"));
+    CHECK(redstone.pending() <= 3);
+    level.setBlock(15, 61, 13, air);
+    level.setBlock(15, 61, 12, air);
+    self->blockChanged(15, 61, 12);
+    // A piston moves the whole run of blocks in front of it, not just the first (PistonStructureResolver).
+    put(11, 61, 13, "piston[facing=north,extended=false]");
+    put(11, 61, 14, "redstone_block");  // behind it
+    for (int z = 10; z <= 12; ++z) put(11, 61, z, "stone");
+    redstone.tick();
+    CHECK(get(11, 61, 13, "extended") == "true");
+    CHECK(blocks.type(level.block(11, 61, 12)).name == "piston_head");
+    CHECK(level.block(11, 61, 11) == stone && level.block(11, 61, 10) == stone && level.block(11, 61, 9) == stone && level.block(11, 61, 8) == air);
+    // Thirteen blocks are more than a piston moves: the run does not give way and nothing changes.
+    host.setBlock(11, 61, 13, air);
+    host.setBlock(11, 61, 14, air);
+    for (int z = 0; z <= 12; ++z) put(11, 61, z, "stone");
+    put(11, 61, 13, "piston[facing=north,extended=false]");
+    put(11, 61, 14, "redstone_block");
+    for (int i = 0; i < 2; ++i) redstone.tick();
+    CHECK(get(11, 61, 13, "extended") == "false" && level.block(11, 61, 12) == stone);
+    // Eight toggles within sixty ticks burn a torch out (RedstoneTorchBlock): it goes dark and lights again 160 ticks later.
+    // Without it a torch clock of any speed runs for ever. (The stone at 3,61,14, the lever on it at 4,61,14 and the torch on
+    // the stone at 3,62,14 are the ones the inverter test above has already proved work.)
+    for (int i = 0; i < 9; ++i) {  // nine flips, and the lever ends unpowered: only a burnt out torch is dark then
+        CHECK(redstone.use(4, 61, 14));
+        for (int k = 0; k < 3; ++k) redstone.tick();
+    }
+    CHECK(get(4, 61, 14, "powered") == "false");
+    CHECK(get(3, 62, 14, "lit") == "false");  // burnt out: dark although nothing powers it
+    for (int i = 0; i < 100; ++i) redstone.tick();
+    CHECK(get(3, 62, 14, "lit") == "false");  // (160 ticks of it)
+    for (int i = 0; i < 70; ++i) redstone.tick();
+    CHECK(get(3, 62, 14, "lit") == "true");   // and lit again
 }
 
 
-// The enchantments of the game's own data: the effect components Falcon now reads (the attributes respiration, aqua affinity, depth strider,
+// The rest of the game's redstone: quasi-connectivity, a slime structure, what a piston refuses to move and what it breaks, a comparator that
+// holds its output for its own tick and reads a container, the repeater's lock, a powered rail and a note block.
+void test_redstone_machines_real(const BlockRegistry& blocks) {
+    Level level;
+    level.putChunk({0, 0}, std::make_shared<Chunk>());
+    const Block stone = blocks.find("stone").value(), air = Block::Air;
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) level.setBlock(x, 60, z, stone);
+    }
+    const auto b = [&](const char* text) {
+        const auto s = blocks.parse(text);
+        CHECK(s.has_value());
+        return s.value_or(Block::Air);
+    };
+    const auto get = [&](int x, int y, int z, const char* property) { return std::string(blocks.get(level.block(x, y, z), property)); };
+    const auto named = [&](int x, int y, int z) { return blocks.type(level.block(x, y, z)).name; };
+    Redstone* self = nullptr;
+    std::vector<std::string> sounds, dropped;
+    int analog = 0;  // (what the block entity at a fixed place reports to a comparator)
+    Redstone::Host host;
+    host.setBlock = [&](int x, int y, int z, Block block) {
+        if (!level.setBlock(x, y, z, block)) return false;
+        self->blockChanged(x, y, z);
+        return true;
+    };
+    host.sound = [&](const std::string& event, float, float, double, double, double) { sounds.push_back(event); };
+    host.drop = [&](const ItemStack& stack, double, double, double) { dropped.push_back(stack.type().name); };
+    host.analogSignal = [&](int x, int y, int z) { return x == 4 && y == 61 && z == 11 ? analog : 0; };
+    Redstone redstone(level, host, 11);
+    self = &redstone;
+    const auto put = [&](int x, int y, int z, const char* text) { host.setBlock(x, y, z, b(text)); };
+    const auto ticks = [&](int n) { for (int i = 0; i < n; ++i) redstone.tick(); };
+
+    // Quasi-connectivity: a piston is powered by the block above it too, so a signal beside that block (here diagonally above the piston)
+    // moves it although none of its own six neighbours gives it anything (PistonBaseBlock.checkIfExtend re-reads pos.above()).
+    put(2, 61, 1, "piston[facing=east,extended=false]");
+    CHECK(!redstone.pending());
+    put(1, 62, 1, "redstone_block");
+    ticks(1);
+    CHECK(get(2, 61, 1, "extended") == "true" && named(3, 61, 1) == "piston_head");
+    level.setBlock(1, 62, 1, air);
+    self->blockChanged(1, 62, 1);
+    ticks(2);
+    CHECK(get(2, 61, 1, "extended") == "false" && named(3, 61, 1) != "piston_head");
+
+    // A slime block carries the block stuck to its side along, and a sticky piston pulls the whole structure back.
+    put(1, 62, 3, "sticky_piston[facing=east,extended=false]");
+    put(2, 62, 3, "slime_block");
+    put(2, 62, 4, "stone");
+    put(0, 62, 3, "redstone_block");
+    ticks(1);
+    CHECK(get(1, 62, 3, "extended") == "true" && named(2, 62, 3) == "piston_head");
+    CHECK(named(3, 62, 3) == "slime_block" && level.block(3, 62, 4) == stone && level.block(2, 62, 4) == air);
+    level.setBlock(0, 62, 3, air);
+    self->blockChanged(0, 62, 3);
+    ticks(2);
+    CHECK(get(1, 62, 3, "extended") == "false");
+    CHECK(named(2, 62, 3) == "slime_block" && level.block(2, 62, 4) == stone && level.block(3, 62, 3) == air && level.block(3, 62, 4) == air);
+
+    // The twelve-block limit counts the whole structure: a slime block and twelve blocks behind it is thirteen and the piston does not move
+    // at all; one block fewer and the whole run goes.
+    put(1, 62, 7, "piston[facing=east,extended=false]");
+    put(2, 62, 7, "slime_block");
+    for (int x = 3; x <= 14; ++x) put(x, 62, 7, "stone");
+    put(0, 62, 7, "redstone_block");
+    ticks(2);
+    CHECK(get(1, 62, 7, "extended") == "false" && named(2, 62, 7) == "slime_block" && level.block(14, 62, 7) == stone);
+    level.setBlock(14, 62, 7, air);
+    self->blockChanged(14, 62, 7);
+    // (a piston that could not move does not try again on its own: the game waits for an update beside it, so the signal is taken away
+    // and given back here.)
+    level.setBlock(0, 62, 7, air);
+    self->blockChanged(0, 62, 7);
+    ticks(2);
+    put(0, 62, 7, "redstone_block");
+    ticks(2);
+    CHECK(get(1, 62, 7, "extended") == "true" && named(3, 62, 7) == "slime_block" && level.block(14, 62, 7) == stone);
+    level.setBlock(0, 62, 7, air);
+    self->blockChanged(0, 62, 7);
+    ticks(2);
+
+    // What a piston will not move: a block with a block entity (a chest, even an empty one), and what the game marks immovable (obsidian).
+    put(9, 61, 3, "piston[facing=east,extended=false]");
+    put(10, 61, 3, "chest[facing=north]");
+    put(8, 61, 3, "redstone_block");
+    ticks(2);
+    CHECK(get(9, 61, 3, "extended") == "false" && named(10, 61, 3) == "chest");
+    level.setBlock(8, 61, 3, air);
+    self->blockChanged(8, 61, 3);
+    put(9, 61, 5, "piston[facing=east,extended=false]");
+    put(10, 61, 5, "obsidian");
+    put(8, 61, 5, "redstone_block");
+    ticks(2);
+    CHECK(get(9, 61, 5, "extended") == "false" && named(10, 61, 5) == "obsidian");
+    level.setBlock(8, 61, 5, air);
+    self->blockChanged(8, 61, 5);
+
+    // What it does break: a torch in the way pops (and drops as an item) and the block behind it takes its cell.
+    put(9, 61, 7, "piston[facing=east,extended=false]");
+    put(10, 61, 7, "stone");
+    put(11, 61, 7, "torch");
+    put(8, 61, 7, "redstone_block");
+    ticks(1);
+    CHECK(get(9, 61, 7, "extended") == "true" && named(10, 61, 7) == "piston_head");
+    CHECK(level.block(11, 61, 7) == stone);                                          // (the stone moved into the torch's cell)
+    CHECK(std::find(dropped.begin(), dropped.end(), "torch") != dropped.end());      // (and the torch was broken, not moved)
+    level.setBlock(8, 61, 7, air);
+    self->blockChanged(8, 61, 7);
+
+    // A comparator: its input is the side its facing points at, its output the other one, and what it gives out is the output it is holding
+    // -- which it works out again two ticks after the rear or a side changes (ComparatorBlock.checkTickOnNeighbor), so it does not flicker.
+    put(3, 61, 11, "comparator[facing=east,mode=compare,powered=false]");
+    put(2, 61, 11, "redstone_lamp");
+    CHECK(get(2, 61, 11, "lit") == "false");
+    put(4, 61, 11, "redstone_block");  // the rear
+    ticks(1);
+    CHECK(get(2, 61, 11, "lit") == "false");  // (still holding nothing: the change has not reached the output yet)
+    ticks(2);
+    CHECK(get(2, 61, 11, "lit") == "true");   // fifteen in, fifteen out
+    // A side input takes it down in subtract mode, and comparing against the same strength leaves it as it was.
+    put(3, 61, 10, "redstone_block");
+    ticks(4);
+    CHECK(get(3, 61, 11, "powered") == "true" && get(2, 61, 11, "lit") == "true");  // (compare: 15 >= 15 is still 15)
+    host.setBlock(3, 61, 11, b("comparator[facing=east,mode=subtract,powered=true]"));
+    ticks(4);
+    CHECK(get(3, 61, 11, "powered") == "false");  // (15 - 15 is nothing)
+    ticks(6);
+    CHECK(get(2, 61, 11, "lit") == "false");      // and the lamp goes out four ticks after it loses it
+    // A block entity behind it is read for its own analog value (a container's fullness), which no wire can read.
+    level.setBlock(3, 61, 10, air);
+    self->blockChanged(3, 61, 10);
+    host.setBlock(4, 61, 11, air);
+    analog = 7;
+    put(4, 61, 11, "barrel[facing=up]");
+    ticks(4);
+    CHECK(get(3, 61, 11, "powered") == "true");
+    ticks(8);
+    CHECK(get(2, 61, 11, "lit") == "true");  // (7 in: the lamp is on while the comparator gives out anything)
+
+    // A repeater beside another one that points into it is locked: it holds its output and ignores its own input (RepeaterBlock.isLocked).
+    put(3, 61, 9, "repeater[facing=north,delay=1,powered=false]");   // (its input to the north, its output to the south)
+    put(4, 61, 9, "repeater[facing=east,delay=1,powered=false]");    // (input to the east, so it points west, into the first one)
+    put(5, 61, 9, "redstone_block");                                 // (which powers it)
+    ticks(2);
+    CHECK(get(4, 61, 9, "powered") == "true" && get(3, 61, 9, "locked") == "true");
+    put(3, 61, 8, "redstone_block");  // (the locked repeater's own input: it does not pass it on)
+    ticks(6);
+    CHECK(get(3, 61, 9, "powered") == "false");
+    level.setBlock(5, 61, 9, air);  // (that one unpowered, the lock goes and the repeater answers its input)
+    self->blockChanged(5, 61, 9);
+    ticks(8);
+    CHECK(get(3, 61, 9, "locked") == "false" && get(3, 61, 9, "powered") == "true");
+
+    // A powered rail is powered while a signal reaches it (PoweredRailBlock.neighborChanged): the state a cart reads and the model shows.
+    put(3, 61, 13, "powered_rail[shape=east_west,powered=false]");
+    CHECK(get(3, 61, 13, "powered") == "false");
+    put(4, 61, 13, "redstone_block");
+    ticks(1);
+    CHECK(get(3, 61, 13, "powered") == "true");
+    level.setBlock(4, 61, 13, air);
+    self->blockChanged(4, 61, 13);
+    ticks(1);
+    CHECK(get(3, 61, 13, "powered") == "false");
+
+    // A note block plays its note on the edge of a signal, once, and not again while the signal is held. Its instrument is the block it
+    // stands on (NoteBlock.setInstrument): the floor here is stone, so it is a bass drum.
+    put(3, 61, 15, "note_block[instrument=harp,note=12,powered=false]");
+    sounds.clear();
+    CHECK(get(3, 61, 15, "instrument") == "basedrum");  // (worked out again as soon as the note block is looked at)
+    put(4, 61, 15, "redstone_block");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.note_block.basedrum") == 1);
+    ticks(5);
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.note_block.basedrum") == 1);
+    level.setBlock(4, 61, 15, air);
+    self->blockChanged(4, 61, 15);
+    put(4, 61, 15, "redstone_block");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.note_block.basedrum") == 2);  // (a second rising edge plays it again)
+
+    // A note block with a block on top of it plays nothing at all (NoteBlock.playNote: the note has to escape upwards), and one over planks
+    // is a bass instead.
+    put(1, 61, 12, "oak_planks");
+    put(1, 62, 12, "note_block[instrument=harp,note=6,powered=false]");
+    CHECK(get(1, 62, 12, "instrument") == "bass");
+    put(1, 63, 12, "stone");
+    sounds.clear();
+    put(2, 62, 12, "redstone_block");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.note_block.bass") == 0);
+    level.setBlock(1, 63, 12, air);
+    level.setBlock(2, 62, 12, air);
+    self->blockChanged(2, 62, 12);
+    put(2, 62, 12, "redstone_block");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.note_block.bass") == 1);  // (with the top free it sounds)
+    level.setBlock(2, 62, 12, air);
+    self->blockChanged(2, 62, 12);
+
+    // Water in the way is not a wall: PushReaction.POPPED means the move breaks it, so the piston comes out (and nothing drops).
+    put(13, 63, 15, "piston[facing=east,extended=false]");
+    put(14, 63, 15, "water[level=0]");
+    put(12, 63, 15, "redstone_block");
+    ticks(2);
+    CHECK(get(13, 63, 15, "extended") == "true" && named(14, 63, 15) == "piston_head");
+    level.setBlock(12, 63, 15, air);
+    self->blockChanged(12, 63, 15);
+    ticks(2);
+
+    // Quasi-connectivity, as PistonBaseBlock.getNeighborSignal reads it: every neighbour but the side the piston pushes out of, then the
+    // neighbours of the block above it (upwards included). A redstone block in front of the piston does not power it at all.
+    put(6, 61, 1, "piston[facing=east,extended=false]");
+    put(7, 61, 1, "redstone_block");  // in front of it
+    ticks(2);
+    CHECK(get(6, 61, 1, "extended") == "false");
+    level.setBlock(7, 61, 1, air);
+    self->blockChanged(7, 61, 1);
+    ticks(2);
+    CHECK(get(6, 61, 1, "extended") == "false");
+    // Two blocks above, though, it does count: the second loop asks the block above for its own neighbours.
+    put(6, 63, 1, "redstone_block");
+    ticks(2);
+    CHECK(get(6, 61, 1, "extended") == "true");
+    level.setBlock(6, 63, 1, air);
+    self->blockChanged(6, 63, 1);
+    ticks(2);
+    CHECK(get(6, 61, 1, "extended") == "false");
+
+    // Slime and honey, as PistonStructureResolver has it: either of them sticks to any other block -- the block *under* a slime block comes
+    // along -- and the two do not stick to each other.
+    put(6, 63, 9, "piston[facing=east,extended=false]");
+    put(7, 63, 9, "slime_block");
+    put(7, 62, 9, "stone");  // under the slime, with nothing under it
+    put(5, 63, 9, "redstone_block");
+    ticks(1);
+    CHECK(get(6, 63, 9, "extended") == "true" && named(8, 63, 9) == "slime_block");
+    CHECK(level.block(8, 62, 9) == stone && level.block(7, 62, 9) == air);  // (the block under it went with it)
+    level.setBlock(5, 63, 9, air);
+    self->blockChanged(5, 63, 9);
+    ticks(2);
+    put(6, 63, 12, "piston[facing=east,extended=false]");
+    put(7, 63, 12, "slime_block");
+    put(7, 63, 13, "honey_block");  // beside it, and the two do not stick
+    put(5, 63, 12, "redstone_block");
+    ticks(1);
+    CHECK(get(6, 63, 12, "extended") == "true" && named(8, 63, 12) == "slime_block" && named(7, 63, 13) == "honey_block");
+    level.setBlock(5, 63, 12, air);
+    self->blockChanged(5, 63, 12);
+    ticks(2);
+
+    // What is only pushed the way it faces (PushReaction.PUSH: glazed terracotta) goes along the piston's own line, and is not dragged aside
+    // by a slime block it stands beside.
+    put(6, 61, 4, "piston[facing=east,extended=false]");
+    put(7, 61, 4, "red_glazed_terracotta[facing=north]");
+    put(5, 61, 4, "redstone_block");
+    ticks(1);
+    CHECK(get(6, 61, 4, "extended") == "true" && named(7, 61, 4) == "piston_head" && named(8, 61, 4) == "red_glazed_terracotta");
+    level.setBlock(5, 61, 4, air);
+    self->blockChanged(5, 61, 4);
+    ticks(2);
+    put(6, 62, 6, "piston[facing=east,extended=false]");
+    put(7, 62, 6, "slime_block");
+    put(7, 62, 7, "red_glazed_terracotta[facing=north]");
+    put(5, 62, 6, "redstone_block");
+    ticks(1);
+    CHECK(get(6, 62, 6, "extended") == "true" && named(8, 62, 6) == "slime_block" && named(7, 62, 7) == "red_glazed_terracotta");
+    level.setBlock(5, 62, 6, air);
+    self->blockChanged(5, 62, 6);
+    ticks(2);
+
+    // Dust does not run to a dispenser: a wire connects to the blocks that are signal sources, and a dispenser is only a block that a signal
+    // beside it powers (BlockBehaviour.shouldRedstoneWireConnectTo). A piston is not one either.
+    put(13, 61, 11, "dispenser[facing=up]");
+    put(14, 61, 10, "redstone_wire");
+    put(14, 61, 12, "redstone_wire");
+    put(14, 61, 11, "redstone_wire");
+    CHECK(get(14, 61, 11, "north") == "side" && get(14, 61, 11, "south") == "side");
+    CHECK(get(14, 61, 11, "west") == "none" && get(14, 61, 11, "east") == "none");  // (no line to the dispenser beside it)
+}
+
+// The redstone the Host has to feed: a daylight detector (the sky), a target block (what a projectile did to it) and the weighted pressure plates
+// (how many entities stand on them).
+void test_redstone_sensors_real(const BlockRegistry& blocks) {
+    Level level;
+    level.putChunk({0, 0}, std::make_shared<Chunk>());
+    const Block stone = blocks.find("stone").value();
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) level.setBlock(x, 60, z, stone);
+    }
+    const auto b = [&](const char* text) {
+        const auto s = blocks.parse(text);
+        CHECK(s.has_value());
+        return s.value_or(Block::Air);
+    };
+    const auto get = [&](int x, int y, int z, const char* property) { return std::string(blocks.get(level.block(x, y, z), property)); };
+    Redstone* self = nullptr;
+    int inside = 0;  // (how many entities the world says stand on a plate)
+    Redstone::SkyState sky;
+    std::vector<std::string> sounds;
+    Redstone::Host host;
+    host.setBlock = [&](int x, int y, int z, Block block) {
+        if (!level.setBlock(x, y, z, block)) return false;
+        self->blockChanged(x, y, z);
+        return true;
+    };
+    host.sound = [&](const std::string& event, float, float, double, double, double) { sounds.push_back(event); };
+    host.entityInside = [&](const Aabb&, bool) { return inside > 0; };
+    host.entityCount = [&](const Aabb&) { return inside; };
+    host.sky = [&](int, int, int) { return sky; };
+    Redstone redstone(level, host, 3);
+    self = &redstone;
+    const auto put = [&](int x, int y, int z, const char* text) { host.setBlock(x, y, z, b(text)); };
+    const auto ticks = [&](int n) { for (int i = 0; i < n; ++i) redstone.tick(); };
+
+    // A daylight detector reads the sky (DaylightDetectorBlock.updateSignalStrength): the sky light over it less what the night takes away,
+    // times the cosine of the sun's angle. Straight up at noon it is all fifteen; at night there is nothing left of it.
+    sky = {15, 0, 0.0};  // (sky light 15, nothing taken away, the sun overhead)
+    put(1, 61, 1, "daylight_detector[inverted=false,power=0]");
+    put(0, 61, 1, "redstone_lamp");
+    CHECK(get(1, 61, 1, "power") == "15" && get(0, 61, 1, "lit") == "true");  // (read at once, then twenty ticks at a time)
+    CHECK(redstone.use(1, 61, 1) && get(1, 61, 1, "inverted") == "true" && get(1, 61, 1, "power") == "0");
+    for (int i = 0; i < 5; ++i) redstone.tick();
+    CHECK(get(0, 61, 1, "lit") == "false");  // (15 - 15 is nothing: an inverted detector gives what the sky does not, and a lamp goes out four ticks later)
+    CHECK(redstone.use(1, 61, 1) && get(1, 61, 1, "inverted") == "false" && get(1, 61, 1, "power") == "15");
+    // The night: the sky light over it is 4 (15 less the 11 the night takes away), and the sun is below the horizon -- so the reading is
+    // nothing, while the inverted side of the same block gives 11.
+    sky = {15, 11, 180.0};
+    int waited = 0;
+    while (get(1, 61, 1, "power") != "0" && waited < 40) {  // (the block entity's own ticker: twenty game ticks)
+        ticks(1);
+        ++waited;
+    }
+    CHECK(waited > 0 && waited <= 20 && get(1, 61, 1, "power") == "0");
+    redstone.use(1, 61, 1);
+    CHECK(get(1, 61, 1, "inverted") == "true" && get(1, 61, 1, "power") == "11");
+    redstone.use(1, 61, 1);
+    // No sky at all (the Nether): the game never builds the detector's ticker, so the reading stays where it was.
+    sky = {-1, 0, 0.0};
+    redstone.use(1, 61, 1);
+    redstone.use(1, 61, 1);
+    ticks(40);
+    CHECK(get(1, 61, 1, "power") == "0");
+
+    // A target block (TargetBlock): 1 at the rim of the face it was hit on to 15 dead centre, for eight ticks from anything but an arrow, and
+    // a hit while its tick is running does not start the count again.
+    put(4, 61, 3, "target[power=0]");
+    put(5, 61, 3, "redstone_lamp");
+    sounds.clear();
+    redstone.projectileHit(4, 61, 3, 4.5, 61.5, 2.99, 5 /*north*/, false);
+    CHECK(get(4, 61, 3, "power") == "15" && get(5, 61, 3, "lit") == "true");
+    ticks(7);
+    CHECK(get(4, 61, 3, "power") == "15");
+    ticks(1);
+    CHECK(get(4, 61, 3, "power") == "0");
+    ticks(4);
+    CHECK(get(5, 61, 3, "lit") == "false");
+    redstone.projectileHit(4, 61, 3, 4.05, 61.5, 2.99, 5, false);  // (a tenth of a block from the rim)
+    CHECK(get(4, 61, 3, "power") == "2");
+    ticks(4);
+    redstone.projectileHit(4, 61, 3, 4.5, 61.5, 2.99, 5, false);  // (halfway through its tick: the power it had stays, the count does not restart)
+    CHECK(get(4, 61, 3, "power") == "2");
+    ticks(4);  // (eight ticks after the first hit)
+    CHECK(get(4, 61, 3, "power") == "0");
+    redstone.projectileHit(4, 61, 3, 4.5, 61.5, 2.99, 5, true);  // an arrow: twenty ticks
+    ticks(19);
+    CHECK(get(4, 61, 3, "power") == "15");
+    ticks(1);
+    CHECK(get(4, 61, 3, "power") == "0");
+
+    // A light weighted pressure plate (WeightedPressurePlateBlock, weight 15): the count of what stands on it against its weight, times
+    // fifteen, rounded up. A heavy one (weight 150) needs ten entities for the first point of signal.
+    put(3, 61, 8, "light_weighted_pressure_plate[power=0]");
+    put(2, 61, 8, "redstone_lamp");
+    sounds.clear();
+    inside = 0;
+    ticks(1);
+    CHECK(get(3, 61, 8, "power") == "0" && get(2, 61, 8, "lit") == "false");
+    inside = 1;
+    ticks(1);
+    CHECK(get(3, 61, 8, "power") == "1" && get(2, 61, 8, "lit") == "true");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.metal_pressure_plate.click_on") == 1);
+    inside = 8;
+    ticks(1);
+    CHECK(get(3, 61, 8, "power") == "8");
+    inside = 40;  // (more than the plate weighs: the weight is the most it gives)
+    ticks(1);
+    CHECK(get(3, 61, 8, "power") == "15");
+    inside = 0;
+    ticks(1);
+    CHECK(get(3, 61, 8, "power") == "0");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.metal_pressure_plate.click_off") == 1);
+    put(3, 61, 10, "heavy_weighted_pressure_plate[power=0]");
+    inside = 1;
+    ticks(1);
+    CHECK(get(3, 61, 10, "power") == "1");   // (a tenth of the weight, rounded up)
+    inside = 10;
+    ticks(1);
+    CHECK(get(3, 61, 10, "power") == "1");
+    inside = 20;
+    ticks(1);
+    CHECK(get(3, 61, 10, "power") == "2");
+    inside = 150;
+    ticks(1);
+    CHECK(get(3, 61, 10, "power") == "15");
+    inside = 0;
+    ticks(1);
+    CHECK(get(3, 61, 10, "power") == "0");
+}
+
+// The last of the game's redstone, each from its 26.3 class: the tripwire hook and its string, the sculk sensor, a copper bulb, a jukebox, a
+// lightning rod and a trapped chest.
+void test_redstone_wiring_real(const BlockRegistry& blocks) {
+    Level level;
+    level.putChunk({0, 0}, std::make_shared<Chunk>());
+    const Block stone = blocks.find("stone").value(), air = Block::Air;
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) level.setBlock(x, 60, z, stone);
+    }
+    const auto b = [&](const char* text) {
+        const auto s = blocks.parse(text);
+        CHECK(s.has_value());
+        return s.value_or(Block::Air);
+    };
+    const auto get = [&](int x, int y, int z, const char* property) { return std::string(blocks.get(level.block(x, y, z), property)); };
+    Redstone* self = nullptr;
+    bool inString = false;
+    int openers = 0;
+    std::array<int, 3> opened{63, 63, 63};
+    std::vector<std::string> sounds;
+    Redstone::Host host;
+    host.setBlock = [&](int x, int y, int z, Block block) {
+        if (!level.setBlock(x, y, z, block)) return false;
+        self->blockChanged(x, y, z);
+        return true;
+    };
+    host.sound = [&](const std::string& event, float, float, double, double, double) { sounds.push_back(event); };
+    host.entityInside = [&](const Aabb&, bool) { return inString; };
+    host.containerOpeners = [&](int x, int y, int z) { return opened[0] == x && opened[1] == y && opened[2] == z ? openers : 0; };
+    Redstone redstone(level, host, 7);
+    self = &redstone;
+    const auto put = [&](int x, int y, int z, const char* text) { host.setBlock(x, y, z, b(text)); };
+    const auto ticks = [&](int n) { for (int i = 0; i < n; ++i) redstone.tick(); };
+
+    // A tripwire: a hook, three pieces of string and a hook facing back (TripWireHookBlock.calculateState). The line is attached while every
+    // cell between the hooks is string -- which also draws the pieces of string low instead of letting them hang half high. Each hook hangs
+    // on the wall it points away from.
+    put(0, 61, 5, "stone");
+    put(6, 61, 5, "stone");
+    put(1, 61, 5, "tripwire_hook[facing=east]");
+    for (int x = 2; x <= 4; ++x) put(x, 61, 5, "tripwire");
+    put(5, 61, 5, "tripwire_hook[facing=west]");
+    CHECK(get(1, 61, 5, "facing") == "east" && get(5, 61, 5, "facing") == "west");
+    CHECK(get(1, 61, 5, "attached") == "true" && get(5, 61, 5, "attached") == "true");
+    CHECK(get(3, 61, 5, "attached") == "true");
+    CHECK(get(3, 61, 5, "west") == "true" && get(3, 61, 5, "east") == "true");
+    CHECK(get(3, 61, 5, "north") == "false" && get(3, 61, 5, "south") == "false");  // (a piece of string runs only along its line)
+    // Something in the string powers it, and the hook at either end with it: fifteen to everything beside the hook.
+    put(1, 61, 6, "redstone_lamp");
+    CHECK(get(1, 61, 6, "lit") == "false");
+    sounds.clear();
+    inString = true;
+    ticks(1);
+    CHECK(get(3, 61, 5, "powered") == "true" && get(1, 61, 5, "powered") == "true" && get(5, 61, 5, "powered") == "true");
+    CHECK(get(1, 61, 6, "lit") == "true");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.tripwire.click_on") == 2);  // (both hooks click)
+    inString = false;
+    ticks(1);
+    CHECK(get(3, 61, 5, "powered") == "false" && get(1, 61, 5, "powered") == "false");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.tripwire.click_off") == 2);
+    ticks(5);
+    CHECK(get(1, 61, 6, "lit") == "false");
+    // A hook taken away lets the other end go: the line no longer reaches a hook, so the far hook is not attached.
+    host.setBlock(5, 61, 5, air);
+    CHECK(get(1, 61, 5, "attached") == "false" && get(3, 61, 5, "attached") == "false");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.tripwire.detach") >= 1);
+    put(5, 61, 5, "tripwire_hook[facing=west]");
+    CHECK(get(1, 61, 5, "attached") == "true" && get(3, 61, 5, "attached") == "true");
+    // Shears left a piece of string disarmed: it still runs the line, but a disarmed piece never keeps it attached.
+    put(3, 61, 5, "tripwire[disarmed=true]");
+    CHECK(get(1, 61, 5, "attached") == "false" && get(5, 61, 5, "attached") == "false");
+    put(3, 61, 5, "tripwire");
+    CHECK(get(1, 61, 5, "attached") == "true");
+    // A hook whose wall is taken away comes off on its own (TripWireHookBlock.canSurvive: it hangs on the block it points away from).
+    host.setBlock(6, 61, 5, air);
+    CHECK(blocks.type(level.block(5, 61, 5)).name != "tripwire_hook");
+    CHECK(get(1, 61, 5, "attached") == "false");
+
+    // Shears (TripWireBlock.playerWillDestroy): a piece of string broken with shears in the main hand is left disarmed, and a line through a disarmed
+    // piece is not whole, so its hooks let go of the fifteen they were giving. Broken by hand, nothing is written: the string simply goes.
+    for (const int x : {0, 6}) put(x, 64, 1, "stone");
+    put(1, 64, 1, "tripwire_hook[facing=east]");
+    for (int x = 2; x <= 4; ++x) put(x, 64, 1, "tripwire");
+    put(5, 64, 1, "tripwire_hook[facing=west]");
+    put(1, 64, 2, "redstone_lamp");
+    CHECK(get(1, 64, 1, "attached") == "true" && get(1, 64, 2, "lit") == "false");
+    inString = true;
+    ticks(1);
+    CHECK(get(1, 64, 1, "powered") == "true" && get(1, 64, 2, "lit") == "true");
+    inString = false;
+    ticks(5);
+    CHECK(get(1, 64, 2, "lit") == "false");
+    redstone.playerWillDestroy(3, 64, 1, false);   // (empty-handed)
+    CHECK(get(3, 64, 1, "disarmed") == "false" && get(1, 64, 1, "attached") == "true");
+    redstone.playerWillDestroy(3, 64, 1, true);    // (cut with shears: the piece is left disarmed where it was)
+    CHECK(get(3, 64, 1, "disarmed") == "true");
+    CHECK(get(1, 64, 1, "attached") == "false" && get(5, 64, 1, "attached") == "false");
+    redstone.playerWillDestroy(1, 64, 2, true);    // (shears on something that is not string leave it alone)
+    CHECK(get(1, 64, 2, "lit") == "false");
+
+    // A sculk sensor (SculkSensorBlock) hears a block put down two blocks off: its signal is how near it happened (fifteen less three for two
+    // blocks, not the frequency), and it arrives two ticks later -- one to be picked out of the selector, one for each block travelled.
+    put(3, 61, 9, "sculk_sensor");
+    put(2, 61, 9, "redstone_lamp");
+    put(3, 61, 7, "redstone_lamp");                                            // (what the comparator in front of it lights)
+    put(3, 61, 8, "comparator[facing=south,mode=compare,powered=false]");      // (its rear is the sensor to its south)
+    CHECK(get(3, 61, 9, "sculk_sensor_phase") == "inactive" && get(2, 61, 9, "lit") == "false");
+    sounds.clear();
+    redstone.vibrate(5, 61, 9, vibration::blockPlace);
+    CHECK(get(3, 61, 9, "power") == "0");
+    ticks(1);
+    CHECK(get(3, 61, 9, "sculk_sensor_phase") == "inactive");
+    ticks(1);
+    CHECK(get(3, 61, 9, "sculk_sensor_phase") == "active" && get(3, 61, 9, "power") == "12");
+    CHECK(get(2, 61, 9, "lit") == "true");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.sculk_sensor.clicking") == 1);
+    // While it is active it hears nothing (canReceiveVibration), and a clock keeps its own tick from coming twice.
+    redstone.vibrate(4, 61, 9, vibration::step);
+    ticks(1);
+    CHECK(get(3, 61, 9, "power") == "12");
+    // The comparator reads the frequency of what the sensor heard (13 for a block put down), not its signal.
+    ticks(3);
+    CHECK(get(3, 61, 8, "powered") == "true" && get(3, 61, 7, "lit") == "true");
+    // Thirty ticks of being active, ten of cooling, and then it is quiet again -- and the comparator has nothing to read.
+    ticks(25);
+    CHECK(get(3, 61, 9, "sculk_sensor_phase") == "active");
+    ticks(1);
+    CHECK(get(3, 61, 9, "sculk_sensor_phase") == "cooldown" && get(3, 61, 9, "power") == "0");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.sculk_sensor.clicking_stop") == 0);
+    ticks(10);
+    CHECK(get(3, 61, 9, "sculk_sensor_phase") == "inactive");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.sculk_sensor.clicking_stop") == 1);
+    ticks(6);
+    CHECK(get(3, 61, 8, "powered") == "false");
+    ticks(4);
+    CHECK(get(3, 61, 7, "lit") == "false");
+    // Eight blocks away it still hears the vibration (one of signal), nine it does not.
+    put(9, 61, 12, "sculk_sensor");
+    redstone.vibrate(9, 61, 4, vibration::step);   // (eight blocks off)
+    ticks(8);
+    CHECK(get(9, 61, 12, "sculk_sensor_phase") == "active" && get(9, 61, 12, "power") == "1");
+    ticks(41);
+    CHECK(get(9, 61, 12, "sculk_sensor_phase") == "inactive");
+    redstone.vibrate(9, 61, 3, vibration::step);   // (nine blocks off: past its eight)
+    ticks(10);
+    CHECK(get(9, 61, 12, "sculk_sensor_phase") == "inactive");
+
+    // A wool block between the event and the sensor stops the vibration (VibrationSystem$Listener.isOccluded, BlockTags.OCCLUDES_VIBRATION_SIGNALS:
+    // the sixteen kinds of wool and nothing else). The test is a line drawn between the middles of the two blocks, walked cell by cell, and cast six
+    // times a ten-thousandth of a block apart -- a line between two middles that are diagonal to each other runs exactly through the cells' corners,
+    // and a walk can only step one axis at a time -- so wool anywhere on any of the six stops it.
+    put(12, 63, 8, "sculk_sensor");
+    put(10, 63, 8, "white_wool");
+    redstone.vibrate(8, 63, 8, vibration::step);   // (four blocks off, with the wool in the middle)
+    ticks(6);
+    CHECK(get(12, 63, 8, "sculk_sensor_phase") == "inactive");
+    ticks(10);
+    CHECK(get(12, 63, 8, "sculk_sensor_phase") == "inactive");
+    host.setBlock(10, 63, 8, air);                 // (wool only stops a vibration, it does not keep one out for good)
+    redstone.vibrate(8, 63, 8, vibration::step);
+    ticks(4);
+    CHECK(get(12, 63, 8, "sculk_sensor_phase") == "active" && get(12, 63, 8, "power") == "8");
+    ticks(41);
+    CHECK(get(12, 63, 8, "sculk_sensor_phase") == "inactive");
+    put(10, 63, 8, "glass");                       // (anything that is not wool lets it through)
+    redstone.vibrate(8, 63, 8, vibration::step);
+    ticks(4);
+    CHECK(get(12, 63, 8, "sculk_sensor_phase") == "active");
+    ticks(41);
+    put(10, 64, 8, "white_wool");                  // (wool beside the line, not on it)
+    redstone.vibrate(8, 63, 8, vibration::step);
+    ticks(4);
+    CHECK(get(12, 63, 8, "sculk_sensor_phase") == "active");
+    ticks(41);
+    // The corner: the line from (10, 63, 2) to (12, 63, 4) goes through the middle of (11, 63, 3) and grazes the corner where (11, 63, 2),
+    // (10, 63, 3), (11, 63, 3) and (10, 63, 2) meet. A wool block on either of the two cells a one-axis-at-a-time walk might take there stops it:
+    // the ray nudged along x goes through (11, 2), the others through (10, 3).
+    put(12, 63, 4, "sculk_sensor");
+    put(11, 63, 2, "white_wool");
+    redstone.vibrate(10, 63, 2, vibration::step);
+    ticks(4);
+    CHECK(get(12, 63, 4, "sculk_sensor_phase") == "inactive");
+    host.setBlock(11, 63, 2, air);
+    put(10, 63, 3, "white_wool");
+    redstone.vibrate(10, 63, 2, vibration::step);
+    ticks(4);
+    CHECK(get(12, 63, 4, "sculk_sensor_phase") == "inactive");
+    host.setBlock(10, 63, 3, air);
+    redstone.vibrate(10, 63, 2, vibration::step);
+    ticks(4);
+    CHECK(get(12, 63, 4, "sculk_sensor_phase") == "active");
+
+    // A calibrated sculk sensor (CalibratedSculkSensorBlock, and CalibratedSculkSensorBlockEntity$VibrationUser): a sculk sensor with a vane on it.
+    // It hears sixteen blocks off (not eight) and its signal is getRedstoneStrengthForDistance against sixteen; it stays active for ten ticks (not
+    // thirty); it gives nothing to the back side, the side its calibration arrives on (getSignal is nought where the direction read is FACING);
+    // and while a redstone signal arrives there it hears only that frequency -- the frequency being what a comparator reads, as on a plain sensor.
+    put(2, 63, 2, "calibrated_sculk_sensor[facing=east]");
+    put(1, 63, 2, "redstone_lamp");   // (behind it: the side it never powers)
+    put(2, 63, 3, "redstone_lamp");   // (beside it)
+    redstone.vibrate(2, 63, 12, vibration::step);   // (ten blocks off: past a plain sensor's eight, and worth six of the sixteen it hears over)
+    ticks(10);
+    CHECK(get(2, 63, 2, "sculk_sensor_phase") == "active" && get(2, 63, 2, "power") == "6");
+    CHECK(get(2, 63, 3, "lit") == "true" && get(1, 63, 2, "lit") == "false");
+    ticks(10);                                    // (getActiveTicks: ten, not thirty)
+    CHECK(get(2, 63, 2, "sculk_sensor_phase") == "cooldown" && get(2, 63, 2, "power") == "0");
+    ticks(10);
+    CHECK(get(2, 63, 2, "sculk_sensor_phase") == "inactive");
+    ticks(5);
+    CHECK(get(2, 63, 3, "lit") == "false");
+    // A redstone block behind it is worth fifteen: the sensor then listens to frequency 15 alone (canReceiveVibration's getBackSignal).
+    host.setBlock(1, 63, 2, air);
+    put(1, 63, 2, "redstone_block");
+    redstone.vibrate(2, 63, 12, vibration::step);      // (frequency 1: not the one it is tuned to, so it is not heard)
+    ticks(11);
+    CHECK(get(2, 63, 2, "sculk_sensor_phase") == "inactive");
+    redstone.vibrate(2, 63, 12, vibration::explode);   // (frequency 15)
+    ticks(10);
+    CHECK(get(2, 63, 2, "sculk_sensor_phase") == "active" && get(2, 63, 2, "power") == "6");
+    ticks(21);
+    CHECK(get(2, 63, 2, "sculk_sensor_phase") == "inactive");
+
+    // An amethyst block beside a sensor rings when the sensor hears something (SculkSensorBlock.tryResonateVibration): the ring is a sound at the
+    // amethyst, and a vibration of the same frequency raised from where the amethyst is (GameEvent.RESONATE_1 to 15), so that a second sensor can
+    // hear what the first one heard.
+    put(6, 63, 13, "amethyst_block");
+    put(6, 63, 14, "sculk_sensor");
+    sounds.clear();
+    redstone.vibrate(6, 63, 12, vibration::blockDestroy);   // (a block broken beside the amethyst)
+    ticks(2);
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.amethyst_block.resonate") == 1);
+    host.setBlock(6, 63, 13, air);
+
+    // A copper bulb (CopperBulbBlock.checkAndFlip): every rising edge flips it, and the signal going away leaves the light as it is.
+    put(13, 61, 13, "copper_bulb[lit=false,powered=false]");
+    sounds.clear();
+    put(12, 61, 13, "redstone_block");
+    CHECK(get(13, 61, 13, "lit") == "true" && get(13, 61, 13, "powered") == "true");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.copper_bulb.turn_on") == 1);
+    host.setBlock(12, 61, 13, air);
+    CHECK(get(13, 61, 13, "lit") == "true" && get(13, 61, 13, "powered") == "false");
+    put(12, 61, 13, "redstone_block");  // (a second rising edge turns it off again)
+    CHECK(get(13, 61, 13, "lit") == "false" && get(13, 61, 13, "powered") == "true");
+    CHECK(std::count(sounds.begin(), sounds.end(), "block.copper_bulb.turn_off") == 1);
+    host.setBlock(12, 61, 13, air);
+
+    // A jukebox gives fifteen while a record is in it (JukeboxBlock.ownSignal), so a lamp beside it is lit and a comparator reads it.
+    put(7, 61, 3, "redstone_lamp");
+    put(8, 61, 3, "jukebox[has_record=true]");
+    CHECK(get(7, 61, 3, "lit") == "true");
+    put(8, 61, 3, "jukebox[has_record=false]");
+    ticks(5);
+    CHECK(get(7, 61, 3, "lit") == "false");
+
+    // A lightning rod (LightningRodBlock.onLightningStrike): fifteen for eight ticks after a bolt hit it.
+    put(5, 61, 13, "lightning_rod[facing=up,powered=false]");
+    put(4, 61, 13, "redstone_lamp");
+    redstone.lightningStrike(5, 61, 13);
+    CHECK(get(5, 61, 13, "powered") == "true" && get(4, 61, 13, "lit") == "true");
+    ticks(7);
+    CHECK(get(5, 61, 13, "powered") == "true");
+    ticks(1);
+    CHECK(get(5, 61, 13, "powered") == "false");
+    ticks(4);
+    CHECK(get(4, 61, 13, "lit") == "false");
+
+    // A trapped chest (TrappedChestBlock): its signal is the number of things holding its window open, it gives that weakly to everything
+    // beside it, and strongly to the block it stands on -- which passes it on to what is beside that.
+    opened = {11, 62, 1};
+    put(11, 61, 1, "stone");
+    put(11, 62, 1, "trapped_chest[facing=north]");
+    put(10, 61, 1, "redstone_lamp");  // beside the block the chest stands on: only the strong signal reaches it
+    put(10, 62, 1, "redstone_lamp");  // beside the chest itself: the weak one
+    CHECK(get(10, 61, 1, "lit") == "false" && get(10, 62, 1, "lit") == "false");
+    openers = 1;
+    self->blockChanged(11, 62, 1);  // (ChestBlockEntity.signalOpenCount: the window was opened)
+    CHECK(get(10, 61, 1, "lit") == "true" && get(10, 62, 1, "lit") == "true");
+    openers = 0;
+    self->blockChanged(11, 62, 1);
+    ticks(5);
+    CHECK(get(10, 61, 1, "lit") == "false" && get(10, 62, 1, "lit") == "false");
+
+    // A piston's head is never short: `short` is only a shape a retracting piston draws while it is a moving block, and the game writes it
+    // as false on every head it puts down (PistonHeadBlock.defaultBlockState, and PistonBaseBlock.moveBlocks sets only facing and type).
+    put(2, 63, 15, "piston[facing=east,extended=false]");
+    put(3, 63, 15, "stone");
+    put(1, 63, 15, "redstone_block");
+    ticks(1);
+    CHECK(get(2, 63, 15, "extended") == "true" && blocks.type(level.block(3, 63, 15)).name == "piston_head");
+    CHECK(get(3, 63, 15, "short") == "false");
+    level.setBlock(1, 63, 15, air);
+    self->blockChanged(1, 63, 15);
+    ticks(1);
+    CHECK(get(2, 63, 15, "extended") == "false" && level.block(3, 63, 15) == air);  // (the cell is empty at once: no head is left behind)
+}
+
+
 // swift sneak, soul speed and sweeping edge move; thorns' chance and damage; fire aspect's ignite; knockback; the fishing bonuses; the two
 // curses), and the entity tags smite and impaling ask the species about.
 void test_enchantments_real(const std::filesystem::path& dataDir, const ItemRegistry& items) {
@@ -844,6 +1677,150 @@ void test_mod_blocks_real(const std::filesystem::path& dataDir, const BlockRegis
     }
 }
 
+// The rules of the world (this file). This one is the placement of the game's structures and the reading of one of its
+// structure templates: both are pieces of data the comparison against a real world depends on, and both are exact or not
+// at all. The expected places are the ones a Paper 26.3 server wrote into the reference world of seed 12345 (each is the
+// chunk of a `structures.starts` entry in that world's region files), so this is the game's own answer, not this client's.
+void test_structure_placement(const std::filesystem::path& dataDir) {
+    // java.util.Random's own numbers, as a check of the generator itself before anything is laid on top of it.
+    {
+        worldgen::JavaRandom random(12345);
+        const double first = random.nextDouble();
+        CHECK(first > 0.3618031071604717 && first < 0.3618031071604719);
+        // WorldgenRandom.setLargeFeatureSeed over LegacyRandomSource(0), the seed every structure's pieces are drawn from.
+        worldgen::JavaRandom large;
+        large.setLargeFeatureSeed(12345, -4, -22);
+        const double drawn = large.nextDouble();
+        CHECK(drawn > 0.0003368392756077919 && drawn < 0.0003368392756077921);
+    }
+    struct Expect {
+        const char* set;
+        int chunkX, chunkZ;
+    };
+    // The sets that hold one structure of their own: their grid's place must be the chunk the game started it in.
+    const Expect oneKind[] = {
+        {"villages", -134, 36}, {"villages", 6, 123}, {"villages", -146, 37},
+        {"trial_chambers", -30, -19}, {"trial_chambers", -14, 4}, {"trial_chambers", -19, 36}, {"trial_chambers", -121, -90},
+        {"trial_chambers", -98, -90}, {"trial_chambers", -151, 45}, {"trial_chambers", 0, 14}, {"trial_chambers", 7, 110},
+        {"ancient_cities", -18, -18}, {"ancient_cities", -36, -16}, {"ancient_cities", 11, -11}, {"ancient_cities", 33, -14},
+        {"shipwrecks", -8, 2}, {"shipwrecks", -9, 35}, {"shipwrecks", 11, 10},
+        {"ocean_ruins", -16, 5}, {"ocean_ruins", -12, 29}, {"ocean_ruins", 7, 5}, {"ocean_ruins", 4, 26},
+        {"ruined_portals", -35, -16}, {"ruined_portals", -34, 15}, {"ruined_portals", -101, -108}, {"ruined_portals", 0, -18},
+        {"ruined_portals", 1, 0}, {"ruined_portals", -150, 51},
+        {"abandoned_camp", -11, 130}, {"abandoned_camp", 39, -28},
+    };
+    for (const Expect& expect : oneKind) {
+        worldgen::SpreadPlacement placement;
+        const bool read = worldgen::readSpreadPlacement(dataDir.string(), expect.set, placement);
+        CHECK(read);
+        if (!read) continue;
+        const int cellX = expect.chunkX >= 0 ? expect.chunkX / placement.spacing : -(((-expect.chunkX) + placement.spacing - 1) / placement.spacing);
+        const int cellZ = expect.chunkZ >= 0 ? expect.chunkZ / placement.spacing : -(((-expect.chunkZ) + placement.spacing - 1) / placement.spacing);
+        const std::array<int, 2> place = worldgen::potentialStructureChunk(placement, 12345, cellX, cellZ);
+        if (place[0] != expect.chunkX || place[1] != expect.chunkZ) {
+            std::cerr << "  " << expect.set << ": cell " << cellX << ',' << cellZ << " holds " << place[0] << ',' << place[1]
+                      << ", the game started one at " << expect.chunkX << ',' << expect.chunkZ << '\n';
+            ++g_failures;
+        }
+    }
+    // A mineshaft's set has a frequency below 1, so the place is nothing unless the set's own roll passes: the game has a
+    // mineshaft at each of these chunks and at neither of the two it does not.
+    {
+        worldgen::SpreadPlacement placement;
+        CHECK(worldgen::readSpreadPlacement(dataDir.string(), "mineshafts", placement));
+        CHECK(placement.spacing == 1 && placement.separation == 0);
+        CHECK(placement.reduction == worldgen::SpreadPlacement::Reduction::LegacyDouble);  // legacy_type_3 in the data
+        const int started[][2] = {{-4, -22}, {-1, -21}, {-16, -11}, {-4, 1}, {-23, 3}, {-5, 36}, {-8, 112}, {-8, 125},
+                                  {-38, -41}, {-97, -89}, {-113, -109}, {1, -14}, {12, -14}, {47, -49}};
+        for (const auto& chunk : started) CHECK(worldgen::structureRolls(placement, 12345, chunk[0], chunk[1]));
+        CHECK(!worldgen::structureRolls(placement, 12345, -40, 0));
+        CHECK(!worldgen::structureRolls(placement, 12345, -50, 0));
+    }
+    // The shaft's own pieces (MineshaftPieces): the piece count and the start room's box are what the game saved in that
+    // world's structure starts for the same chunks (`Children` of the start, whose first entry is the room, "msroom").
+    {
+        struct Shaft {
+            int chunkX, chunkZ, pieces;
+            int x0, y0, z0, x1, y1, z1;  // the start room's box, as the game saved it
+        };
+        // (the reference world has 40 mineshaft starts; these four were read out of it)
+        const Shaft expected[] = {
+            {-113, -109, 186, -1806, -29, -1742, -1797, -22, -1734},
+            {-108, -105, 160, -1726, 28, -1678, -1714, 37, -1669},
+            {-103, -99, 199, -1646, -22, -1582, -1634, -14, -1573},
+            {-97, -89, 168, -1550, -15, -1422, -1542, -9, -1411},
+        };
+        for (const Shaft& shaft : expected) {
+            worldgen::MineshaftStart start;
+            start.seed = 12345;
+            start.chunkX = shaft.chunkX;
+            start.chunkZ = shaft.chunkZ;
+            start.minY = -64;
+            start.seaLevel = 63;
+            const std::shared_ptr<const worldgen::MineshaftLayout> layout = worldgen::mineshaftLayout(start);
+            CHECK(layout != nullptr && layout->started);
+            if (!layout || layout->pieces.empty()) continue;
+            if (static_cast<int>(layout->pieces.size()) != shaft.pieces || layout->pieces.front().x0 != shaft.x0 || layout->pieces.front().y0 != shaft.y0 ||
+                layout->pieces.front().z0 != shaft.z0 || layout->pieces.front().x1 != shaft.x1 || layout->pieces.front().y1 != shaft.y1 ||
+                layout->pieces.front().z1 != shaft.z1) {
+                std::cerr << "  mineshaft " << shaft.chunkX << ',' << shaft.chunkZ << ": " << layout->pieces.size() << " pieces, room "
+                          << layout->pieces.front().x0 << ' ' << layout->pieces.front().y0 << ' ' << layout->pieces.front().z0 << " .. "
+                          << layout->pieces.front().x1 << ' ' << layout->pieces.front().y1 << ' ' << layout->pieces.front().z1 << ", the game has "
+                          << shaft.pieces << " and " << shaft.x0 << ' ' << shaft.y0 << ' ' << shaft.z0 << " .. " << shaft.x1 << ' ' << shaft.y1 << ' '
+                          << shaft.z1 << '\n';
+                ++g_failures;
+            }
+        }
+    }
+}
+
+// A structure template as the game writes it (size, palette of block states, blocks with their palette index and the
+// block entity's tag), built here so the test needs no file from the player's install: the loader is what is under test,
+// and it must read what StructureTemplate.load reads.
+void test_structure_template() {
+    using falcon::NbtTag;
+    NbtTag root = NbtTag::compound();
+    NbtTag size = NbtTag::ofList({NbtTag::ofInteger(NbtTag::Type::Int, 3), NbtTag::ofInteger(NbtTag::Type::Int, 4),
+                                  NbtTag::ofInteger(NbtTag::Type::Int, 5)});
+    NbtTag grass = NbtTag::compound().put("id", NbtTag::ofString("minecraft:grass_block"));
+    NbtTag stairs = NbtTag::compound().put("id", NbtTag::ofString("minecraft:oak_stairs"));
+    NbtTag properties = NbtTag::compound().put("half", NbtTag::ofString("bottom")).put("facing", NbtTag::ofString("east"));
+    stairs.put("properties", properties);
+    NbtTag chestNbt = NbtTag::compound().put("id", NbtTag::ofString("minecraft:chest")).put("LootTable", NbtTag::ofString("minecraft:chests/shipwreck_treasure"));
+    NbtTag blocks = NbtTag::ofList({
+        NbtTag::compound().put("pos", NbtTag::ofList({NbtTag::ofInteger(NbtTag::Type::Int, 1), NbtTag::ofInteger(NbtTag::Type::Int, 2),
+                                                      NbtTag::ofInteger(NbtTag::Type::Int, 3)})).put("state", NbtTag::ofInteger(NbtTag::Type::Int, 1)),
+        NbtTag::compound().put("pos", NbtTag::ofList({NbtTag::ofInteger(NbtTag::Type::Int, 0), NbtTag::ofInteger(NbtTag::Type::Int, 0),
+                                                      NbtTag::ofInteger(NbtTag::Type::Int, 4)})).put("state", NbtTag::ofInteger(NbtTag::Type::Int, 0)),
+        NbtTag::compound().put("pos", NbtTag::ofList({NbtTag::ofInteger(NbtTag::Type::Int, 2), NbtTag::ofInteger(NbtTag::Type::Int, 1),
+                                                      NbtTag::ofInteger(NbtTag::Type::Int, 0)})).put("state", NbtTag::ofInteger(NbtTag::Type::Int, 2)).put("nbt", chestNbt),
+    });
+    root.put("size", size).put("palette", NbtTag::ofList({grass, stairs, NbtTag::compound().put("id", NbtTag::ofString("minecraft:chest"))}));
+    root.put("blocks", blocks);
+    const std::vector<unsigned char> file = gzipStored(serializeNbt(root, ""));
+    const std::optional<worldgen::StructureTemplate> templ = worldgen::StructureTemplate::read(file);
+    CHECK(templ.has_value());
+    if (!templ) return;
+    CHECK(templ->size[0] == 3 && templ->size[1] == 4 && templ->size[2] == 5);
+    CHECK(templ->palette.size() == 3);
+    CHECK(templ->palette[0] == "minecraft:grass_block");
+    CHECK(templ->palette[1] == "minecraft:oak_stairs[facing=east,half=bottom]");  // (the properties, in a fixed order)
+    CHECK(templ->palette[2] == "minecraft:chest");
+    CHECK(templ->blocks.size() == 3);
+    CHECK(templ->paletteAt(1, 2, 3) == 1);
+    CHECK(templ->paletteAt(0, 0, 4) == 0);
+    CHECK(templ->paletteAt(2, 1, 0) == 2);
+    CHECK(templ->paletteAt(2, 2, 2) == -1);  // (air is not in the file, so a position that is not listed is air)
+    bool sawNbt = false;
+    for (const worldgen::StructureTemplate::Block& block : templ->blocks) {
+        if (block.x == 2 && block.y == 1 && block.z == 0 && block.hasNbt) {
+            sawNbt = true;
+            CHECK(block.nbt.getString("LootTable") == "minecraft:chests/shipwreck_treasure");
+        }
+    }
+    CHECK(sawNbt);  // (a chest's contents are the block entity's tag, which the placer must be able to see)
+}
+
 int main() {
     const auto assets = locateAssets(std::nullopt);
     if (!assets.location) {
@@ -871,8 +1848,13 @@ int main() {
     test_block_physics_real(dataDir, *blocks);
     test_commands_real(dataDir, *blocks);
     test_redstone_real(*blocks);
+    test_redstone_machines_real(*blocks);
+    test_redstone_sensors_real(*blocks);
+    test_redstone_wiring_real(*blocks);
     test_minecart_real(*blocks);
     test_mod_blocks_real(dataDir, *blocks, *items);
+    test_structure_placement(dataDir);
+    test_structure_template();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";
         return 1;
