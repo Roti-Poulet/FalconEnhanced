@@ -178,9 +178,12 @@ void GameSession::openLocalMenu(RemoteMenuKind kind, int rows, Container* storag
                                                                           : std::string();
     std::array<double, 3> where = {0.0, 0.0, 0.0};
     if (at != nullptr) where = {(*at)[0] + 0.5, (*at)[1] + 0.5, (*at)[2] + 0.5};
-    remoteMenu_->onRemoved = [this, soundBase, where] {
+    const std::optional<std::array<int, 3>> menuAt = at != nullptr ? std::optional<std::array<int, 3>>(*at) : std::nullopt;
+    remoteMenu_->onRemoved = [this, soundBase, where, menuAt] {
         remoteMenuOpen_ = false;
         openStoragePos_.reset();
+        // ChestBlockEntity.signalOpenCount: a trapped chest tells its neighbours that its window shut (its signal is how many are open).
+        if (redstone_ && menuAt) redstone_->blockChanged((*menuAt)[0], (*menuAt)[1], (*menuAt)[2]);
         if (!soundBase.empty()) playWorldSound(soundBase + ".close", SoundSource::Blocks, 0.5f, randomFloat() * 0.1f + 0.9f, &where);
     };
     remoteMenu_->experienceLevel = [this] { return vitals_.level; };
@@ -206,6 +209,8 @@ void GameSession::openLocalMenu(RemoteMenuKind kind, int rows, Container* storag
     remoteMenuOpen_ = true;
     containerOpenRequested_ = true;
     if (at != nullptr) openStoragePos_ = *at;
+    // ChestBlockEntity.signalOpenCount: a trapped chest tells its neighbours that it was opened (its signal is how many are open).
+    if (redstone_ && at != nullptr) redstone_->blockChanged((*at)[0], (*at)[1], (*at)[2]);
     if (!soundBase.empty()) playWorldSound(soundBase + ".open", SoundSource::Blocks, 0.5f, randomFloat() * 0.1f + 0.9f, &where);
 }
 

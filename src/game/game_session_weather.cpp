@@ -112,6 +112,12 @@ void GameSession::strikeLightning(int x, int y, int z) {
     playWorldSound("entity.lightning_bolt.impact", SoundSource::Weather, 2.0f, 1.0f, &at);
     playWorldSound("entity.lightning_bolt.thunder", SoundSource::Weather, 10.0f, 1.0f);  // (it carries: the game makes it a global sound)
     falcon::log::line("lightning struck %d %d %d\n", x, y, z);
+    // A rod that was the highest thing in the struck column takes the bolt's charge for eight ticks (LightningBolt.powerLightningRod: the
+    // block the bolt hit, if it is one), and the strike itself is a vibration a sculk sensor near it hears.
+    if (redstone_) {
+        redstone_->lightningStrike(x, y, z);
+        redstone_->vibrate(x, y, z, vibration::lightningStrike);
+    }
     // The fire: the block the bolt hit and a third of the eight round it, where the ground can hold a flame.
     if (physics_) {
         for (int dx = -1; dx <= 1; ++dx) {

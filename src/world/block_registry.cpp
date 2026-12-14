@@ -136,11 +136,13 @@ public:
 
 private:
     static std::uint8_t pushCode(const std::string& v) {
-        if (v == "DESTROY") return 1;
-        if (v == "BLOCK") return 2;
-        if (v == "IGNORE") return 3;
-        if (v == "PUSH_ONLY") return 4;
-        return 0;  // NORMAL / PUSH_PULL
+        // 26.3 exports PushReaction with its own names (PUSH_PULL, POPPED, IMMOVEABLE, PUSH); the names the enum had in the
+        // versions before it are kept here too, so an older export reads the same.
+        if (v == "POPPED" || v == "DESTROY") return 1;    // broken by a piston that moves into it (a torch, a rail, dust, water)
+        if (v == "IMMOVEABLE" || v == "BLOCK") return 2;  // never moved (obsidian, an anvil, a piston)
+        if (v == "IGNORE") return 3;                      // passed over, neither moved nor broken
+        if (v == "PUSH" || v == "PUSH_ONLY") return 4;    // pushed but not pulled (glazed terracotta)
+        return 0;                                         // PUSH_PULL / NORMAL
     }
     void beginState() {
         cur_ = StateInfo{};
@@ -269,7 +271,7 @@ private:
 
 // ---------------------------------------------------------------------------------------------------------------
 // The binary cache.
-constexpr char kCacheMagic[4] = {'F', 'B', 'R', '5'};  // (5: the states' map colours are kept too)
+constexpr char kCacheMagic[4] = {'F', 'B', 'R', '6'};  // (6: the states' push reaction is read from the game's own names, which older caches lost)
 
 struct Fingerprint {
     std::uint64_t size[4] = {};

@@ -246,6 +246,9 @@ struct MobsHost {
     std::function<void(int x, int y, int z, int& sky, int& block)> light;      // the light stored at a cell (the sky light as it is by day)
     // A block put down by a mob itself (a shorn sheep eats the grass it stands on); false when the world refused it.
     std::function<bool(int x, int y, int z, Block)> setBlock;
+    // A shot of the world's own (an arrow, a fireball) came to a block: the block, the face it struck (the six directions, see
+    // world/redstone.hpp), where it struck it, and whether it was an arrow. What a target block answers a hit with (TargetBlock.onProjectileHit).
+    std::function<void(int x, int y, int z, int face, double hitX, double hitY, double hitZ, bool arrow)> projectileHitBlock;
 };
 
 // What a tick knows about the world and the player.

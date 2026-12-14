@@ -67,10 +67,20 @@ void GameSession::beginSleep(int x, int y, int z) {
 }
 
 void GameSession::tickPlayer(double seconds, bool steering) {
+    // /tick rate: how many ticks a second the world runs at (the game's own fixed 20 until the command says otherwise).
+    const double tickSeconds = 1.0 / std::max(1.0, tickRate_);
     tickAccumulator_ += std::max(seconds, 0.0);
-    const int due = static_cast<int>(tickAccumulator_ / kTickSeconds);
-    tickAccumulator_ -= due * kTickSeconds;
-    partialTick_ = std::clamp(tickAccumulator_ / kTickSeconds, 0.0, 1.0);
+    int due = static_cast<int>(tickAccumulator_ / tickSeconds);
+    tickAccumulator_ -= due * tickSeconds;
+    partialTick_ = std::clamp(tickAccumulator_ / tickSeconds, 0.0, 1.0);
+    if (tickFrozen_) {
+        // /tick freeze: nothing of the world moves until /tick step runs the ticks it is told to. The real time that went by is dropped,
+        // so unfreezing does not let a frozen minute play out at once.
+        tickAccumulator_ = 0.0;
+        partialTick_ = 0.0;
+        due = std::min(tickSteps_, kMaxTicksPerFrame);
+        tickSteps_ -= due;
+    }
     if (due == 0) return;
     // A menu that does not stop the game (the inventory) takes the keys: no walking, no jumping, but the world goes on.
     const PlayerInput input = steering ? sampleInput() : PlayerInput{};
@@ -79,6 +89,15 @@ void GameSession::tickPlayer(double seconds, bool steering) {
     // client_tick_end, which goes out after every tick here).
     for (int i = 0; i < std::min(due, kMaxTicksPerFrame); ++i) {
         playerAgeTicks_ += 1.0;
+        if (spectateId_ >= 0) {  // /spectate: the camera rides on the mob, as SpectatorCamera's follow does
+            const Mob* watched = mobSim_ ? mobSim_->find(spectateId_) : nullptr;
+            if (watched == nullptr || watched->dead()) {
+                spectateId_ = -1;
+            } else {
+                player_.setPosition(watched->x, watched->eyeY() - Player::kEyeHeight, watched->z);
+                player_.vx = player_.vy = player_.vz = 0.0;
+            }
+        }
         if (sleeping_) {  // the player lies still while the clock and the world go on
             ++sleepTicks_;
             if (!sleepSpawnSet_ && sleepTicks_ >= 20) {
@@ -244,7 +263,9 @@ void GameSession::tickPlayer(double seconds, bool steering) {
         if (ready_ && !remote_) tickModEntities();  // (the entities a mod summoned: theirs to move, the world's to stop and to hurt)
         if (ready_ && !remote_) tickXpOrbs();
         if (ready_ && !remote_) tickTime();
+        if (ready_ && remote_) tickRemoteTime();
         if (ready_ && !remote_) tickWeather();
+        if (ready_ && remote_) tickWeatherSound();  // (the rain of a server is the server's to start; the sound the client keeps looping is its own)
         if (ready_ && !remote_) tickMobs();
         if (ready_ && !remote_) tickPortal();
         if (ready_ && !remote_) tickDragonFight();
@@ -449,6 +470,18 @@ void GameSession::tickTime() {
     timeFraction_ -= static_cast<double>(whole);
 }
 
+// The day of a world a server runs: the server sends where its clock stands (once a second, and on every change), and between two of those the day is
+// advanced here at the rate the server's clock runs at, so the sky moves every tick instead of once a second. The game rules are the server's, so only
+// what the server said is asked (timePaused_ is /time pause and a server clock that stands still, which set_time says with a rate of zero).
+void GameSession::tickRemoteTime() {
+    ++gameTime_;
+    if (timePaused_) return;
+    timeFraction_ += timeRate_;
+    const long long whole = static_cast<long long>(timeFraction_);
+    dayTime_ += whole;
+    timeFraction_ -= static_cast<double>(whole);
+}
+
 void GameSession::tickHud(double seconds) {
     hudTickAccumulator_ += std::max(seconds, 0.0);
     const int due = static_cast<int>(hudTickAccumulator_ / kTickSeconds);
@@ -519,6 +552,8 @@ void GameSession::footsteps(bool sneakKey) {
     const bool onFoot = (player_.onGround || (player_.sneaking && player_.y == player_.yo)) && !player_.isSwimming();
     if (onFoot) {
         stepClock_.played();
+        // A foot on a block is a game event of its own (Entity.walkOnBlock → GameEvent.STEP), which a sculk sensor hears and a warden does.
+        if (redstone_) redstone_->vibrate(bx, by, bz, vibration::step);
         if (player_.inWater) {  // WaterSwimSound, then the muffled step
             const float volume = std::min(1.0f, std::sqrt(static_cast<float>(player_.vx * player_.vx * 0.2 + player_.vy * player_.vy + player_.vz * player_.vz * 0.2)) * 0.4f);
             playWorldSound("entity.player.swim", SoundSource::Players, volume, 1.0f + (randomFloat() - randomFloat()) * 0.4f);
