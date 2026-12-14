@@ -28,8 +28,10 @@
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/features.hpp"
+#include "falcon/world/proto_window.hpp"
 #include "falcon/world/nether_decoration.hpp"
 #include "falcon/world/structures.hpp"
+#include "falcon/worldgen/beardifier.hpp"
 #include "falcon/worldgen/nether_carver.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/worldgen/underground.hpp"
@@ -65,6 +67,12 @@ namespace {
 std::string g_probeBlock;
 int g_probeChunk[2] = {0, 0};
 constexpr int kProbeEveryChunk = std::numeric_limits<int>::min();
+
+// --at <x>,<y>,<z>: one column, the game's block and Falcon's at every stage, top down. The first question to ask of one
+// difference that a whole decoration pass hangs on: which stage made our block, and what is under and over it.
+int g_atPos[3] = {0, 0, 0};
+bool g_at = false;
+int g_atRadius = 2;
 
 // --caves <cx>,<cz>: the caves the game has and Falcon does not, as the shapes they make. A carver's tunnel is a long,
 // thin, branching tube; a noise cave (the density function's cheese and spaghetti) is a rounded room of a different scale.
@@ -539,8 +547,8 @@ std::optional<Stage> attributeBlock(int vanillaName, const std::array<int, 5>& f
 
 class DimensionCompare {
 public:
-    DimensionCompare(const fs::path& dataRoot, const BlockRegistry& registry, std::int64_t seed, int dimension, Names& names, std::string& error)
-        : dataRoot_(dataRoot), registry_(registry), seed_(seed), dimension_(dimension), names_(names) {
+    DimensionCompare(const fs::path& dataRoot, const BlockRegistry& registry, std::int64_t seed, int dimension, Names& names, std::string& error, bool oldDecoration = false)
+        : dataRoot_(dataRoot), registry_(registry), seed_(seed), dimension_(dimension), oldDecoration_(oldDecoration), names_(names) {
         worldgen::GeneratorOptions options;
         if (dimension == 1) {
             options.noiseSettings = "minecraft:nether";
@@ -580,19 +588,25 @@ public:
         if (dimension == 0) {
             const worldgen::OverworldGenerator* self = generator_.get();
             auto carver = std::make_shared<const worldgen::Underground>(registry, seed);
-            generator_->setChunkStage([carver, self](std::vector<Block>& blocks, int chunkX, int chunkZ) { carver->apply(blocks, chunkX, chunkZ, *self); });
+            generator_->setChunkStage([carver, self](std::vector<Block>& blocks, int chunkX, int chunkZ, worldgen::Aquifer& aquifer) { carver->apply(blocks, chunkX, chunkZ, *self, aquifer); });
             stageKinds_ = {Stage::Terrain, Stage::Surface, Stage::Carver, Stage::Feature, Stage::Structure};
             features_ = Features::load(*generator_, registry, dataRoot, error);
             if (!features_) return;
+            window_ = std::make_unique<ProtoWindow>(*features_, *generator_);
             structures_ = std::make_unique<Structures>(dataRoot, *generator_, registry, seed, dimension);
+            // The structures' carved caverns are part of the density (Beardifier.forStructuresInChunk): the same hook the
+            // client's Decorator installs, here for the comparison's generator.
+            beardToken_ = worldgen::setBeardProvider([this](int cx, int cz) { return structures_->beardFor(cx, cz); });
         } else if (dimension == 1) {
             auto carver = std::make_shared<const worldgen::NetherCarver>(registry, seed);
-            generator_->setChunkStage([carver](std::vector<Block>& blocks, int chunkX, int chunkZ) { carver->apply(blocks, chunkX, chunkZ); });
+            generator_->setChunkStage([carver](std::vector<Block>& blocks, int chunkX, int chunkZ, worldgen::Aquifer&) { carver->apply(blocks, chunkX, chunkZ); });
             stageKinds_ = {Stage::Terrain, Stage::Surface, Stage::Carver, Stage::Decoration};
             decoration_ = std::make_unique<NetherDecorator>(*generator_, registry, seed, dimension, dataRoot);
+            if (decoration_->features() != nullptr) window_ = std::make_unique<ProtoWindow>(*decoration_->features(), *generator_);
         } else {
             stageKinds_ = {Stage::Terrain, Stage::Surface, Stage::Decoration};
             decoration_ = std::make_unique<NetherDecorator>(*generator_, registry, seed, dimension, dataRoot);
+            if (decoration_->features() != nullptr) window_ = std::make_unique<ProtoWindow>(*decoration_->features(), *generator_);
         }
         for (auto& buffer : stages_) buffer.assign(static_cast<std::size_t>(kWorldHeight) * 256, Block::Air);
         ready_ = true;
@@ -627,7 +641,10 @@ private:
     bool ready_ = false;
     std::unique_ptr<worldgen::OverworldGenerator> generator_;
     std::shared_ptr<const Features> features_;
+    std::unique_ptr<ProtoWindow> window_;  // the Overworld's: the chunks finished the way the client finishes them
+    bool oldDecoration_ = false;           // --old-decoration: the one-chunk model, for comparison (Features::decorate)
     std::unique_ptr<Structures> structures_;
+    int beardToken_ = 0;
     std::unique_ptr<NetherDecorator> decoration_;
     std::vector<Stage> stageKinds_;
     std::array<std::vector<Block>, 5> stages_;  // fill, surface, carver, features, buildings (see stageKinds_)
@@ -679,16 +696,44 @@ void DimensionCompare::makeStages(int cx, int cz) {
     };
     if (dimension_ == 0) {
         copyChunk(*carved, stages_[2]);
-        Chunk featured = *carved;
-        features_->decorate(featured, cx, cz, extras);
-        copyChunk(featured, stages_[3]);
-        Chunk built = featured;
+        // The game's own decoration model (world/proto_window.hpp): the chunk's features run once, into the eight chunks
+        // around it, and the chunk is its terrain plus the nine passes that cover it. This is what the client makes, so it is
+        // what is compared with the server's chunk.
+        std::shared_ptr<Chunk> featured;
+        if (oldDecoration_ && features_) {
+            // The one-chunk model this client used before (Features::decorate), for comparing the two against the server.
+            auto legacy = std::make_shared<Chunk>(*carved);
+            features_->decorate(*legacy, cx, cz, extras);
+            featured = std::move(legacy);
+        } else if (window_) {
+            for (const ProtoWindow::Finished& finished : window_->finish({cx, cz})) {
+                if (finished.pos.x == cx && finished.pos.z == cz) featured = finished.chunk;
+            }
+        }
+        Chunk fallback;  // (no feature table: terrain only)
+        const Chunk& plants = featured ? *featured : fallback;
+        copyChunk(plants, stages_[3]);
+        Chunk built = plants;
         structures_->decorate(built, cx, cz);
         copyChunk(built, stages_[4]);
     } else {
         copyChunk(*carved, stages_[static_cast<std::size_t>(stageKinds_.size() - 2)]);
         Chunk decorated = *carved;
-        decoration_->decorate(decorated, cx, cz, extras);
+        // The Nether and the End are finished the way the client finishes them too: the game's model (the chunk's features run
+        // once, into the eight around it) and then the dimension's buildings on the chunk they belong to. --old-decoration
+        // still runs the one-chunk path, to judge the two models against the server.
+        std::shared_ptr<Chunk> featured;
+        if (!oldDecoration_ && window_) {
+            for (const ProtoWindow::Finished& finished : window_->finish({cx, cz})) {
+                if (finished.pos.x == cx && finished.pos.z == cz) featured = finished.chunk;
+            }
+        }
+        if (featured) {
+            decorated = *featured;
+            decoration_->build(decorated, cx, cz);
+        } else {
+            decoration_->decorate(decorated, cx, cz, extras);
+        }
         copyChunk(decorated, stages_[stageKinds_.size() - 1]);
     }
 }
@@ -801,6 +846,12 @@ void DimensionCompare::compareChunk(int cx, int cz, const VanillaChunk& vanilla,
                         if (v) { vlo[k] = std::min(vlo[k], pos[static_cast<std::size_t>(k)]); vhi[k] = std::max(vhi[k], pos[static_cast<std::size_t>(k)]); vsum[k] += pos[static_cast<std::size_t>(k)]; }
                         if (f) { flo[k] = std::min(flo[k], pos[static_cast<std::size_t>(k)]); fhi[k] = std::max(fhi[k], pos[static_cast<std::size_t>(k)]); fsum[k] += pos[static_cast<std::size_t>(k)]; }
                     }
+                    // FALCON_PROBE_LIST=1: every position, side by side (a scratch aid for reading one tree's crown or one
+                    // tree decorator's litter out of both worlds).
+                    static const bool listEach = std::getenv("FALCON_PROBE_LIST") != nullptr;
+                    if (listEach && (v || f)) {
+                        std::printf("[probe]   %d,%d,%d  %s%s\n", pos[0], pos[1], pos[2], v ? "game" : "----", f ? " falcon" : "");
+                    }
                 }
             }
             vc += yv;
@@ -817,6 +868,32 @@ void DimensionCompare::compareChunk(int cx, int cz, const VanillaChunk& vanilla,
             }
             if (fc > 0) {
                 std::printf("[probe]   Falcon   x %d..%d y %d..%d z %d..%d, centre %.1f,%.1f,%.1f\n", flo[0], fhi[0], flo[1], fhi[1], flo[2], fhi[2], fsum[0] / fc, fsum[1] / fc, fsum[2] / fc);
+            }
+        }
+    }
+    if (g_at && (g_atPos[0] >> 4) == cx && (g_atPos[2] >> 4) == cz) {
+        // One column and the ring around it, the game's block on the left and Falcon's at each stage on the right: the
+        // stages are named, so "the surface put it there" and "the carver took it away" read off the same lines.
+        const int lx = g_atPos[0] & 15, lz = g_atPos[2] & 15;
+        std::printf("\n[at] chunk %d,%d, column x %d z %d; the game's block, then Falcon's at each stage (%s):\n", cx, cz, g_atPos[0], g_atPos[2],
+                    stageKinds_.size() == 5 ? "fill, surface, carved, features, structures" : "fill, surface, carved, decoration");
+        for (int y = g_atPos[1] + g_atRadius; y >= g_atPos[1] - g_atRadius; --y) {
+            if (y < minY_ || y >= minY_ + height_) continue;
+            const std::size_t at = static_cast<std::size_t>(y - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>(lx + 16 * lz);
+            std::printf("[at] y %4d  game %-22s", y, names_.text(names_.of(vanilla.blocks[at])).c_str());
+            for (int k = 0; k < n; ++k) std::printf(" %s %s", stageName(stageKinds_[static_cast<std::size_t>(k)]),
+                                                     names_.text(names_.of(stages_[static_cast<std::size_t>(k)][at])).c_str());
+            std::printf("\n");
+        }
+        // The same ring one y down (the block the decoration read): x-1..x+1, z-1..z+1.
+        std::printf("[at] the ring around (%d,%d,%d), the game above / Falcon's final below:\n", g_atPos[0], g_atPos[1], g_atPos[2]);
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int wx = g_atPos[0] + dx, wz = g_atPos[2] + dz;
+                if ((wx >> 4) != cx || (wz >> 4) != cz) continue;
+                const std::size_t at = static_cast<std::size_t>(g_atPos[1] - kMinY) + static_cast<std::size_t>(kWorldHeight) * static_cast<std::size_t>((wx & 15) + 16 * (wz & 15));
+                std::printf("[at]   %d,%d,%d  game %-22s Falcon %s\n", wx, g_atPos[1], wz, names_.text(names_.of(vanilla.blocks[at])).c_str(),
+                            names_.text(names_.of(finalStage[at])).c_str());
             }
         }
     }
@@ -1032,6 +1109,7 @@ int main(int argc, char** argv) {
     fs::path world, dataDir, csvPath;
     std::optional<std::int64_t> seedArg;
     int dimensionChoice = -1;  // -1 all
+    bool oldDecoration = false;  // --old-decoration
     std::size_t top = 25, limit = 0;
     std::optional<std::array<int, 4>> rect;
     for (int i = 1; i < argc; ++i) {
@@ -1049,7 +1127,8 @@ int main(int argc, char** argv) {
             else if (d == "end" || d == "the_end" || d == "2") dimensionChoice = 2;
             else if (d != "all") { std::fprintf(stderr, "unknown dimension '%s'\n", d.c_str()); return 2; }
             else dimensionChoice = -1;
-        } else if (a == "--rect" && i + 1 < argc) {
+        } else if (a == "--old-decoration") oldDecoration = true;
+        else if (a == "--rect" && i + 1 < argc) {
             std::array<int, 4> r{};
             if (std::sscanf(argv[++i], "%d,%d,%d,%d", &r[0], &r[1], &r[2], &r[3]) != 4) { std::fputs("--rect wants x1,z1,x2,z2\n", stderr); return 2; }
             rect = r;
@@ -1059,6 +1138,9 @@ int main(int argc, char** argv) {
             if (std::sscanf(argv[++i], "%95[^,],%d,%31s", name, &g_probeChunk[0], zArg) != 3) { std::fputs("--probe wants <block>,<cx>,<cz|*>\n", stderr); return 2; }
             g_probeChunk[1] = zArg[0] == '*' ? kProbeEveryChunk : std::atoi(zArg);
             g_probeBlock = name;
+        } else if (a == "--at" && i + 1 < argc) {
+            if (std::sscanf(argv[++i], "%d,%d,%d", &g_atPos[0], &g_atPos[1], &g_atPos[2]) != 3) { std::fputs("--at wants x,y,z\n", stderr); return 2; }
+            g_at = true;
         } else if (a == "--caves" && i + 1 < argc) {
             if (std::sscanf(argv[++i], "%d,%d", &g_caveChunk[0], &g_caveChunk[1]) != 2) { std::fputs("--caves wants <cx>,<cz>\n", stderr); return 2; }
             g_caves = true;
@@ -1066,9 +1148,10 @@ int main(int argc, char** argv) {
             std::printf(
                 "falcon_terrain_compare --world <world folder> --seed <n> [--dimension overworld|nether|end|all]\n"
                 "                       [--data <dir>] [--csv <file>] [--top N] [--limit N] [--rect x1,z1,x2,z2]\n"
-                "                       [--probe <block>,<cx>,<cz>]\n\n"
+                "                       [--probe <block>,<cx>,<cz>] [--caves <cx>,<cz>] [--at x,y,z]\n\n"
                 "Compares the chunks the game wrote (tools/terrain/gen_reference.ps1) with Falcon's, block for block,\n"
-                "and attributes every difference to the stage of the generator that made it.\n");
+                "and attributes every difference to the stage of the generator that made it. --at prints one column\n"
+                "(and the ring round it) as the game has it next to what each of Falcon's stages left there.\n");
             return 0;
         } else {
             std::fprintf(stderr, "unknown argument '%s' (try --help)\n", a.c_str());
@@ -1117,7 +1200,7 @@ int main(int argc, char** argv) {
             continue;
         }
         std::string dimError;
-        DimensionCompare compare(dataDir, *registry, *worldSeed, dimension, names, dimError);
+        DimensionCompare compare(dataDir, *registry, *worldSeed, dimension, names, dimError, oldDecoration);
         if (!compare.ready()) {
             std::fprintf(stderr, "[compare] %s generator: %s\n", dimension == 0 ? "overworld" : (dimension == 1 ? "nether" : "end"), dimError.c_str());
             continue;

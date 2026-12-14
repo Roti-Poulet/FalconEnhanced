@@ -37,6 +37,9 @@ namespace jvm {
 struct WorldSubmit;
 }
 
+class ProtoWindow;  // world/proto_window.hpp: the chunk pipeline that finishes a chunk with its neighbours' decoration
+class Features;     // world/features.hpp: the placed features the window runs
+
 // Where the player's eyes are and what they look at.
 struct Camera {
     double x = 0.0;
@@ -125,6 +128,10 @@ public:
         std::shared_ptr<const worldgen::OverworldGenerator> generator;
         std::shared_ptr<const Decorator> decorator;  // (the Overworld's: what the LODs read the trees from)
         std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate;  // what finishes a chunk after its terrain (null: the decorator's)
+        // The window's decoration for this dimension (world/proto_window.hpp): its feature table, and the buildings that go
+        // on a finished chunk (null: the chunks are decorated the old one-chunk way by `decorate`, or by the decorator).
+        std::shared_ptr<const Features> features;
+        std::function<void(Chunk&, int, int)> build;
         std::shared_ptr<WorldEdits> edits;
         bool skylight = true;
         bool lods = false;  // levels of detail beyond the chunks (only the Overworld has them)
@@ -439,6 +446,15 @@ private:
     std::shared_ptr<const worldgen::OverworldGenerator> overworld_;
     std::shared_ptr<WorldEdits> edits_;            // what the player changed (see setEdits)
     std::shared_ptr<const Decorator> decorator_;  // trees, plants and snow on the generated terrain (null without the generator)
+    // The proto-chunks the Overworld's chunks are finished through (world/proto_window.hpp): one decoration pass a chunk,
+    // writing into the eight chunks around it, instead of the nine the one-chunk path runs. Null when there is no feature
+    // table for this dimension.
+    std::unique_ptr<ProtoWindow> pipeline_;
+    std::shared_ptr<const Features> pipelineFeatures_;  // the table it runs (see DimensionWorld::features)
+    std::function<void(Chunk&, int, int)> build_;       // the buildings of a finished chunk (see DimensionWorld::build)
+    void resetPipeline();
+    long pipelineJobs_[2] = {0, 0};        // (the last counters folded into the stage timers: terrain, decoration)
+    double pipelineMillis_[2] = {0.0, 0.0};
     bool skylight_ = true;                        // false in the Nether
     std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate_;  // another dimension's decoration (see enterDimension)
     float envFogStart_ = 1.0e9f, envFogEnd_ = 2.0e9f;
@@ -534,6 +550,10 @@ private:
     // summary is kept by the LOD store. Fill radius in chunks, 0: off (GameOptions::lodRealRadius).
     std::unordered_set<ChunkPos, ChunkPosHash> lodFill_;
     std::atomic<int> lodFillRadius_{0};
+    // The tiles of the fill that were handed out (a tile is kFillTile x kFillTile chunks, made by one job through a window
+    // of its own; see the fill pass in update()). A tile is asked for once: what it makes is in the LOD store afterwards.
+    std::unordered_set<ChunkPos, ChunkPosHash> lodFillTiles_;
+    std::atomic<int> lodFillTileJobs_{0};  // (the tiles being made now: the fill only hands out a few at a time)
     // The world's LOD columns on disk (world/lod_store.hpp): the fill writes what it makes here and reads it back next
     // time, so a place is generated once.
     world::LodStore lodStore_;
@@ -571,6 +591,12 @@ private:
         stageNanos_[stage] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - since).count();
         ++stageJobs_[stage];
     }
+    void addStageMilliseconds(Stage stage, double milliseconds, long jobs) {
+        stageNanos_[stage] += static_cast<std::int64_t>(milliseconds * 1.0e6);
+        stageJobs_[stage] += jobs;
+    }
+    // The chunk pipeline's own counters (world/proto_window.hpp) into the stage timers: called once a frame on the main thread.
+    void collectPipelineStats();
     float brightness_ = 0.5f;
     bool smoothLighting_ = true;
     bool cutoutLeaves_ = true;

@@ -220,9 +220,10 @@ void CreativeInventory::slotClicked(const SlotView* view, int slotId, int button
                 carried.shrink(1);
             }
         } else {
-            // A click on an item with an empty cursor: the left button takes a full stack, the right one a single item (CreativeModeInventoryScreen:
-            // the grid's slots hold nothing, a click on one puts its item on the cursor).
-            const int count = button == 0 ? slotItem.maxStackSize() : 1;
+            // A click on an item with an empty cursor: one item, and a full stack only with shift held (or with the middle
+            // button, which clones a full stack). The game hands out a full stack for any left click; that is not what a player
+            // building by hand wants from a picker, and this screen is the one place Falcon does it differently on purpose.
+            const int count = hasShift ? slotItem.maxStackSize() : 1;
             menu.setCarried(slotItem.copyWithCount(count));
         }
         return;

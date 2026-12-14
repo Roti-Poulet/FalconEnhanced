@@ -7,6 +7,8 @@
 #include "falcon/assets/resource_manager.hpp"
 #include "falcon/world/block_outlines.hpp"
 #include "falcon/world/block_position.hpp"
+#include "falcon/world/proto_window.hpp"
+#include "falcon/worldgen/java_math.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -311,6 +313,15 @@ const std::vector<Offset>& offsetsByDistance() {
     return offsets;
 }
 
+// The LOD fill asks for chunks in tiles of this many a side, and only a few tiles are being made at a time. A tile of 8 x 8
+// is finished inside a 12 x 12 window of terrain: 2.25 terrains and 1.56 decoration passes a chunk, where a chunk asked for on
+// its own out of a cold window would cost 25 terrains. A smaller tile wastes more terrain (a 4 x 4 tile needs 4 a chunk), a
+// bigger one costs memory: 18 x 18 proto-chunks for 16 x 16, some 40 MB in one job. A window is about 15 MB, so four tiles in
+// flight are 60 MB of the process; the fill is the last work the pool does, but a tile that has started is not given up, and
+// the other workers are the player's.
+constexpr int kFillTile = 8;
+constexpr int kFillTileJobs = 4;
+
 }  // namespace
 
 namespace {
@@ -380,7 +391,14 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
     celestialImage_ = makeCelestialAtlas(models.resources());
     celestial_ = Texture2D(celestialImage_, FilterMode::Nearest);
     sprites_.init();
-    // The game's own cloud picture: 256 by 256 texels, 12 blocks to a texel, so the layer repeats every 3072 blocks. Its alpha says which cells are cloud
+    // The Overworld decorates through the window (world/proto_window.hpp): its feature table, and the buildings as the last
+    // step of a chunk.
+    if (decorator_) {
+        pipelineFeatures_ = decorator_->featureTable();
+        const std::shared_ptr<const Decorator> decorator = decorator_;
+        build_ = [decorator](Chunk& chunk, int chunkX, int chunkZ) { decorator->build(chunk, chunkX, chunkZ); };
+    }
+    resetPipeline();  // (the Overworld's chunk pipeline: the decorator's feature table over this generator)    // The game's own cloud picture: 256 by 256 texels, 12 blocks to a texel, so the layer repeats every 3072 blocks. Its alpha says which cells are cloud
     // (CloudRenderer.isCellEmpty: under 10 is not); the cells are kept for the mesh, and a white texel is the plain face colour.
     if (const auto bytes = models.resources().readBytes(ResourceLocation("minecraft", "textures/environment/clouds.png"))) {
         if (auto image = decodePng(*bytes); image && !image->empty()) {
@@ -754,6 +772,30 @@ bool WorldRenderer::neighborsLoaded(ChunkPos pos) const {
     return true;
 }
 
+void WorldRenderer::resetPipeline() {
+    pipeline_.reset();
+    if (overworld_ && pipelineFeatures_) pipeline_ = std::make_unique<ProtoWindow>(*pipelineFeatures_, *overworld_);
+    pipelineJobs_[0] = pipelineJobs_[1] = 0;
+    pipelineMillis_[0] = pipelineMillis_[1] = 0.0;
+}
+
+// The pipeline keeps its own per-stage counters (which worker did the generation, and which the pass); the debug screen and
+// the load log read the renderer's stage timers, so they are folded in here, once a frame, on the main thread.
+void WorldRenderer::collectPipelineStats() {
+    if (!pipeline_) return;
+    const ProtoWindow::Stats stats = pipeline_->stats();
+    const long jobs[2] = {stats.terrainJobs, stats.passJobs};
+    const double millis[2] = {stats.terrainMs, stats.passMs};
+    for (int i = 0; i < 2; ++i) {
+        const long newJobs = jobs[i] - pipelineJobs_[i];
+        const double newMs = millis[i] - pipelineMillis_[i];
+        if (newJobs <= 0) continue;
+        pipelineJobs_[i] = jobs[i];
+        pipelineMillis_[i] = millis[i];
+        addStageMilliseconds(i == 0 ? kStageTerrain : kStageDecorate, newMs, newJobs);
+    }
+}
+
 void WorldRenderer::requestChunk(ChunkPos pos, float priority, bool forTheLods) {
     chunkRequested_.insert(pos);
     ++generating_;
@@ -765,9 +807,50 @@ void WorldRenderer::requestChunk(ChunkPos pos, float priority, bool forTheLods) 
         const int dz = pos.z - playerChunkZ_.load();
         const int far = wantedRadius_.load() + 3;
         const int fillFar = fillRadius + 2;
+        // What a chunk done by the pipeline hands back: the blocks as they will be (the player's edits put back, the LOD
+        // summary for the far pictures), into the list the main thread drains.
+        const auto publish = [this](ChunkPos at, std::shared_ptr<Chunk> finished) {
+            if (!finished) return;
+            if (edits_) edits_->applyTo(at, *finished);  // what the player changed here comes back (a chunk from the cache has it already)
+            ChunkResult result{at, std::move(finished), nullptr};
+            // The compact real surface for the hybrid LODs, made here where the chunk's sections are hot and private. No
+            // chunk is generated again for it, and nothing of the main thread's Level is read.
+            if (result.chunk && lodRealWanted_.load()) {
+                result.summary = std::make_shared<worldgen::LodChunkSummary>(
+                    worldgen::buildLodChunkSummary(*result.chunk, at, static_cast<std::uint32_t>(++gLodRealVersion)));
+            }
+            std::lock_guard<std::mutex> lock(resultsMutex_);
+            chunkResults_.push_back(std::move(result));
+        };
+        bool published = false;
         if (dx * dx + dz * dz <= far * far || inZoom(pos, true) || (forTheLods && dx * dx + dz * dz <= fillFar * fillFar)) {  // else: the player moved on
+            const bool pipeline = overworld_ && pipeline_ && !forTheLods;
             if (std::shared_ptr<Chunk> cached = chunkCache_.take(pos)) {
                 chunk = std::move(cached);  // it was here before: its blocks (and anything the player changed) come back from the small copy
+                publish(pos, std::move(chunk));
+                published = true;
+            } else if (pipeline) {
+                // The game's own model (world/proto_window.hpp): this chunk's features run once, into the eight chunks
+                // around it, and it is finished when the nine around it have run. The job hands back every chunk that became
+                // finished, which is this one and usually a few of the neighbours it needed.
+                const auto wanted = [this, pos] {
+                    const int ox = pos.x - playerChunkX_.load();
+                    const int oz = pos.z - playerChunkZ_.load();
+                    const int reach = wantedRadius_.load() + 3;
+                    return ox * ox + oz * oz <= reach * reach || inZoom(pos, true);
+                };
+                std::vector<ProtoWindow::Finished> finished = pipeline_->finish(pos, wanted);
+                bool gotPos = false;
+                for (ProtoWindow::Finished& f : finished) {
+                    if (f.pos == pos) gotPos = true;
+                    // The buildings last, on the chunk they belong to (a pyramid clears the grass and trees where it stands).
+                    // Every chunk is handed out once, so this is the one place they are drawn.
+                    if (build_) build_(*f.chunk, f.pos.x, f.pos.z);
+                    publish(f.pos, std::move(f.chunk));
+                }
+                // (a chunk another job's passes finished comes back here too; if this one was finished elsewhere instead, the
+                // null result below lets the main thread ask again, which then costs a handful of blocks, not a chunk)
+                published = gotPos;
             } else if (overworld_) {
                 worldgen::ChunkExtras extras;
                 auto started = std::chrono::steady_clock::now();
@@ -780,19 +863,16 @@ void WorldRenderer::requestChunk(ChunkPos pos, float priority, bool forTheLods) 
                 auto grid = std::make_shared<BiomeGrid>();
                 std::copy(extras.biomes.ids.begin(), extras.biomes.ids.end(), grid->ids.begin());
                 chunk->biomes = std::move(grid);
+                publish(pos, std::move(chunk));
+                published = true;
             } else {
                 chunk = generator_.generate(pos.x, pos.z);
+                publish(pos, std::move(chunk));
+                published = true;
             }
-            if (edits_ && chunk) edits_->applyTo(pos, *chunk);  // what the player changed here comes back (a chunk from the cache has it already)
         }
-        ChunkResult result{pos, std::move(chunk), nullptr};
-        // The compact real surface for the hybrid LODs, made here where the chunk's sections are hot and private. No
-        // chunk is generated again for it, and nothing of the main thread's Level is read.
-        if (result.chunk && lodRealWanted_.load()) {
-            result.summary = std::make_shared<worldgen::LodChunkSummary>(
-                worldgen::buildLodChunkSummary(*result.chunk, pos, static_cast<std::uint32_t>(++gLodRealVersion)));
-        }
-        {
+        if (!published) {  // dropped (the player went elsewhere), or finished by another job's passes already
+            ChunkResult result{pos, nullptr, nullptr};
             std::lock_guard<std::mutex> lock(resultsMutex_);
             chunkResults_.push_back(std::move(result));
         }
@@ -1219,14 +1299,17 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         if (dx * dx + dz * dz <= stream * stream || inZoom(r.pos, true)) {
             lodFill_.erase(r.pos);
             acceptChunk(r.pos, std::move(r.chunk), std::move(r.summary));
-        } else if (lodFill_.erase(r.pos) > 0 && r.summary && lod_ != nullptr) {
-            // Made for the LODs only: its pictures are resolved (a worker must not touch BlockModels) and the summary goes
+        } else if (lodFill_.erase(r.pos) > 0 && r.summary && lod_ != nullptr) {            // Made for the LODs only: its pictures are resolved (a worker must not touch BlockModels) and the summary goes
             // straight to the LOD store, which keeps it and trims it by distance. The chunk itself is dropped here, and the
             // summary is also written to the world's LOD folder, so this chunk is never generated for the LODs again.
             ++fillDone;
             resolveLodLayers(*r.summary, models_);
             lodStore_.write(r.pos, r.summary);  // (before the move: the store keeps the newest copy of the same bytes)
             lod_->submitRealChunk(r.pos, std::shared_ptr<const worldgen::LodChunkSummary>(std::move(r.summary)));
+        } else if (pipeline_) {
+            // Out of reach now: the chunk goes, and the pipeline may build it again if the player comes back (its terrain and
+            // the passes around it are probably still in the window, so that costs a handful of blocks, not a chunk).
+            pipeline_->forget(r.pos);
         }
     }
 
@@ -1323,27 +1406,36 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
             }
         }
         chunkCache_.trim({pcx, pcz});
+        // The proto-chunks the decoration no longer reaches: the finished ring is R + 3, its passes run on R + 4, and those
+        // need terrain on R + 5, so the window keeps a little more than the chunks themselves.
+        if (pipeline_) pipeline_->evict({pcx, pcz}, streamRadius(renderDistance) + 3);
         refreshLeafDetail();
     }
     // LOD fill (FALCON_LOD_FILL=n, an experiment): the LODs' columns beyond the chunks that are loaded come from the real
     // generator too. Each chunk is generated by the same workers (so a column here is exactly the column the chunk will have
     // when the player walks up to it), only its compact summary is kept, and the chunk is dropped. Asked for after every
     // real chunk, a bounded number a frame, so the ring the player needs always comes first.
+    //
+    // The fill asks for a whole TILE of chunks at a time (kFillTile x kFillTile), made by one job: a chunk is finished inside a
+    // 5 x 5 window of terrain, so asking for them one at a time would make 25 terrains a chunk where a tile makes 2.25 (and
+    // 1.56 passes). The window a tile needs is 12 x 12 chunks -- some 10 to 20 MB -- and it belongs to the job: the window of
+    // the chunks round the player (which is evicted by distance from the player) cannot hold a disk of r = 48 chunks, which
+    // would be 7,200 proto-chunks of 100 MB and more.
     {
         const int fillRadius = lodFillRadius_.load();
         if (fillRadius > 0 && lod_ != nullptr && lodSettings_.enabled && !remote_) {
             const int generateRadius = streamRadius(renderDistance);
+            // A tile needs a window of its own, so the fill only tiles when the game's model is available; without the feature
+            // table a chunk is made on its own, the old way (requestChunk's `forTheLods`).
+            const std::shared_ptr<const Features> features = pipelineFeatures_;
+            const std::shared_ptr<const worldgen::OverworldGenerator> generator = overworld_;
+            const bool tiled = features != nullptr && generator != nullptr;
             int asked = 0, read = 0;
-            for (const Offset& o : offsetsByDistance()) {
-                if (o.d2 > fillRadius * fillRadius) break;
-                if (o.d2 <= generateRadius * generateRadius) continue;  // those are made for real above
-                const ChunkPos pos{pcx + o.dx, pcz + o.dz};
-                if (level_.chunk(pos) != nullptr || chunkRequested_.contains(pos)) continue;
-                if (lod_->hasRealChunk(pos)) continue;  // its columns are already in the LOD store
-                // A previous visit made these columns already (world/lod_store.hpp). The store is read a region at a time
-                // (256 chunks, one file): a chunk-at-a-time read costs an open and an index parse each, and the fill asks for
-                // hundreds a second. What a region holds goes into the LOD store, so its chunks are then like any other real
-                // one and are not made again; what it does not hold is generated below.
+            // Whether the fill wants this chunk, and the store's part of it: a region is read whole the first time one of its
+            // chunks is asked for, and what it holds goes into the LOD store, so those chunks are not made again.
+            const auto wantedFillChunk = [&](const ChunkPos& pos) {
+                if (level_.chunk(pos) != nullptr || chunkRequested_.contains(pos)) return false;
+                if (lod_->hasRealChunk(pos)) return false;  // its columns are already in the LOD store
                 const auto [regionX, regionZ] = world::LodStore::regionOfChunk(pos);
                 const long long regionKey = (static_cast<long long>(regionX) << 32) | static_cast<unsigned int>(regionZ);
                 if (lodRegionsRead_.insert(regionKey).second) {
@@ -1355,11 +1447,79 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
                         ++read;
                     }
                 }
-                if (lod_->hasRealChunk(pos)) continue;  // it came with its region
-                lodFill_.insert(pos);
-                requestChunk(pos, static_cast<float>(o.d2) + 1.0e6f, true);
-                ++asked;
-                if (asked >= 48) break;  // (a frame's worth of chunk making; the rest next frame)
+                return !lod_->hasRealChunk(pos);  // (false: it came with its region)
+            };
+            for (const Offset& o : offsetsByDistance()) {
+                if (o.d2 > fillRadius * fillRadius) break;
+                if (o.d2 <= generateRadius * generateRadius) continue;  // those are made for real above
+                const ChunkPos pos{pcx + o.dx, pcz + o.dz};
+                if (!tiled) {  // (no window: one chunk at a time, as the fill has always done)
+                    if (!wantedFillChunk(pos)) continue;
+                    lodFill_.insert(pos);
+                    requestChunk(pos, static_cast<float>(o.d2) + 1.0e6f, true);
+                    ++asked;
+                    if (asked >= 48) break;  // (a frame's worth of chunk making; the rest next frame)
+                    continue;
+                }
+                const ChunkPos tile{worldgen::floorDiv(pos.x, kFillTile), worldgen::floorDiv(pos.z, kFillTile)};
+                if (lodFillTiles_.contains(tile)) continue;  // its job was handed out already (or is under way)
+                if (!wantedFillChunk(pos)) continue;         // (the tile is not worth opening yet: ask for it when it is)
+                if (lodFillTileJobs_.load() >= kFillTileJobs) break;  // (the workers have enough of the fill's work for now)
+                // The chunks of that tile the fill wants, in the order they will be made (row by row, so the window slides
+                // over the tile and each terrain is made once).
+                std::vector<ChunkPos> positions;
+                for (int tz = 0; tz < kFillTile; ++tz) {
+                    for (int tx = 0; tx < kFillTile; ++tx) {
+                        const ChunkPos at{tile.x * kFillTile + tx, tile.z * kFillTile + tz};
+                        const int ax = at.x - pcx, az = at.z - pcz;
+                        if (ax * ax + az * az <= generateRadius * generateRadius) continue;  // made for real, above
+                        if (lodFill_.contains(at)) continue;                                 // another tile asked for it
+                        if (!wantedFillChunk(at)) continue;
+                        positions.push_back(at);
+                    }
+                }
+                if (positions.empty()) continue;  // (not marked: the next frame may want it)
+                lodFillTiles_.insert(tile);
+                for (const ChunkPos& at : positions) {
+                    lodFill_.insert(at);
+                    chunkRequested_.insert(at);  // (so the real pass does not ask for it too)
+                }
+                asked += static_cast<int>(positions.size());
+                ++lodFillTileJobs_;
+                ++generating_;
+                const auto build = build_;
+                pool_.submit(static_cast<float>(o.d2) + 1.0e6f, [this, positions = std::move(positions), features, generator, build] {
+                    // This tile's own window, thrown away with the job: its terrain and its passes are the tile's alone.
+                    ProtoWindow window(*features, *generator);
+                    std::vector<std::shared_ptr<Chunk>> made(positions.size());
+                    std::unordered_map<ChunkPos, std::size_t, ChunkPosHash> wanted;
+                    for (std::size_t i = 0; i < positions.size(); ++i) wanted.emplace(positions[i], i);
+                    for (const ChunkPos& at : positions) {
+                        // (finish() also hands back the ring around the tile: chunks another tile asks for, made here only
+                        // because the passes need their terrain)
+                        for (ProtoWindow::Finished& f : window.finish(at)) {
+                            const auto slot = wanted.find(f.pos);
+                            if (slot != wanted.end()) made[slot->second] = std::move(f.chunk);
+                        }
+                    }
+                    std::lock_guard<std::mutex> lock(resultsMutex_);
+                    for (std::size_t i = 0; i < positions.size(); ++i) {
+                        if (!made[i]) {  // (not finished after all: the main thread lets the fill ask for it again)
+                            chunkResults_.push_back(ChunkResult{positions[i], nullptr, nullptr});
+                            continue;
+                        }
+                        if (build) build(*made[i], positions[i].x, positions[i].z);  // the buildings, as every other chunk
+                        if (edits_) edits_->applyTo(positions[i], *made[i]);
+                        std::shared_ptr<worldgen::LodChunkSummary> summary;
+                        if (lodRealWanted_.load()) {
+                            summary = std::make_shared<worldgen::LodChunkSummary>(
+                                worldgen::buildLodChunkSummary(*made[i], positions[i], static_cast<std::uint32_t>(++gLodRealVersion)));
+                        }
+                        chunkResults_.push_back(ChunkResult{positions[i], std::move(made[i]), std::move(summary)});
+                    }
+                    --generating_;
+                    --lodFillTileJobs_;
+                });
             }
             // How fast the fill goes: the chunks are made by the same workers (behind every real chunk), so this is the
             // machine's own rate; the store's share is a file read a chunk. Printed every few seconds and once at the end.
@@ -1419,6 +1579,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     stats_.textureBytes = models_.gpuBytes();
     stats_.jobsWaiting = static_cast<int>(pool_.waiting());
     stats_.jobsInFlight = generating_.load() + meshing_.load() + lighting_.load();
+    collectPipelineStats();  // (the pipeline does its own terrain and passes: its counters are the stage timers')
     const auto stage = [this](Stage s) { return RenderStats::StageTime{static_cast<double>(stageNanos_[s].load()) / 1.0e6, stageJobs_[s].load()}; };
     stats_.terrainTime = stage(kStageTerrain);
     stats_.decorateTime = stage(kStageDecorate);
@@ -1465,6 +1626,10 @@ void WorldRenderer::enterDimension(DimensionWorld world) {
         level_.removeChunk(pos);
     }
     chunkRequested_.clear();
+    // The fill's tiles go with the jobs that were making them (cleared above), so their counter must not keep the next
+    // dimension's fill from starting.
+    lodFillTiles_.clear();
+    lodFillTileJobs_ = 0;
     lightRequested_.clear();
     lightStamps_.clear();
     editStamps_.clear();
@@ -1481,6 +1646,9 @@ void WorldRenderer::enterDimension(DimensionWorld world) {
     overworld_ = std::move(world.generator);
     decorator_ = std::move(world.decorator);
     decorate_ = std::move(world.decorate);
+    pipelineFeatures_ = std::move(world.features);
+    build_ = std::move(world.build);
+    resetPipeline();  // (this dimension's proto-chunks; the workers were stopped above)
     edits_ = std::move(world.edits);
     skylight_ = world.skylight;
     lodsAllowed_ = world.lods;

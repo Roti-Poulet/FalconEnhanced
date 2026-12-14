@@ -108,7 +108,7 @@ std::string minecraftScreenClass(const char* mangled) {
 
 namespace {
 
-constexpr const char* kGameVersion = "26.3";
+constexpr const char* kGameVersion = "26.4";
 
 bool saveFrame(const std::filesystem::path& file, int width, int height) {
     std::vector<unsigned char> pixels(static_cast<std::size_t>(width) *
@@ -807,6 +807,7 @@ int Client::run() {
     std::vector<ScriptedKey> scriptedKeys = options_.keys;
     std::vector<ScriptedPacks> scriptedPacks = options_.packs;
     std::vector<ScriptedHurt> scriptedHurts = options_.hurts;
+    std::vector<std::pair<std::string, double>> scriptedCommands = options_.commands;  // --command TEXT@S: a chat command, run once the world is open
     std::vector<std::pair<int, double>> scriptedDistances = options_.renderDistances;
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
@@ -1159,6 +1160,13 @@ int Client::run() {
                 }
             }
         }
+        for (auto& c : scriptedCommands) {  // --command: what a player would type into the chat, run when its time comes (and the world is open: a world that is still loading waits)
+            if (c.second >= 0.0 && millis >= c.second * 1000.0 && session != nullptr && session->ready()) {
+                c.second = -1.0;
+                falcon::log::line("--command: /%s\n", c.first.c_str());
+                session->chatInput("/" + c.first);
+            }
+        }
         // A tap (--key CODE@SECONDS) is a press and a release in the same frame, which the game never sees: a key of the gameplay is not
         // read from the events, it is polled once a tick (isDown), and the press is already gone by then. The release is therefore held
         // back to the next frame, so the tick that runs after this one finds the key down, as it would for a finger on it. A key a script
@@ -1507,14 +1515,23 @@ int Client::run() {
             std::fflush(stdout);
             return 0;
         }
-        // A background window's swaps do not wait for vsync: pace it ourselves (~60 fps) rather
-        // than spinning a core while someone is busy doing something else. A window that is not the one being
-        // used (another program has the focus) is held to 20 fps, so a game running next to it keeps the machine.
+        // A hidden window (--capture, --background, the launcher's window while the player is elsewhere) is paced here rather
+        // than by the swap: 10 frames a second, so that a run nobody is looking at does not take the machine. That is also
+        // why a capture log's "[render] 9 fps" says nothing about the frame's cost: 100 ms of it is this sleep (a capture of a
+        // world that is doing nothing reads 9 fps). FALCON_NO_PACING=1 measures the frame itself. A window that is shown but
+        // not the one being used (another program has the focus) is held to 20 fps, so a game running next to it keeps the machine.
         static const bool noPacing = std::getenv("FALCON_NO_PACING") != nullptr;  // (to measure a hidden window running flat out, as an uncapped one does)
+        static bool saidPacing = false;
         // Inactivity FPS Limit: a window nobody is looking at is not drawn at full speed. Minimized means only a minimized window is held back (to 10 frames a second);
         // AFK also holds one that is merely not focused (to 20), the way the game does when nothing has been touched for a while.
         if (window.background()) {
-            if (!noPacing) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!noPacing) {
+                if (!saidPacing) {
+                    saidPacing = true;
+                    falcon::log::info("render", "the window is hidden: a frame is paced to 10 a second here (the fps line of this log is that, not the frame's cost; FALCON_NO_PACING=1 measures the frame)");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
         } else if (!window.focused() && gameOptions.inactivityFpsLimit == InactivityFpsLimit::Afk) {
             const auto spent = Clock::now() - now;
             const auto budget = std::chrono::milliseconds(50);

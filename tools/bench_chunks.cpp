@@ -10,6 +10,7 @@
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/decoration.hpp"
+#include "falcon/world/proto_window.hpp"
 #include "falcon/world/light.hpp"
 #include "falcon/render/lod_renderer.hpp"
 #include "falcon/worldgen/lod_surface.hpp"
@@ -26,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -89,7 +91,7 @@ int main(int argc, char** argv) {
     int size = 12;
     unsigned threads = 1;
     std::int64_t seed = 12345;
-    bool withLight = false, withCaves = true, withDecoration = true, lodBench = false;
+    bool withLight = false, withCaves = true, withDecoration = true, lodBench = false, oldDecoration = false, diffLegacy = false;
     std::string samplePhase, sampleFile;  // --sample gen|light <file>
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -99,13 +101,15 @@ int main(int argc, char** argv) {
         else if (a == "--light") withLight = true;
         else if (a == "--no-caves") withCaves = false;
         else if (a == "--no-decorate") withDecoration = false;
+        else if (a == "--old-decoration") oldDecoration = true;  // (the one-chunk path, nine passes a chunk: for comparison)
+        else if (a == "--diff-legacy") diffLegacy = true;        // (both models, block for block: what the new one changed)
         else if (a == "--lod-bench") lodBench = true;
         else if (a == "--sample" && i + 2 < argc) {
             samplePhase = argv[++i];
             sampleFile = argv[++i];
         }
         else {
-            std::fputs("usage: falcon_bench_chunks [--size N] [--threads T] [--seed S] [--light] [--no-caves] [--no-decorate] [--lod-bench] [--sample gen|light <file>]\n", stderr);
+            std::fputs("usage: falcon_bench_chunks [--size N] [--threads T] [--seed S] [--light] [--no-caves] [--no-decorate] [--old-decoration] [--lod-bench] [--sample gen|light <file>]\n", stderr);
             return 2;
         }
     }
@@ -138,9 +142,9 @@ int main(int argc, char** argv) {
     const falcon::worldgen::Underground underground(*registry, seed);
     if (withCaves) {
         const falcon::worldgen::OverworldGenerator* self = generator.get();
-        generator->setChunkStage([&underground, self](std::vector<falcon::Block>& blocks, int cx, int cz) { underground.apply(blocks, cx, cz, *self); });
+        generator->setChunkStage([&underground, self](std::vector<falcon::Block>& blocks, int cx, int cz, falcon::worldgen::Aquifer& aquifer) { underground.apply(blocks, cx, cz, *self, aquifer); });
     }
-    const falcon::Decorator decorator(*generator, *registry, seed);
+    const falcon::Decorator decorator(*generator, *registry, seed, root);  // (the buildings too: the client's decoration, not only the plants)
 
     if (lodBench) {
         // What the LODs are drawn from (worldgen/lod_surface.hpp): how long a column takes to predict, and how close the prediction is to the chunks the game makes.
@@ -301,6 +305,69 @@ int main(int argc, char** argv) {
     }
 
     std::atomic<int> next{0};
+    // The game's own decoration model (world/proto_window.hpp): a chunk's features run once, into the eight chunks around
+    // it, and a chunk is finished when the nine around it have run. A worker's job can therefore finish chunks other than
+    // the one it asked for, which is why the chunks are collected by position rather than by job.
+    const falcon::Features* features = decorator.features();
+    const bool pipeline = withDecoration && !oldDecoration && features != nullptr;
+    std::unique_ptr<falcon::ProtoWindow> window;
+    if (pipeline) window = std::make_unique<falcon::ProtoWindow>(*features, *generator);
+    if (diffLegacy) {
+        // What the model changed, block for block: the two models' chunks side by side for every chunk of the square, and the
+        // differing blocks counted by how far they are from the chunk's own border (a spill from a neighbour lands at the
+        // edge; a tree's crown reaches six blocks in). Anything further in would be a change of content, not of borders.
+        std::array<long long, 9> byDistance{};
+        long long differing = 0, compared = 0, changedChunks = 0;
+        std::string blockNames;  // (the commonest changes, by the new model's block name)
+        std::map<std::pair<std::string, std::string>, long long> kinds;
+        for (int cz = baseZ; cz < baseZ + size; ++cz) {
+            for (int cx = baseX; cx < baseX + size; ++cx) {
+                falcon::worldgen::ChunkExtras extras;
+                std::shared_ptr<falcon::Chunk> cave = generator->generate(cx, cz, extras);
+                falcon::Chunk old = *cave;
+                if (features != nullptr) decorator.decorate(old, cx, cz, extras);
+                decorator.build(old, cx, cz);
+                std::shared_ptr<falcon::Chunk> fresh;
+                for (const falcon::ProtoWindow::Finished& f : window->finish({cx, cz})) {
+                    if (f.pos.x == cx && f.pos.z == cz) fresh = f.chunk;
+                }
+                if (!fresh) {
+                    std::fprintf(stderr, "chunk %d,%d was never finished\n", cx, cz);
+                    continue;
+                }
+                decorator.build(*fresh, cx, cz);
+                ++compared;
+                long long here = 0;
+                for (int y = falcon::kMinY; y < falcon::kMaxY; ++y) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) {
+                            const falcon::Block a = old.at(x, y, z), b = fresh->at(x, y, z);
+                            if (a == b) continue;
+                            ++here;
+                            const int edge = std::min(std::min(x, 15 - x), std::min(z, 15 - z));
+                            ++byDistance[static_cast<std::size_t>(std::min(edge, 8))];
+                            ++kinds[{registry->type(a).name, registry->type(b).name}];
+                        }
+                    }
+                }
+                differing += here;
+                if (here > 0) ++changedChunks;
+            }
+        }
+        std::printf("%lld chunks compared with the one-chunk model: %lld differ, %lld blocks differ (%.3f%% of the blocks)\n", compared, changedChunks, differing,
+                    100.0 * static_cast<double>(differing) / static_cast<double>(std::max(1LL, compared * 16 * 16 * falcon::kWorldHeight)));
+        std::printf("  differing blocks by distance from the chunk's edge: ");
+        for (std::size_t d = 0; d < byDistance.size(); ++d) std::printf("%s%zu:%lld", d == 0 ? "" : " ", d, byDistance[d]);
+        std::printf("\n");
+        std::vector<std::pair<long long, std::pair<std::string, std::string>>> top;
+        top.reserve(kinds.size());
+        for (const auto& entry : kinds) top.emplace_back(entry.second, entry.first);
+        std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (std::size_t i = 0; i < top.size() && i < 12; ++i) std::printf("  %8lld  %s -> %s\n", top[i].first, top[i].second.first.c_str(), top[i].second.second.c_str());
+        return 0;
+    }
+    std::mutex collectMutex;
+    const auto indexOf = [&](int cx, int cz) { return (cz - baseZ) * size + (cx - baseX); };
     if (samplePhase == "gen") falcon::profiler::start();
     const auto started = Clock::now();
     std::vector<std::thread> pool;
@@ -309,13 +376,23 @@ int main(int argc, char** argv) {
             if (samplePhase == "gen") falcon::profiler::registerThread("gen");
             for (int i = next++; i < count; i = next++) {
                 const int cx = baseX + i % size, cz = baseZ + i / size;
+                if (pipeline) {
+                    std::vector<falcon::ProtoWindow::Finished> finished = window->finish({cx, cz});
+                    std::lock_guard<std::mutex> lock(collectMutex);
+                    for (falcon::ProtoWindow::Finished& f : finished) {
+                        const int at = indexOf(f.pos.x, f.pos.z);
+                        if (at < 0 || at >= count) continue;  // (a ring chunk beyond the measured square: nothing to hash there)
+                        decorator.build(*f.chunk, f.pos.x, f.pos.z);  // the buildings, last, on the chunk they belong to
+                        chunks[static_cast<std::size_t>(at)] = std::move(f.chunk);
+                    }
+                    continue;
+                }
                 falcon::worldgen::ChunkExtras extras;
                 std::shared_ptr<falcon::Chunk> chunk = generator->generate(cx, cz, extras);
                 if (withDecoration) decorator.decorate(*chunk, cx, cz, extras);
                 auto grid = std::make_shared<falcon::BiomeGrid>();
                 std::copy(extras.biomes.ids.begin(), extras.biomes.ids.end(), grid->ids.begin());
                 chunk->biomes = std::move(grid);
-                hashes[static_cast<std::size_t>(i)] = hashChunk(cx, cz, *chunk);
                 chunks[static_cast<std::size_t>(i)] = std::move(chunk);
             }
         });
@@ -323,10 +400,39 @@ int main(int argc, char** argv) {
     for (std::thread& t : pool) t.join();
     const double wall = millisSince(started);
     if (samplePhase == "gen") falcon::profiler::finish();
+    // A chunk no job finished (the ring's last ones, if a neighbour's pass did not come) is finished here, so that the hash
+    // always covers the whole square; it is not part of the measured time.
+    int late = 0;
+    if (pipeline) {
+        for (int i = 0; i < count; ++i) {
+            if (chunks[static_cast<std::size_t>(i)]) continue;
+            const int cx = baseX + i % size, cz = baseZ + i / size;
+            for (falcon::ProtoWindow::Finished& f : window->finish({cx, cz})) {
+                const int at = indexOf(f.pos.x, f.pos.z);
+                if (at < 0 || at >= count || chunks[static_cast<std::size_t>(at)]) continue;
+                ++late;
+                decorator.build(*f.chunk, f.pos.x, f.pos.z);
+                chunks[static_cast<std::size_t>(at)] = std::move(f.chunk);
+            }
+        }
+        if (late > 0) std::printf("(%d chunks finished after the timed part)\n", late);
+    }
     std::uint64_t total = 0;
-    for (const std::uint64_t h : hashes) total += h;
+    for (int i = 0; i < count; ++i) {
+        if (!chunks[static_cast<std::size_t>(i)]) {
+            std::fprintf(stderr, "chunk %d,%d was never finished\n", baseX + i % size, baseZ + i / size);
+            continue;
+        }
+        total += hashChunk(baseX + i % size, baseZ + i / size, *chunks[static_cast<std::size_t>(i)]);
+    }
     std::printf("%d chunks on %u thread%s: %.2f ms of wall time per chunk (%.1f chunks/s), %.2f ms of thread time per chunk; blocks hash %016llx\n", count, threads, threads == 1 ? "" : "s",
                 wall / count, count * 1000.0 / wall, wall * threads / count, static_cast<unsigned long long>(total));
+    if (window) {
+        const falcon::ProtoWindow::Stats stats = window->stats();
+        std::printf("decoration: %ld terrain chunks and %ld passes for %ld finished chunks (%zu still in the window): %.2f ms of terrain and %.2f ms of a pass a chunk\n",
+                    stats.terrainJobs, stats.passJobs, stats.finished, stats.chunks, stats.terrainMs / static_cast<double>(std::max(1L, stats.terrainJobs)),
+                    stats.passMs / static_cast<double>(std::max(1L, stats.passJobs)));
+    }
 
     if (withLight) {
         falcon::Level level;
