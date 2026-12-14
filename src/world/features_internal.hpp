@@ -185,8 +185,17 @@ public:
 
     [[nodiscard]] int chunkX() const { return chunkX_; }
     [[nodiscard]] int chunkZ() const { return chunkZ_; }
-    [[nodiscard]] bool inside(int x, int z) const;
-    [[nodiscard]] Block get(int x, int y, int z) const;
+    // (inside() and get() are here, not in features.cpp: a feature body asks them thousands of times a placement, and a
+    // call it cannot see the body of is a call per block of a tree or a vein.)
+    [[nodiscard]] bool inside(int x, int z) const {
+        if (writes_ == nullptr) return (x >> 4) == chunkX_ && (z >> 4) == chunkZ_;  // (the old path: this chunk only)
+        return x >= originX_ && x < originX_ + width_ && z >= originZ_ && z < originZ_ + width_;
+    }
+    [[nodiscard]] Block get(int x, int y, int z) const {
+        if (y < kMinY || y >= kMaxY) return Block::Air;
+        if (!inside(x, z)) return Block::Air;
+        return blocks_[static_cast<std::size_t>(index(x, y, z))];
+    }
     // Out of the world or out of the nine chunks: dropped (see the comment in features.hpp).
     void set(int x, int y, int z, Block block);
     // Heightmap.getFirstAvailable (the y of the first free block above the highest that counts), for an x/z anywhere:
@@ -201,9 +210,24 @@ public:
 private:
     [[nodiscard]] int index(int x, int y, int z) const { return (y - kMinY) * columns_ + (z - originZ_) * width_ + (x - originX_); }
     [[nodiscard]] bool counts(int kind, Block block, int y) const;
+    // The four heightmaps' answers for one block, as bits (counts() reads them; see the note in features.cpp).
+    [[nodiscard]] std::uint8_t countMask(Block block) const;
     void setHeight(int x, int z, int y);
 
-    std::vector<Block> blocks_;
+    // The heightmap bits of the blocks this pass has asked about, by the block's index in the registry (the two it holds
+    // are the two tag lookups of the game's Heightmap.Types). Bit `kind` is that heightmap's answer; 0xFFFF is an empty
+    // slot, and no block registry has that many blocks.
+    static constexpr std::size_t kCountSlots = 256;
+    struct CountSlot {
+        std::uint16_t block = 0xFFFF;
+        std::uint8_t mask = 0;
+    };
+    mutable std::array<CountSlot, kCountSlots> countSlots_{};
+
+    // The window's blocks, height first (index()): a thread-local buffer of the pass's own thread, reused by the next
+    // pass, because every pass fills all of it from its nine chunks and a fresh 1.7 MB buffer a pass is a cost with
+    // nothing to show for it (see takeArenaBlocks in features.cpp).
+    Block* blocks_ = nullptr;
     mutable std::array<std::int16_t, 4 * kColumns> heights_{};  // (sized for the nine chunks; the old path uses one of them)
     mutable std::array<bool, 4 * kColumns> heightKnown_{};
     int chunkX_ = 0, chunkZ_ = 0;
@@ -218,10 +242,11 @@ private:
     const BlockTags& tags_;   // the heightmaps of 26.3 are tag-based (see counts())
     std::vector<Features::Write>* writes_ = nullptr;  // the pass's writes, for the chunk they fall in (features.hpp)
     std::array<bool, kSectionCount> touched_{};  // (the old path: the sections that changed, for writeBack)
-    // The biomes asked for while this chunk is decorated, by quart position: the game's BiomeManager keeps exactly this
-    // cache (a HashMap from a quart pos), and the biome filter asks for the same quart over and over (every feature of
-    // every step that lands in it), each answer costing the climate noises.
-    mutable std::unordered_map<std::int64_t, worldgen::BiomeId> biomeQuarts_;
+    // The nine chunks' quart-resolution biome maps (north-west first), for biomeAt: a chunk's map holds
+    // tree_.searchCanonical of every 4x4x4 cell of it, which is exactly what the zoomed lookup asks the R-tree for, so a
+    // position whose fuzzed quart falls in one of the nine is answered from the map instead of from the climate noises.
+    // Null where the caller gave no extras (and for the eight neighbours on the old one-chunk path).
+    std::array<const worldgen::ChunkExtras*, 9> extras_{};
 };
 
 // The table itself. One per world (shared by the threads that decorate chunks; everything here is read-only after
@@ -259,16 +284,23 @@ struct Features::Impl {
     std::shared_ptr<const BlockTags> tags;
     std::filesystem::path dataRoot;
     features::HeightBounds bounds{};   // the dimension's min y and height (NoiseSettings)
+    // The two id -> index tables: a selector names another feature by id at every tree it grows (random_selector is how
+    // the data grows a forest), and looking one up by walking the list is 1 800 string compares a call. The hash takes a
+    // string_view, so the lookup does not build a std::string for the id either.
+    struct StringHash {
+        using is_transparent = void;
+        [[nodiscard]] std::size_t operator()(std::string_view text) const { return std::hash<std::string_view>{}(text); }
+    };
+    std::unordered_map<std::string, std::int32_t, StringHash, std::equal_to<>> configuredId;
+    std::unordered_map<std::string, std::int32_t, StringHash, std::equal_to<>> placedId;
 
     [[nodiscard]] const features::ConfiguredFeature& configuredOf(const features::PlacedFeature& feature) const {
         return configured[static_cast<std::size_t>(feature.configured)];
     }
     // A configured feature by id (an inline placed feature inside a selector names one this way), null when there is none.
     [[nodiscard]] const features::ConfiguredFeature* findConfigured(std::string_view id) const {
-        for (const auto& feature : configured) {
-            if (feature.id == id) return &feature;
-        }
-        return nullptr;
+        const auto it = configuredId.find(id);
+        return it == configuredId.end() ? nullptr : &configured[static_cast<std::size_t>(it->second)];
     }
     [[nodiscard]] bool biomeHas(std::size_t featureIndex, worldgen::BiomeId biome) const {
         return featureIndex < biomeHasFeature.size() && biome < biomeHasFeature[featureIndex].size() && biomeHasFeature[featureIndex][biome] != 0;
@@ -322,6 +354,59 @@ struct Context {
 
 // feature_tree.cpp
 [[nodiscard]] bool placeTree(Context& context, const nlohmann::json& config, int x, int y, int z);
+
+// ---------------------------------------------------------------------------------------------------------------
+// What one node of the game's data says, worked out once instead of once per placement.
+//
+// A configured feature's JSON is read from disk once (Features::load) and never changes again, so the same node is asked
+// the same question a thousand times: a tree resolves its trunk and foliage providers at every tree, an ore re-reads its
+// targets at every vein, a patch resolves its plant at every block. Resolving one is a name parse (BlockRegistry::parse:
+// build the state's text, hash it, walk the registry's tables).
+//
+// NodeMemo keeps the answer to one such question, keyed by the node's address, in a small direct-mapped table per thread
+// (a collision only costs the parse again). An address is only stable while its table lives, so every memo also carries
+// the epoch: Features::load bumps it, and a memo made for another table -- the previous world's -- is dropped whole.
+[[nodiscard]] std::uint64_t dataEpoch();
+void bumpDataEpoch();  // (Features::load: the addresses of the last table mean nothing now)
+
+template <typename T, std::size_t kSlots = 512>
+class NodeMemo {
+public:
+    [[nodiscard]] const T* find(const void* node) const {
+        sync();
+        const Slot& slot = slots_[slotOf(node)];
+        return slot.owner == node ? &slot.value : nullptr;
+    }
+    // The slot for `node`, emptied and ready to be filled.
+    T& add(const void* node) {
+        sync();
+        Slot& slot = slots_[slotOf(node)];
+        slot.owner = node;
+        slot.value = T{};
+        return slot.value;
+    }
+
+private:
+    struct Slot {
+        const void* owner = nullptr;
+        T value{};
+    };
+    static std::size_t slotOf(const void* node) { return (reinterpret_cast<std::uintptr_t>(node) >> 4) & (kSlots - 1); }
+    void sync() const {
+        const std::uint64_t now = dataEpoch();
+        if (seen_ == now) return;
+        for (Slot& slot : slots_) slot.owner = nullptr;
+        seen_ = now;
+    }
+    mutable std::uint64_t seen_ = 0;
+    mutable std::array<Slot, kSlots> slots_{};
+};
+
+// A block state provider's answer for one node, when that answer is a fixed block: see stateOf.
+[[nodiscard]] bool plainState(const nlohmann::json& entry, const BlockRegistry& registry, Block& out);
+// The probes of features.hpp, read once at start-up (see features.cpp).
+struct FeatureProbes;
+[[nodiscard]] const FeatureProbes& featureProbes();
 // The three sets a tree decorator reads (TreeDecorator.Context): the logs and the leaves of what was placed, and the
 // positions the decorators themselves wrote (TreeFeature's own fourth set). FallenTreeFeature hands a decorator its
 // stump or its fallen log with no leaves and no roots, so the runner is shared.

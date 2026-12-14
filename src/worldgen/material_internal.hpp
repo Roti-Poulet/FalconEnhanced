@@ -257,6 +257,34 @@ struct MaterialSystem::Impl {
     }
 
     // ---- block access helpers over the dense chunk array
+    // The highest y at which a step of the program can still place a block in a column whose block is below the
+    // preliminary surface. Every rule above that line is either false down here (above_preliminary_surface, and with it
+    // the whole hundred-step surface tree), out of the chunk (a biome condition whose biomes this chunk cannot see), or
+    // above its own y range (a vertical_gradient is false at and above its false_at anchor, and an ore vein only exists
+    // between its two y). Blocks above the answer keep what the noise fill gave them and the walk is skipped for them:
+    // in the Overworld that is every block between the top of the copper vein and the terrain, a quarter of a column.
+    [[nodiscard]] int deepRuleBound(const Workspace::Impl& w) const {
+        constexpr int kUnreachable = std::numeric_limits<int>::min();
+        const std::size_t n = program.size();
+        int bound = kUnreachable;
+        for (std::size_t s = 0; s < n; ++s) {
+            const RuleStep& step = program[s];
+            if (step.kind == StepKind::Test) continue;  // (a test places nothing; it guards what follows it)
+            const int own = step.kind == StepKind::OreVein ? veins[static_cast<std::size_t>(step.ore)].yHi : std::numeric_limits<int>::max();
+            int reach = std::numeric_limits<int>::max();  // the highest y this step can fire at
+            for (std::size_t i = 0; i < s && reach != kUnreachable; ++i) {
+                const RuleStep& guard = program[i];
+                if (guard.kind != StepKind::Test || static_cast<std::size_t>(guard.target) <= s) continue;  // (it jumps over s only when it fails)
+                const CondNode& c = conds[static_cast<std::size_t>(guard.cond)];
+                if (c.kind == CondKind::AbovePreliminarySurface) reach = kUnreachable;                     // (false below the surface: not this walk)
+                else if (c.kind == CondKind::Biome && !w.condPossible[static_cast<std::size_t>(guard.cond)]) reach = kUnreachable;
+                else if (c.kind == CondKind::VerticalGradient) reach = std::min(reach, c.i1 - 1);          // (false at and above false_at_and_above)
+            }
+            if (reach == kUnreachable) continue;
+            bound = std::max(bound, std::min(reach, own));
+        }
+        return bound;
+    }
     [[nodiscard]] bool isAirAt(const SurfaceTarget& t, int lx, int lz, int y) const {
         if (y < minY || y >= minY + height) return true;  // outside the chunk: void air
         return facts->isAir(t.blocks[static_cast<std::size_t>(y - minY) + static_cast<std::size_t>(height) * (static_cast<std::size_t>(lx) + 16u * static_cast<std::size_t>(lz))]);

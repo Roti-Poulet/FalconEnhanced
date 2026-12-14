@@ -350,6 +350,11 @@ void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) con
     w.fluidUpdates.clear();
     const bool track = options_.trackFluidUpdates;
     Block* blocks = w.blocks.data();
+    // Above this line computeSubstance can only answer with the fluid picker's own value (the game's own shortcut: the
+    // aquifer is not asked there at all), and nothing of its state is touched, so doFill answers it itself. It is the
+    // top of every column but the ocean's: a fifth of the blocks a chunk fills, and a call for each of them was two
+    // thirds of the aquifer stage.
+    const int skipAbove = w.aquifer.skipSamplingAboveY();
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
             const std::size_t off = static_cast<std::size_t>(height) * (static_cast<std::size_t>(x) + 16u * static_cast<std::size_t>(z));
@@ -358,7 +363,26 @@ void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) con
             const int wx = cx * 16 + x, wz = cz * 16 + z;
             int first = minY;  // first available y of WORLD_SURFACE_WG
             bool seen = false;
-            for (int yi = height - 1; yi >= 0; --yi) {
+            int yi = height - 1;
+            for (; yi >= 0 && minY + yi > skipAbove; --yi) {
+                const float d = dcol[yi];
+                Block b;
+                if (d > 0.0f) {
+                    b = stone_;
+                } else {
+                    switch (w.aquifer.pickerSubstance(minY + yi)) {
+                        case Aquifer::Substance::Water: b = water_; break;
+                        case Aquifer::Substance::Lava: b = lava_; break;
+                        default: b = air_; break;
+                    }
+                }
+                col[yi] = b;
+                if (!seen && b != air_) {
+                    first = minY + yi + 1;
+                    seen = true;
+                }
+            }
+            for (; yi >= 0; --yi) {
                 const int y = minY + yi;
                 const float d = dcol[yi];
                 Block b;

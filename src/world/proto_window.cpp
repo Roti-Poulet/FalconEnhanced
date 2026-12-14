@@ -122,12 +122,11 @@ struct ProtoWindow::Impl {
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dx = -1; dx <= 1; ++dx) {
                 const Entry& pass = *window[cell(ix + dx, iz + dz)];
-                std::vector<Features::Write> writes;
-                {
-                    std::lock_guard<std::mutex> lock(pass.mutex);
-                    writes = pass.writes;  // (a copy: the chunk is built without holding anyone's lock)
-                }
-                for (const Features::Write& write : writes) {
+                // The pass's writes are read where they lie: a pass that has run never changes them again, and copying a
+                // finished pass's few thousand writes into a local vector (nine times, a chunk) was most of what a chunk's
+                // assembly cost. No builder call takes a lock, so holding the entry's for the walk is safe.
+                std::lock_guard<std::mutex> lock(pass.mutex);
+                for (const Features::Write& write : pass.writes) {
                     if ((write.x >> 4) != centre.pos.x || (write.z >> 4) != centre.pos.z) continue;
                     const int section = sectionOf(write.y);
                     if (!builders[static_cast<std::size_t>(section)]) {

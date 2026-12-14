@@ -196,6 +196,9 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
     for (std::size_t i = 0; i < m.conds.size(); ++i) {
         if (m.conds[i].kind == CondKind::Biome) w.condPossible[i] = t.biomes->mayContain(m.conds[i].biomes) ? 1 : 0;
     }
+    // The line below which the walk can still change something (see deepRuleBound): below the preliminary surface and
+    // above this y no rule of the program can fire, so those blocks keep what the noise fill gave them.
+    const int deepSkip = m.deepRuleBound(w);
 
     // The ore-vein densities over the chunk volume (the game reads its buffered volume sample inside the chunk); only the
     // y range a vein can exist in is computed.
@@ -273,6 +276,7 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
                 c.above = stoneDepthAbove;
                 c.below = y - stoneDepthBelow + 1;
                 c.waterHeight = waterHeight;
+                if (y > deepSkip && y < c.minSurface) continue;  // (below the surface and above the last rule: nothing can fire)
                 c.biomeValid = false;
                 c.blockStamp = ++blockStamp;
                 const Block r = m.run(c);

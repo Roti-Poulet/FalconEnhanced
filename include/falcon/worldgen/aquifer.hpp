@@ -89,6 +89,18 @@ public:
 
     // NoiseBasedAquifer.computeSubstance(x, y, z, density), with the density widened from the float the fill produced.
     [[nodiscard]] Substance computeSubstance(int x, int y, int z, double density);
+    // What computeSubstance answers above skipSamplingAboveY (and for settings without aquifers): the fluid picker's own
+    // answer at that y, the same value computeSubstance returns there without touching any aquifer state. doFill asks this
+    // directly for the blocks above the skip line, where the call could only ever return this.
+    [[nodiscard]] Substance pickerSubstance(int y) const {
+        const FluidStatus global = shared_.globalFluid(y);
+        switch (global.at(y)) {
+            case Fluid::Water: return Substance::Water;
+            case Fluid::Lava: return Substance::Lava;
+            case Fluid::Air: break;
+        }
+        return Substance::Air;
+    }
     // After computeSubstance: whether the fluid block placed there is to be ticked once after generation.
     [[nodiscard]] bool shouldScheduleFluidUpdate() const { return shouldSchedule_; }
 

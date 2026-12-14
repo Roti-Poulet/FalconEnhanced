@@ -92,6 +92,11 @@ float PerlinNoise::get(double x, double y, double z) const {
     return sampleAndLerp(ix, iy, iz, fx, fy, fz, fy);
 }
 
+// The fraction `yfrac` the smear works on is always below 1 (see get), so a scale above 1 + a small margin can never
+// snap it to a non-zero multiple: floor(yfrac / scale + 1e-7) is 0. (The margin covers the 1e-7 that is added and a
+// fraction that sits as close below 1 as a double can: the game's own scales are 68.44 and 5475.3.)
+SmearedPerlinNoise::SmearedPerlinNoise(RandomSource& random, double fudgeYScale) : PerlinNoise(random), fudgeYScale_(fudgeYScale), flat_(fudgeYScale > 1.001) {}
+
 float SmearedPerlinNoise::get(double x, double y, double z) const {
     const double dx = wrapCoord(x) + ox_;
     const double dy = wrapCoord(y) + oy_;
@@ -102,7 +107,11 @@ float SmearedPerlinNoise::get(double x, double y, double z) const {
     const float fx = static_cast<float>(dx - static_cast<double>(ix));
     const double yfrac = dy - static_cast<double>(iy);
     const float fz = static_cast<float>(dz - static_cast<double>(iz));
-    // computeFudgeY uses the RAW y argument, not the wrapped and offset one.
+    // computeFudgeY uses the RAW y argument, not the wrapped and offset one, and snaps the fraction down to a multiple of
+    // the layer's fudge scale. That multiple is 0 for every layer of the game's own blended noises (their scales are 68
+    // and 5475, and a fraction is below 1), so the fraction is what goes into the lerp: skip the division and the floor.
+    // The old blend noise is 40 of these a corner, which was the densest arithmetic in the terrain.
+    if (flat_) return sampleAndLerp(ix, iy, iz, fx, static_cast<float>(yfrac), fz, static_cast<float>(yfrac));
     const double base = (y >= 0.0 && y < yfrac) ? y : yfrac;
     const double fudge = static_cast<double>(javaFloor(base / fudgeYScale_ + static_cast<double>(1.0E-7f))) * fudgeYScale_;
     const float fyFudged = static_cast<float>(yfrac - fudge);

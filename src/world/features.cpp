@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -21,6 +23,35 @@ namespace falcon {
 namespace features {
 
 constexpr int kSeaLevel = 63;
+
+// The probes features.hpp documents, read once when the program starts (a function-local static's guard is an atomic
+// load on every use, and set() and the placement modifiers run thousands of times a pass). Nothing sets these at run
+// time: they are in the environment before the process starts.
+struct FeatureProbes {
+    struct BlockTrace {
+        bool active = false;
+        int x = 0, y = 0, z = 0;
+    } blockTrace;
+    bool trace = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+    bool traceAll = std::getenv("FALCON_FEATURE_TRACE_ALL") != nullptr;
+    bool countTrace = std::getenv("FALCON_FEATURE_COUNT_TRACE") != nullptr;
+    bool biomeTrace = std::getenv("FALCON_FEATURE_BIOME_TRACE") != nullptr;
+
+    FeatureProbes() {
+        if (const char* at = std::getenv("FALCON_BLOCK_TRACE")) {
+            blockTrace.active = std::sscanf(at, "%d,%d,%d", &blockTrace.x, &blockTrace.y, &blockTrace.z) == 3;
+        }
+    }
+};
+
+namespace {
+
+const FeatureProbes g_probes;
+
+}  // namespace
+
+// (runFeaturePass and decorateOnce are in the namespace of Features, not of features: they ask through here)
+const FeatureProbes& featureProbes() { return g_probes; }
 
 int floorDiv(int a, int b) { return a >= 0 ? a / b : -(((-a) + b - 1) / b); }
 
@@ -212,77 +243,120 @@ HeightProvider parseHeightProvider(const nlohmann::json& j, const HeightBounds& 
 
 // A block state out of a JSON entry: "minecraft:oak_log", {"id": ..., "properties": {...}}, or a state provider
 // (weighted / randomized). Air for what this does not read.
+Block stateFromJson(const nlohmann::json& entry, const BlockRegistry& registry, DecorationRandom& random);
+
+namespace {
+
+std::atomic<std::uint64_t> g_dataEpoch{1};
+
+// The plain (no provider type: nothing to draw, nothing to test) states of the loaded table, resolved once a node.
+//
+// (A thread's memo is reached through a pointer that is constant-initialised, not held by value: MinGW's emulated TLS
+// runs a thread_local object's dynamic initialisation behind a guard variable that is NOT per thread, so a second thread
+// would find its copy uninitialised -- a std::string or a std::vector full of garbage -- and the first assignment into
+// it corrupted the heap.)
+thread_local NodeMemo<Block, 1024>* g_states = nullptr;
+
+// Whether this node is a state provider whose answer is one fixed block: a string (a block name) or a state object with
+// no provider type. Only those may be resolved once -- a weighted or randomized provider draws from the decoration random
+// for every placement, and a rule_based one tests the world for every placement, so both have to run every time.
+bool plainStateNode(const nlohmann::json& entry) {
+    if (entry.is_string()) return true;
+    if (!entry.is_object()) return false;
+    const auto type = entry.find("type");
+    return type == entry.end() || !type->is_string() || type->get_ref<const std::string&>().empty();
+}
+
+}  // namespace
+
+std::uint64_t dataEpoch() { return g_dataEpoch.load(std::memory_order_relaxed); }
+void bumpDataEpoch() { g_dataEpoch.fetch_add(1, std::memory_order_relaxed); }
+
+bool plainState(const nlohmann::json& entry, const BlockRegistry& registry, Block& out) {
+    if (!plainStateNode(entry)) return false;
+    static DecorationRandom unusedRandom(0);  // (a plain state's answer does not depend on the random, and draws nothing)
+    out = stateFromJson(entry, registry, unusedRandom);
+    return true;
+}
+
 Block stateFromJson(const nlohmann::json& entry, const BlockRegistry& registry, DecorationRandom& random) {
-    if (entry.is_string()) return registry.parse(entry.get<std::string>()).value_or(Block::Air);
-    if (!entry.is_object()) return Block::Air;
-    const std::string type = entry.value("type", std::string());
-    if (type == "minecraft:weighted_state_provider" || type == "minecraft:weighted") {
-        const auto entries = entry.find("entries");
-        int total = 0;
-        if (entries != entry.end() && entries->is_array()) {
-            for (const auto& e : *entries) total += std::max(1, e.value("weight", 1));
-        }
-        if (total <= 0) return Block::Air;
-        int pick = random.nextInt(total);
-        for (const auto& e : *entries) {
-            pick -= std::max(1, e.value("weight", 1));
-            if (pick < 0) {
-                const auto data = e.find("data");
-                return data == e.end() ? Block::Air : stateFromJson(*data, registry, random);
+    // (see NodeMemo: the answer for a plain state is the same every time, and resolving it is a name parse)
+    if (g_states == nullptr) g_states = new NodeMemo<Block, 1024>();  // (one per thread, for as long as the process runs)
+    if (const Block* known = g_states->find(&entry)) return *known;
+    const Block answer = [&] {
+        if (entry.is_string()) return registry.parse(entry.get<std::string>()).value_or(Block::Air);
+        if (!entry.is_object()) return Block::Air;
+        const std::string type = entry.value("type", std::string());
+        if (type == "minecraft:weighted_state_provider" || type == "minecraft:weighted") {
+            const auto entries = entry.find("entries");
+            int total = 0;
+            if (entries != entry.end() && entries->is_array()) {
+                for (const auto& e : *entries) total += std::max(1, e.value("weight", 1));
             }
+            if (total <= 0) return Block::Air;
+            int pick = random.nextInt(total);
+            for (const auto& e : *entries) {
+                pick -= std::max(1, e.value("weight", 1));
+                if (pick < 0) {
+                    const auto data = e.find("data");
+                    return data == e.end() ? Block::Air : stateFromJson(*data, registry, random);
+                }
+            }
+            return Block::Air;
         }
-        return Block::Air;
-    }
-    if (type == "minecraft:randomized_block_state_provider") {  // (not read: the data uses the weighted one)
-        const auto source = entry.find("source");
-        return source == entry.end() ? Block::Air : stateFromJson(*source, registry, random);
-    }
-    if (type == "minecraft:randomized_int") {
-        // RandomizedIntStateProvider.getState: the source's state with one integer property set to a drawn value (the
-        // weeping vines' `age` on the tip of a hanging column). The property is looked up by name on that state.
-        const auto source = entry.find("source");
-        Block state = source == entry.end() ? Block::Air : stateFromJson(*source, registry, random);
-        if (state == Block::Air) return Block::Air;
-        std::string property = entry.value("property", std::string());
-        if (property.empty()) return state;
-        if (registry.get(state, property).empty()) return state;  // (the game returns the state unchanged when it has none)
-        const auto values = entry.find("values");
-        const int value = values == entry.end() ? 0 : parseIntProvider(*values).sample(random);
-        return registry.with(state, property, std::to_string(value));
-    }
-    if (type == "minecraft:rule_based") {
-        // A RuleBasedStateProvider needs the world its rules test: stateOptional (below) reads it. Reaching this with a
-        // plain stateOf means a caller that cannot ask, so the fallback is all it gets.
-        const auto fallback = entry.find("fallback");
-        return fallback == entry.end() ? Block::Air : stateFromJson(*fallback, registry, random);
-    }
-    // A plain state: {"id": ..., "properties": {...}} (26.x) or {"Name": ..., "Properties": {...}}.
-    std::string name = entry.value("id", std::string());
-    if (name.empty()) name = entry.value("Name", std::string());
-    if (name.empty()) name = entry.value("state", std::string());
-    if (name.empty()) {
-        // (to_place sometimes holds the state object itself under "state")
-        const auto state = entry.find("state");
-        if (state != entry.end() && state->is_object()) return stateFromJson(*state, registry, random);
-        return Block::Air;
-    }
-    std::string text = name;
-    const nlohmann::json* props = nullptr;
-    const auto p = entry.find("properties");
-    if (p != entry.end() && p->is_object()) props = &*p;
-    const auto capP = entry.find("Properties");
-    if (capP != entry.end() && capP->is_object()) props = &*capP;
-    if (props != nullptr && !props->empty()) {
-        text += '[';
-        bool first = true;
-        for (auto it = props->begin(); it != props->end(); ++it) {
-            if (!first) text += ',';
-            first = false;
-            text += it.key() + "=" + (it.value().is_string() ? it.value().get<std::string>() : it.value().dump());
+        if (type == "minecraft:randomized_block_state_provider") {  // (not read: the data uses the weighted one)
+            const auto source = entry.find("source");
+            return source == entry.end() ? Block::Air : stateFromJson(*source, registry, random);
         }
-        text += ']';
-    }
-    return registry.parse(text).value_or(Block::Air);
+        if (type == "minecraft:randomized_int") {
+            // RandomizedIntStateProvider.getState: the source's state with one integer property set to a drawn value (the
+            // weeping vines' `age` on the tip of a hanging column). The property is looked up by name on that state.
+            const auto source = entry.find("source");
+            Block state = source == entry.end() ? Block::Air : stateFromJson(*source, registry, random);
+            if (state == Block::Air) return Block::Air;
+            std::string property = entry.value("property", std::string());
+            if (property.empty()) return state;
+            if (registry.get(state, property).empty()) return state;  // (the game returns the state unchanged when it has none)
+            const auto values = entry.find("values");
+            const int value = values == entry.end() ? 0 : parseIntProvider(*values).sample(random);
+            return registry.with(state, property, std::to_string(value));
+        }
+        if (type == "minecraft:rule_based") {
+            // A RuleBasedStateProvider needs the world its rules test: stateOptional (below) reads it. Reaching this with a
+            // plain stateOf means a caller that cannot ask, so the fallback is all it gets.
+            const auto fallback = entry.find("fallback");
+            return fallback == entry.end() ? Block::Air : stateFromJson(*fallback, registry, random);
+        }
+        // A plain state: {"id": ..., "properties": {...}} (26.x) or {"Name": ..., "Properties": {...}}.
+        std::string name = entry.value("id", std::string());
+        if (name.empty()) name = entry.value("Name", std::string());
+        if (name.empty()) name = entry.value("state", std::string());
+        if (name.empty()) {
+            // (to_place sometimes holds the state object itself under "state")
+            const auto state = entry.find("state");
+            if (state != entry.end() && state->is_object()) return stateFromJson(*state, registry, random);
+            return Block::Air;
+        }
+        std::string text = name;
+        const nlohmann::json* props = nullptr;
+        const auto p = entry.find("properties");
+        if (p != entry.end() && p->is_object()) props = &*p;
+        const auto capP = entry.find("Properties");
+        if (capP != entry.end() && capP->is_object()) props = &*capP;
+        if (props != nullptr && !props->empty()) {
+            text += '[';
+            bool first = true;
+            for (auto it = props->begin(); it != props->end(); ++it) {
+                if (!first) text += ',';
+                first = false;
+                text += it.key() + "=" + (it.value().is_string() ? it.value().get<std::string>() : it.value().dump());
+            }
+            text += ']';
+        }
+        return registry.parse(text).value_or(Block::Air);
+    }();
+    if (plainStateNode(entry)) g_states->add(&entry) = answer;
+    return answer;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -386,10 +460,45 @@ BlockPredicate parsePredicate(const nlohmann::json& j, const HeightBounds& bound
 
 bool testPredicate(const BlockPredicate& predicate, Context& context, int x, int y, int z);
 
+namespace {
+
+// Whether one block is in one tag, kept for the thread: an ore vein asks the same two tags about every one of its
+// candidate blocks (a tag lookup is a string-keyed map walk, and an ore asks a few thousand a placement). The tag itself
+// is compared, not its address: a predicate parsed for a single placement (stateOptional's rules, a selector's inline
+// modifier) dies with it, and the next one's tag may be built at the very same address.
+class TagMemo {
+public:
+    [[nodiscard]] bool contains(const BlockTags& tags, const std::string& tag, std::uint16_t block) {
+        Slot& slot = slots_[(reinterpret_cast<std::uintptr_t>(tag.data()) >> 3) & (kSlots - 1)];
+        if (slot.block == block && slot.tag == tag) return slot.member != 0;
+        const bool member = tags.contains(tag, block);
+        slot.tag = tag;
+        slot.block = block;
+        slot.member = member ? 1 : 0;
+        return member;
+    }
+
+private:
+    struct Slot {
+        std::string tag;
+        std::uint16_t block = 0xFFFF;
+        std::uint8_t member = 0;
+    };
+    static constexpr std::size_t kSlots = 512;
+    std::array<Slot, kSlots> slots_{};
+};
+
+thread_local TagMemo* g_tagMemo = nullptr;  // (through a pointer: see the note on g_states for why)
+
+}  // namespace
+
 bool testPredicate(const BlockPredicate& p, Context& context, int x, int y, int z) {
     const int px = x + p.dx, py = y + p.dy, pz = z + p.dz;
-    const Block block = context.world.get(px, py, pz);
-    const StateInfo& info = context.registry.state(block);
+    // Only the kinds that look at the block read it: an ore's target is an all_of of a tag test and a height test, and
+    // every one of the thousands of cells a vein looks at tests both -- reading the block for the height test as well is
+    // a world lookup and a state-table walk for a test that cannot use them.
+    const auto blockAt = [&] { return context.world.get(px, py, pz); };
+    const auto infoAt = [&](Block block) -> const StateInfo& { return context.registry.state(block); };
     switch (p.kind) {
         case BlockPredicate::Kind::WouldSurvive: {
             if (p.state == Block::Air) return false;
@@ -397,15 +506,19 @@ bool testPredicate(const BlockPredicate& p, Context& context, int x, int y, int 
             return context.support.canSurvive(p.state, px, py, pz, reader);
         }
         case BlockPredicate::Kind::MatchingBlockTag:
-            return context.tags.contains(p.tag, info.block);
+            if (g_tagMemo == nullptr) g_tagMemo = new TagMemo();
+            return g_tagMemo->contains(context.tags, p.tag, infoAt(blockAt()).block);
         case BlockPredicate::Kind::MatchingBlocks: {
+            const Block block = blockAt();
             for (const Block wanted : p.blocks) {
                 if (context.registry.type(wanted).name == context.registry.type(block).name) return true;
             }
             return false;
         }
-        case BlockPredicate::Kind::MatchingFluids:
+        case BlockPredicate::Kind::MatchingFluids: {
+            const StateInfo& info = infoAt(blockAt());
             return info.has(kStateWater) || info.has(kStateLava);
+        }
         case BlockPredicate::Kind::AllOf: {
             for (const auto& child : p.children) {
                 if (!testPredicate(child, context, x, y, z)) return false;
@@ -421,19 +534,19 @@ bool testPredicate(const BlockPredicate& p, Context& context, int x, int y, int 
         case BlockPredicate::Kind::Not:
             return p.children.empty() ? false : !testPredicate(p.children[0], context, x, y, z);
         case BlockPredicate::Kind::Solid:
-            return info.has(kStateFullCollision);
-        case BlockPredicate::Kind::Replaceable:
+            return infoAt(blockAt()).has(kStateFullCollision);
+        case BlockPredicate::Kind::Replaceable: {
+            const StateInfo& info = infoAt(blockAt());
             return info.has(kStateAir) || info.has(kStateReplaceable) || info.has(kStateLiquid);
+        }
         case BlockPredicate::Kind::AlwaysTrue:
             return true;
         case BlockPredicate::Kind::HeightMatch:
             return py >= p.heightMin && py <= p.heightMax;
         case BlockPredicate::Kind::InsideWorldBounds:
             return py >= context.bounds.minY && py < context.bounds.minY + context.bounds.height;
-        case BlockPredicate::Kind::HasSturdyFace: {
-            if (p.direction == 0) return info.has(kStateFullCollision);  // (the face below the block, which is full for a full block)
-            return info.has(kStateFullCollision);
-        }
+        case BlockPredicate::Kind::HasSturdyFace:
+            return infoAt(blockAt()).has(kStateFullCollision);  // (the face below the block, which is full for a full block)
         default:
             return false;
     }
@@ -749,6 +862,49 @@ float FloatProvider::sample(DecorationRandom& random) const {
 // ---------------------------------------------------------------------------------------------------------------
 // The world of the nine chunks a pass writes into
 
+namespace {
+
+// The block buffer a pass writes into, kept on its thread for the next one. Every pass fills all 48 x 48 x 384 of them
+// from its nine chunks before it places anything, so nothing here has to be cleared between passes, and a thread-local
+// buffer means the 1.7 MB is allocated once a thread instead of once a pass. It is handed out by a thread_local pointer
+// and never given back: a thread's copy of a thread_local object with a dynamic initialisation is not constructed on
+// MinGW (the guard variable is not per thread), so this cannot be a `thread_local std::vector` by value.
+thread_local Block* g_arenaBlocks = nullptr;
+thread_local std::size_t g_arenaSize = 0;
+
+Block* takeArenaBlocks(std::size_t count) {
+    if (count > g_arenaSize) {
+        delete[] g_arenaBlocks;
+        g_arenaBlocks = new Block[count]();  // (air, so a window chunk that is missing reads as air)
+        g_arenaSize = count;
+    }
+    return g_arenaBlocks;
+}
+
+// One chunk of the window into the block buffer: section by section, so the copy is a decoded 16 x 16 x 16 block array
+// and a row of 16 blocks at a time, not 98 304 calls of Chunk::at each working out which section it is in.
+void loadChunk(Block* blocks, int width, int columns, int originX, int originZ, int x0, int z0, const Chunk& chunk) {
+    std::array<Block, kSectionVolume> section;
+    Block* first = blocks + (z0 - originZ) * width + (x0 - originX);  // (the chunk's corner at kMinY: index(x0, kMinY, z0))
+    for (int sy = 0; sy < kSectionCount; ++sy, first += kSectionSize * columns) {
+        const SectionPtr& source = chunk.sections[static_cast<std::size_t>(sy)];
+        if (!source) {  // (no section: the whole 16 x 16 x 16 of it is air, as Chunk::at said)
+            for (int ly = 0; ly < 16; ++ly) {
+                for (int lz = 0; lz < 16; ++lz) std::fill_n(first + ly * columns + lz * width, 16, Block::Air);
+            }
+            continue;
+        }
+        source->decode(section.data());
+        for (int ly = 0; ly < 16; ++ly) {
+            for (int lz = 0; lz < 16; ++lz) {
+                std::memcpy(first + ly * columns + lz * width, &section[static_cast<std::size_t>((ly << 8) | (lz << 4))], 16 * sizeof(Block));
+            }
+        }
+    }
+}
+
+}  // namespace
+
 FeatureWorld::FeatureWorld(const Features::Nine& nine, int chunkX, int chunkZ, const worldgen::OverworldGenerator& generator, const BlockRegistry& registry,
                            const BlockTags& tags, std::vector<Features::Write>* writes)
     : chunkX_(chunkX), chunkZ_(chunkZ), generator_(generator), registry_(registry), tags_(tags), writes_(writes) {
@@ -760,18 +916,23 @@ FeatureWorld::FeatureWorld(const Features::Nine& nine, int chunkX, int chunkZ, c
         columns_ = kColumns;
         originX_ = (chunkX - 1) * 16;
         originZ_ = (chunkZ - 1) * 16;
-        blocks_.assign(static_cast<std::size_t>(kWorldHeight) * columns_, Block::Air);
+        blocks_ = takeArenaBlocks(static_cast<std::size_t>(kWorldHeight) * columns_);
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dx = -1; dx <= 1; ++dx) {
                 const std::size_t slot = Features::Nine::index(dx, dz);
+                extras_[slot] = nine.extras[slot];  // (biomeAt reads a chunk's own quart map)
                 const Chunk* chunk = nine.chunks[slot];
-                if (chunk == nullptr) continue;  // (a window without that chunk: air, and writes there are dropped)
                 const int x0 = (chunkX + dx) * 16, z0 = (chunkZ + dz) * 16;
-                for (int y = kMinY; y < kMaxY; ++y) {
-                    for (int z = 0; z < 16; ++z) {
-                        for (int x = 0; x < 16; ++x) blocks_[static_cast<std::size_t>(index(x0 + x, y, z0 + z))] = chunk->at(x, y, z);
+                if (chunk == nullptr) {
+                    // (a window without that chunk: air, and writes there are dropped)
+                    for (int y = kMinY; y < kMaxY; ++y) {
+                        for (int z = 0; z < 16; ++z) {
+                            std::fill_n(&blocks_[static_cast<std::size_t>(index(x0, y, z0 + z))], 16, Block::Air);
+                        }
                     }
+                    continue;
                 }
+                loadChunk(blocks_, width_, columns_, originX_, originZ_, x0, z0, *chunk);
                 // The heightmaps the game keeps while it decorates (the chunk's own are the ones the surface stage left it):
                 // a pass must start from its neighbours' real heightmaps, not from an estimate of the ground.
                 const worldgen::ChunkExtras* extras = nine.extras[slot];
@@ -795,15 +956,14 @@ FeatureWorld::FeatureWorld(const Features::Nine& nine, int chunkX, int chunkZ, c
     columns_ = 256;
     originX_ = chunkX * 16;
     originZ_ = chunkZ * 16;
-    blocks_ = std::vector<Block>(static_cast<std::size_t>(kWorldHeight) * columns_, Block::Air);
+    blocks_ = takeArenaBlocks(static_cast<std::size_t>(kWorldHeight) * columns_);
     const Chunk* chunk = nine.chunks[Features::Nine::index(0, 0)];
     const worldgen::ChunkExtras* extras = nine.extras[Features::Nine::index(0, 0)];
+    extras_[Features::Nine::index(0, 0)] = extras;  // (biomeAt reads this chunk's own quart map)
     if (chunk != nullptr) {
-        for (int y = kMinY; y < kMaxY; ++y) {
-            for (int z = 0; z < 16; ++z) {
-                for (int x = 0; x < 16; ++x) blocks_[static_cast<std::size_t>(index(originX_ + x, y, originZ_ + z))] = chunk->at(x, y, z);
-            }
-        }
+        loadChunk(blocks_, width_, columns_, originX_, originZ_, originX_, originZ_, *chunk);
+    } else {
+        std::fill_n(blocks_, static_cast<std::size_t>(kWorldHeight) * columns_, Block::Air);  // (the buffer may hold the last chunk's)
     }
     if (extras != nullptr) {
         for (int z = 0; z < 16; ++z) {
@@ -820,39 +980,42 @@ FeatureWorld::FeatureWorld(const Features::Nine& nine, int chunkX, int chunkZ, c
     }
 }
 
-bool FeatureWorld::inside(int x, int z) const {
-    if (writes_ == nullptr) return (x >> 4) == chunkX_ && (z >> 4) == chunkZ_;  // (the old path: this chunk only)
-    return x >= originX_ && x < originX_ + width_ && z >= originZ_ && z < originZ_ + width_;
-}
-
-Block FeatureWorld::get(int x, int y, int z) const {
-    if (y < kMinY || y >= kMaxY) return Block::Air;
-    if (!inside(x, z)) return Block::Air;
-    return blocks_[static_cast<std::size_t>(index(x, y, z))];
-}
-
 bool FeatureWorld::counts(int kind, Block block, int y) const {
     (void)y;
+    return (countMask(block) >> kind) & 1u;
+}
+
+// The four heightmap answers of one block, as bits. Heightmap.Types in 26.3 asks the tags, not the shape: WORLD_SURFACE
+// is "not air", OCEAN_FLOOR and MOTION_BLOCKING are `#minecraft:blocks_motion_in_heightmap` (which is
+// `#blocks_motion_no_leaves` plus `#minecraft:leaves`, so a LEAF counts and a tree may be placed on top of another tree's
+// crown) or a fluid, and MOTION_BLOCKING_NO_LEAVES is the same without the leaves. Reading the shape instead put a snowy or
+// a leafy column at the wrong height: the tag also holds blocks that are not full cubes (chests, fences, panes, sculk
+// veins) and leaves it out the other way.
+//
+// The two tag answers are the expensive part -- a string-keyed lookup each -- and every block a feature writes asks for
+// both of them (and OceanFloor wants the one MotionBlocking wants), so they are worked out once per block for the pass: a
+// pass touches a few dozen kinds of block at most.
+std::uint8_t FeatureWorld::countMask(Block block) const {
     const StateInfo& info = registry_.state(block);
-    // Heightmap.Types in 26.3 asks the tags, not the shape: WORLD_SURFACE is "not air", OCEAN_FLOOR and MOTION_BLOCKING
-    // are `#minecraft:blocks_motion_in_heightmap` (which is `#blocks_motion_no_leaves` plus `#minecraft:leaves`, so a
-    // LEAF counts and a tree may be placed on top of another tree's crown) or a fluid, and MOTION_BLOCKING_NO_LEAVES is
-    // the same without the leaves. Reading the shape instead put a snowy or a leafy column at the wrong height: the tag
-    // also holds blocks that are not full cubes (chests, fences, panes, sculk veins) and leaves it out the other way.
-    switch (kind) {
-        case WorldSurface: return !info.has(kStateAir);
-        case OceanFloor:
-        case MotionBlocking: return tags_.contains("minecraft:blocks_motion_in_heightmap", info.block) || info.has(kStateLiquid);
-        default: return tags_.contains("minecraft:blocks_motion_in_heightmap_no_leaves", info.block) || info.has(kStateLiquid);
-    }
+    CountSlot& slot = countSlots_[info.block & (kCountSlots - 1)];
+    if (slot.block == info.block) return slot.mask;
+    const bool liquid = info.has(kStateLiquid);
+    std::uint8_t mask = 0;
+    if (!info.has(kStateAir)) mask |= 1u << WorldSurface;
+    if (liquid || tags_.contains("minecraft:blocks_motion_in_heightmap", info.block)) mask |= (1u << OceanFloor) | (1u << MotionBlocking);
+    if (liquid || tags_.contains("minecraft:blocks_motion_in_heightmap_no_leaves", info.block)) mask |= 1u << MotionBlockingNoLeaves;
+    slot.block = info.block;
+    slot.mask = mask;
+    return mask;
 }
 
 void FeatureWorld::setHeight(int x, int z, int y) {
     const std::size_t col = static_cast<std::size_t>((z - originZ_) * width_ + (x - originX_));
+    const std::uint8_t mask = countMask(blocks_[static_cast<std::size_t>(index(x, y, z))]);
     for (int kind = 0; kind < 4; ++kind) {
         if (!heightKnown_[static_cast<std::size_t>(kind * kColumns + col)]) continue;
         std::int16_t& h = heights_[static_cast<std::size_t>(kind * kColumns + col)];
-        const bool countsHere = counts(kind, blocks_[static_cast<std::size_t>(index(x, y, z))], y);
+        const bool countsHere = ((mask >> kind) & 1u) != 0;
         if (countsHere) {
             if (y + 1 > h) h = static_cast<std::int16_t>(y + 1);
         } else if (y + 1 == h) {
@@ -872,12 +1035,7 @@ void FeatureWorld::set(int x, int y, int z, Block block) {
     if (blocks_[i] == block) return;
     // FALCON_BLOCK_TRACE=x,y,z: every write to one position, with the pass that made it and what it replaced. The line
     // that names the pass a contested block came from (a tree decorator and a neighbour's crown, say).
-    static const char* blockTrace = std::getenv("FALCON_BLOCK_TRACE");
-    static int traceAt[3] = {-1000000, -1000000, -1000000};
-    static const bool tracing = [&] {
-        return blockTrace != nullptr && std::sscanf(blockTrace, "%d,%d,%d", &traceAt[0], &traceAt[1], &traceAt[2]) == 3;
-    }();
-    if (tracing && x == traceAt[0] && y == traceAt[1] && z == traceAt[2]) {
+    if (g_probes.blockTrace.active && x == g_probes.blockTrace.x && y == g_probes.blockTrace.y && z == g_probes.blockTrace.z) {
         std::fprintf(stderr, "[block] %d,%d,%d pass %d,%d: %s -> %s\n", x, y, z, chunkX_, chunkZ_, registry_.type(blocks_[i]).name.c_str(),
                      registry_.type(block).name.c_str());
     }
@@ -964,18 +1122,24 @@ int FeatureWorld::height(int kind, int x, int z) const {
 }
 
 worldgen::BiomeId FeatureWorld::biomeAt(int x, int y, int z) const {
-    // BiomeManager.getBiome: the quart the position falls in, with its fuzz, and the noise biome of that quart. The cache
-    // is keyed by the *fuzzed* quart, not by x >> 2: the fuzz picks among the eight quarts around the position using the
-    // position's low bits, so two positions of one 4x4 column can land in different quarts (and the cached answer for the
-    // other one was then wrong -- a tree's `biome` filter read a neighbour's biome near a border).
+    // BiomeManager.getBiome: the quart the position falls in, with its fuzz, and the noise biome of that quart. The zoom
+    // picks among the eight quarts around the position from its low bits and the zoom seed, so a position of a chunk can
+    // land in the quart of the chunk next to it -- but only ever one quart out, which for a pass of the game's model is
+    // still inside the nine-chunk window.
+    //
+    // A chunk's own biome map holds tree_.searchCanonical of every one of its 4x4x4 cells, and searchCanonical is a pure
+    // function of the target (the R-tree's cache only makes it faster), so the answer for a fuzzed quart that one of the
+    // nine chunks owns IS the cell its map stores. Reading it is exact and costs a climate-noise column less: this is the
+    // 3 456 R-tree searches a chunk used to make.
     const worldgen::BiomeSource::QuartPos quart = generator_.biomeSource().zoom(x, y, z);
-    const std::int64_t key = (static_cast<std::int64_t>(quart.x) & 0xFFFFFF) | ((static_cast<std::int64_t>(quart.y) & 0xFFFF) << 24) |
-                             ((static_cast<std::int64_t>(quart.z) & 0xFFFFFF) << 40);
-    const auto it = biomeQuarts_.find(key);
-    if (it != biomeQuarts_.end()) return it->second;
-    const worldgen::BiomeId biome = generator_.biomeSource().noiseBiome(quart.x, quart.y, quart.z);
-    biomeQuarts_.emplace(key, biome);
-    return biome;
+    // (quart >> 2 is floor(quart / 4) for a negative quart too; the window is the three chunks around this one)
+    const int dx = (quart.x >> 2) - (chunkX_ - 1), dz = (quart.z >> 2) - (chunkZ_ - 1);
+    if (dx >= 0 && dx < 3 && dz >= 0 && dz < 3) {
+        const worldgen::ChunkExtras* extras = extras_[static_cast<std::size_t>(dz * 3 + dx)];
+        // (ChunkBiomes::at clamps the quart y into the world exactly as BiomeSource::noiseBiome does)
+        if (extras != nullptr) return extras->biomes.at(quart.x & 3, quart.y, quart.z & 3);
+    }
+    return generator_.biomeSource().noiseBiome(quart.x, quart.y, quart.z);
 }
 
 void FeatureWorld::writeBack(Chunk& chunk) {
@@ -1011,7 +1175,7 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
     switch (modifier.kind) {
         case Modifier::Kind::Count: {
             const int count = modifier.count.sample(context.random);
-            static const bool traceCount = std::getenv("FALCON_FEATURE_COUNT_TRACE") != nullptr;
+            const bool traceCount = g_probes.countTrace;
             if (traceCount && !context.nearOnly) {
                 std::fprintf(stderr, "[%d,%d] [count] %s -> %d\n", context.world.chunkX(), context.world.chunkZ(), context.placed ? context.placed->id.c_str() : "?", count);
             }
@@ -1026,7 +1190,7 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
             break;
         case Modifier::Kind::Heightmap: {
             const int height = context.world.height(modifier.heightmap, pos.x, pos.z);
-            static const bool traceHeight = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+            const bool traceHeight = g_probes.trace;
             if (traceHeight && !context.nearOnly) {
                 std::fprintf(stderr, "[%d,%d] [height] kind %d at %d,%d -> %d (%s) [%s]\n", context.world.chunkX(), context.world.chunkZ(), modifier.heightmap, pos.x, pos.z,
                              height, context.registry.describe(context.world.get(pos.x, height - 1, pos.z)).c_str(),
@@ -1043,7 +1207,7 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
             break;
         case Modifier::Kind::BlockPredicate: {
             const bool passes = testPredicate(modifier.predicate, context, pos.x, pos.y, pos.z);
-            static const bool tracePredicate = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+            const bool tracePredicate = g_probes.trace;
             if (tracePredicate && !context.nearOnly && !passes) {
                 std::fprintf(stderr, "[%d,%d] [predicate] kind %d tag %s at %d,%d,%d -> %s\n", context.world.chunkX(), context.world.chunkZ(),
                              static_cast<int>(modifier.predicate.kind), modifier.predicate.tag.c_str(), pos.x, pos.y, pos.z,
@@ -1058,7 +1222,7 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
                 break;
             }
             const bool pass = context.features.biomeHas(static_cast<std::size_t>(context.placedIndex), context.world.biomeAt(pos.x, pos.y, pos.z));
-            static const bool traceBiome = std::getenv("FALCON_FEATURE_BIOME_TRACE") != nullptr;
+            const bool traceBiome = g_probes.biomeTrace;
             if (traceBiome && !context.nearOnly) {
                 std::fprintf(stderr, "[biome] %s at %d,%d,%d -> %s %s\n", context.placed->id.c_str(), pos.x, pos.y, pos.z,
                              context.generator.biomes().name(context.world.biomeAt(pos.x, pos.y, pos.z)).c_str(), pass ? "pass" : "-");
@@ -1069,7 +1233,7 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
         case Modifier::Kind::SurfaceWaterDepth: {
             const int floor = context.world.height(FeatureWorld::OceanFloor, pos.x, pos.z);
             const int surface = context.world.height(FeatureWorld::WorldSurface, pos.x, pos.z);
-            static const bool traceWater = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+            const bool traceWater = g_probes.trace;
             if (traceWater && !context.nearOnly && surface - floor > modifier.maxWaterDepth) {
                 std::fprintf(stderr, "[%d,%d] [water] %s at %d,%d floor %d surface %d (%s)\n", context.world.chunkX(), context.world.chunkZ(),
                              context.placed != nullptr ? context.placed->id.c_str() : "-", pos.x, pos.z, floor, surface,
@@ -1197,7 +1361,7 @@ bool placeInline(Context& context, const nlohmann::json& entry, int x, int y, in
     // placed from the position the enclosing feature reached (and with the same random continuing).
     if (entry.is_string()) {
         const bool placed = placeFeatureJson(context, entry, x, y, z);
-        static const bool traceNamed = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+        const bool traceNamed = g_probes.trace;
         if (traceNamed && !context.nearOnly) {
             std::fprintf(stderr, "[%d,%d] [inline] %s at %d,%d,%d -> %s\n", context.world.chunkX(), context.world.chunkZ(), entry.get<std::string>().c_str(), x, y, z,
                          placed ? "placed" : "-");
@@ -1225,7 +1389,7 @@ bool placeInline(Context& context, const nlohmann::json& entry, int x, int y, in
             if (!context.nearTarget(pos.x, pos.z)) return;
             ++calls;
             const bool placed = placeFeatureJson(context, *feature, pos.x, pos.y, pos.z);
-            static const bool traceInline = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+            const bool traceInline = g_probes.trace;
             if (traceInline && !context.nearOnly) {
                 std::fprintf(stderr, "[inline] %s at %d,%d,%d -> %s\n", feature->is_string() ? feature->get<std::string>().c_str() : "<inline>", pos.x, pos.y, pos.z,
                              placed ? "placed" : "-");
@@ -1475,6 +1639,7 @@ std::shared_ptr<const Features> Features::load(const worldgen::OverworldGenerato
         configured.doc = std::make_shared<const nlohmann::json>(std::move(*doc));
         configured.supported = features::configuredTypeSupported(configured.type);
         configuredByName[configured.id] = static_cast<int>(impl->configured.size());
+        impl->configuredId[configured.id] = static_cast<std::int32_t>(impl->configured.size());
         impl->configured.push_back(std::move(configured));
     }
     // Placed features.
@@ -1505,6 +1670,7 @@ std::shared_ptr<const Features> Features::load(const worldgen::OverworldGenerato
         }
         if (!impl->configured[static_cast<std::size_t>(placed.configured)].supported) placed.supported = false;
         placedByName[placed.id] = static_cast<int>(impl->placed.size());
+        impl->placedId[placed.id] = static_cast<std::int32_t>(impl->placed.size());
         impl->placedNames.push_back(placed.id);
         if (!placed.supported) impl->unsupportedNames.push_back(placed.id);
         impl->placed.push_back(std::move(placed));
@@ -1556,6 +1722,8 @@ std::shared_ptr<const Features> Features::load(const worldgen::OverworldGenerato
     }
     features::sortFeatures(*impl, biomeStepLists, order.size());
     impl->treeFacts.assign(generator.biomes().size(), Impl::TreeFact{});
+    // Every memo of a node of the last table is about an address that means something else now (see NodeMemo).
+    features::bumpDataEpoch();
     return std::shared_ptr<const Features>(new Features(std::move(impl)));
 }
 
@@ -1639,7 +1807,7 @@ void runFeaturePass(const Features::Impl& impl, features::FeatureWorld& world, c
     context.targetZ = pass.targetZ;
     const std::int64_t decorationSeed = random.setDecorationSeed(impl.generator->seed(), pass.cx * 16, pass.cz * 16);
     const std::vector<worldgen::BiomeId>& biomes = *pass.biomes;
-    static const bool traceBiomes = std::getenv("FALCON_FEATURE_BIOME_TRACE") != nullptr;
+    const bool traceBiomes = features::featureProbes().biomeTrace;
     if (traceBiomes && pass.own) {
         std::string names;
         for (worldgen::BiomeId biome : biomes) names += impl.generator->biomes().name(biome) + std::string(" ");
@@ -1689,8 +1857,8 @@ void runFeaturePass(const Features::Impl& impl, features::FeatureWorld& world, c
             // FALCON_FEATURE_TRACE=1: every placed feature of the chunk that is being decorated, whether it wrote
             // anything, and how many blocks it wrote. The line a disagreement with the game's decoration is read
             // from first.
-            static const bool trace = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
-            static const bool traceAll = std::getenv("FALCON_FEATURE_TRACE_ALL") != nullptr;  // (every pass, not only this chunk's own)
+            static const bool trace = features::featureProbes().trace;
+            static const bool traceAll = features::featureProbes().traceAll;  // (every pass, not only this chunk's own)
             if (trace && (pass.own || traceAll)) {
                 std::fprintf(stderr, "[features] pass %d,%d into chunk %d,%d step %2d index %3d %-42s %s (%d blocks)\n", pass.cx, pass.cz, pass.targetX / 16,
                              pass.targetZ / 16, step, sortedPosition, impl.placed[static_cast<std::size_t>(placedIndex)].id.c_str(), placed ? "placed" : "-", placedBlocks);
@@ -1909,10 +2077,8 @@ bool Features::Impl::place(int placedIndex, Context& context, int x, int y, int 
 }
 
 std::int32_t Features::Impl::indexOf(std::string_view id) const {
-    for (std::size_t i = 0; i < placed.size(); ++i) {
-        if (placed[i].id == id) return static_cast<std::int32_t>(i);
-    }
-    return -1;
+    const auto it = placedId.find(id);
+    return it == placedId.end() ? -1 : it->second;
 }
 
 bool Features::Impl::placeByName(std::string_view id, Context& context, int x, int y, int z) const {

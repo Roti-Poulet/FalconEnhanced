@@ -42,22 +42,45 @@ struct OreTarget {
     Block state = Block::Air;
 };
 
-// The `targets` of an ore feature: which block each state may replace.
-std::vector<OreTarget> oreTargets(Context& context, const nlohmann::json& config) {
-    std::vector<OreTarget> out;
+// The `targets` of an ore feature: which block each state may replace. It is read once per configured feature (a vein
+// re-reads it at every placement otherwise, and every one of a vein's candidate blocks tests it), and only when every
+// target's state is a fixed block: a weighted state provider would draw from the decoration random, which is part of the
+// vein's own sequence of draws.
+//
+// (Through thread_local pointers and not `static thread_local` values: MinGW's emulated TLS does not construct a
+// thread_local object with a dynamic initialisation on any thread but the first, so a value would be garbage here.)
+const std::vector<OreTarget>& oreTargets(Context& context, const nlohmann::json& config) {
+    static thread_local NodeMemo<std::vector<OreTarget>, 64>* memo = nullptr;
+    static thread_local std::vector<OreTarget>* scratch = nullptr;
+    if (memo == nullptr) memo = new NodeMemo<std::vector<OreTarget>, 64>();
+    if (scratch == nullptr) scratch = new std::vector<OreTarget>();
+    if (const std::vector<OreTarget>* known = memo->find(&config)) return *known;
+    std::vector<OreTarget>& out = *scratch;
+    out.clear();
+    bool cacheable = true;
     const auto targets = config.find("targets");
-    if (targets == config.end() || !targets->is_array()) return out;
-    for (const auto& entry : *targets) {
-        if (!entry.is_object()) continue;
-        OreTarget target;
-        const auto rule = entry.find("target");
-        if (rule != entry.end()) target.target = parsePredicate(*rule);
-        resolvePredicateStates(target.target, context.registry);
-        const auto state = entry.find("state");
-        if (state != entry.end()) target.state = stateOf(*state, context.registry, context.random);
-        if (target.state != Block::Air && target.target.kind != BlockPredicate::Kind::Unsupported) out.push_back(target);
+    if (targets != config.end() && targets->is_array()) {
+        for (const auto& entry : *targets) {
+            if (!entry.is_object()) continue;
+            OreTarget target;
+            const auto rule = entry.find("target");
+            if (rule != entry.end()) target.target = parsePredicate(*rule);
+            resolvePredicateStates(target.target, context.registry);
+            const auto state = entry.find("state");
+            if (state != entry.end()) {
+                Block fixed = Block::Air;
+                if (plainState(*state, context.registry, fixed)) {
+                    target.state = fixed;
+                } else {
+                    cacheable = false;  // (still resolved here, from this placement's own random)
+                    target.state = stateOf(*state, context.registry, context.random);
+                }
+            }
+            if (target.state != Block::Air && target.target.kind != BlockPredicate::Kind::Unsupported) out.push_back(std::move(target));
+        }
     }
-    return out;
+    if (!cacheable) return out;
+    return memo->add(&config) = std::move(out);
 }
 
 // A block next to the vein: a chunk outside this one reads as rock, not as air (the game sees its neighbour chunk;
@@ -101,8 +124,15 @@ bool oreDoPlace(Context& context, const std::vector<OreTarget>& targets, int siz
     // OreFeature.doPlace's BitSet: width * height * width bits, one per cell of the box, laid out x, then y (stride width),
     // then z (stride width * height) -- as the game indexes it. (This was laid out x-major, y stride one, so one cell's flag
     // stood for another's and a vein placed about half of its blocks: tuff 1291 against the game's 1516 in one chunk.)
-    std::vector<bool> visited(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * static_cast<std::size_t>(width), false);
-    std::vector<double> nodes(static_cast<std::size_t>(size) * 4, 0.0);  // x, y, z, radius
+    // The two buffers are kept on the thread: a vein is placed tens of times a chunk, and these were two allocations each.
+    static thread_local std::vector<bool>* visitedBuffer = nullptr;
+    static thread_local std::vector<double>* nodesBuffer = nullptr;
+    if (visitedBuffer == nullptr) visitedBuffer = new std::vector<bool>();
+    if (nodesBuffer == nullptr) nodesBuffer = new std::vector<double>();
+    std::vector<bool>& visited = *visitedBuffer;
+    std::vector<double>& nodes = *nodesBuffer;
+    visited.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * static_cast<std::size_t>(width), false);
+    nodes.assign(static_cast<std::size_t>(size) * 4, 0.0);  // x, y, z, radius
     for (int i = 0; i < size; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(size);
         const double radius = (static_cast<double>(mthSinF(static_cast<double>(3.1415927f * t)) + 1.0f) *
@@ -182,7 +212,7 @@ bool placeOre(Context& context, const nlohmann::json& config, int x, int y, int 
     const int size = intOf(config, "size", 0);
     const float discardChance = static_cast<float>(config.value("discard_chance_on_air_exposure", 0.0));
     if (size <= 0) return false;
-    const std::vector<OreTarget> targets = oreTargets(context, config);
+    const std::vector<OreTarget>& targets = oreTargets(context, config);
     const float angle = context.random.nextFloat() * 3.1415927f;
     if (targets.empty()) return false;  // (after the draw: the game draws the angle whatever the targets turn out to be)
     static const bool trace = std::getenv("FALCON_ORE_TRACE") != nullptr;
@@ -222,7 +252,7 @@ bool placeScatteredOre(Context& context, const nlohmann::json& config, int x, in
     const int size = intOf(config, "size", 0);
     const float discardChance = static_cast<float>(config.value("discard_chance_on_air_exposure", 0.0));
     if (size <= 0) return false;
-    const std::vector<OreTarget> targets = oreTargets(context, config);
+    const std::vector<OreTarget>& targets = oreTargets(context, config);
     const int count = context.random.nextInt(size + 1);
     if (targets.empty()) return false;  // (after the draw: the game draws the count whatever the targets turn out to be)
     for (int i = 0; i < count; ++i) {

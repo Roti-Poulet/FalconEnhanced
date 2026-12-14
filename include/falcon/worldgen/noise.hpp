@@ -42,11 +42,14 @@ protected:
 class SmearedPerlinNoise : public PerlinNoise {
 public:
     SmearedPerlinNoise() = default;
-    SmearedPerlinNoise(RandomSource& random, double fudgeYScale) : PerlinNoise(random), fudgeYScale_(fudgeYScale) {}
+    SmearedPerlinNoise(RandomSource& random, double fudgeYScale);
     [[nodiscard]] float get(double x, double y, double z) const;
 
 private:
     double fudgeYScale_ = 1.0;
+    // True when fudgeYScale_ is far above 1, which it is for every layer of the game's blended noises: the y fraction
+    // (always below 1) then snaps to 0 and the smear does nothing at all.
+    bool flat_ = false;
 };
 
 // ---------------------------------------------------------------------------------------------------------------

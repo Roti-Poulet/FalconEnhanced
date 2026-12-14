@@ -1,6 +1,6 @@
 // How fast chunks are made, and a hash of what is made: for speeding up terrain generation without changing a single block.
 //
-//   falcon_bench_chunks [--size N] [--threads T] [--seed S] [--light] [--no-caves] [--no-decorate] [--lod-bench] [--sample gen|light <file>]
+//   falcon_bench_chunks [--size N] [--threads T (0 or left out: every logical processor)] [--seed S] [--light] [--no-caves] [--no-decorate] [--lod-bench] [--sample gen|light <file>]
 //
 // Makes the N x N chunks round the spawn of the seed the way the game's workers do (terrain, the caves and ores, the decoration), on T threads, then (with --light) the light of
 // the ones that have all their neighbours. Prints the time per chunk and a hash of every block, biome and light value: the hash is the same for any T and must stay the same
@@ -89,7 +89,7 @@ std::uint64_t hashLight(int cx, int cz, const falcon::ChunkLight& light) {
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // (the lines show up as they are made, also into a file)
     int size = 12;
-    unsigned threads = 1;
+    unsigned threads = 0;  // (0: every logical processor - the pipeline is asynchronous, so this is what the game runs)
     std::int64_t seed = 12345;
     bool withLight = false, withCaves = true, withDecoration = true, lodBench = false, oldDecoration = false, diffLegacy = false;
     std::string samplePhase, sampleFile;  // --sample gen|light <file>
@@ -113,6 +113,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    if (threads == 0) threads = std::max(2u, std::thread::hardware_concurrency());
     threads = std::max(1u, threads);
     if (!sampleFile.empty()) {
 #ifdef _WIN32

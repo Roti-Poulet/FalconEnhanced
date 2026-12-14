@@ -368,6 +368,8 @@ struct InterpState {
 struct VolumeScratch {
     std::vector<float> arena;
     std::vector<InterpState> interps;
+    // Per plan: which entries of its region depend on y alone (see runVolume).
+    std::vector<std::vector<std::uint8_t>> columnOnly;
 };
 
 VolumeScratch& volumeScratch() {
@@ -489,6 +491,49 @@ void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, c
     for (std::size_t q = 0; q < plan.interps.size(); ++q) prepareInterp(ev, g.nodes[static_cast<std::size_t>(plan.interps[q])], v, sc.interps[q]);
     float* const arena = sc.arena.data();
 
+    // The part of the plan that depends on y alone (the ore veins' `y` gradient, most of all) is the same column in every
+    // (x, z) of the volume: worked out once here instead of once per column. `axes` is exact for every op, so a node
+    // without x or z in it can be evaluated anywhere.
+    const std::size_t planIndex = static_cast<std::size_t>(g.planOfNode[static_cast<std::size_t>(plan.root)]);
+    if (sc.columnOnly.size() <= planIndex) sc.columnOnly.resize(planIndex + 1);
+    std::vector<std::uint8_t>& columnOnly = sc.columnOnly[planIndex];
+    if (columnOnly.size() != plan.region.size()) {
+        columnOnly.assign(plan.region.size(), 0);
+        for (std::size_t r = 0; r < plan.region.size(); ++r) {
+            const std::int32_t id = plan.region[r];
+            const Node& n = g.nodes[static_cast<std::size_t>(id)];
+            columnOnly[r] = id != plan.root && (n.axes & (kAxisX | kAxisZ)) == 0 ? 1 : 0;
+        }
+    }
+    // One column of a node that needs no x or z: its value at each y of the volume.
+    const auto fillYColumn = [&](int id, float* o, int bx, int bz) {
+        const Node& nd = g.nodes[static_cast<std::size_t>(id)];
+        if (nd.op == Op::Gradient) {  // (Gradient.compute written out: a ramp, with no evaluator round trip per block)
+            const int axis = nd.i0;
+            for (int j = 0; j < sy; ++j) {
+                const int coord = axis == 0 ? bx : axis == 1 ? v.blockY(j) : bz;
+                const int c = coord < nd.i2 ? nd.i2 : (coord > nd.i3 ? nd.i3 : coord);
+                o[j] = nd.f0 + static_cast<float>(c - nd.i1) * nd.f1;
+            }
+            return;
+        }
+        if ((nd.axes & kAxisY) == 0) {
+            ev.setPosition(bx, v.minY, bz);
+            const float val = EvaluatorAccess::eval(ev, id);
+            std::fill(o, o + sy, val);
+            return;
+        }
+        for (int j = 0; j < sy; ++j) {
+            ev.setPosition(bx, v.blockY(j), bz);
+            o[j] = EvaluatorAccess::eval(ev, id);
+        }
+    };
+    for (std::size_t r = 0; r < plan.region.size(); ++r) {
+        if (!columnOnly[r]) continue;
+        const std::int32_t id = plan.region[r];
+        fillYColumn(id, arena + static_cast<std::size_t>(plan.slotOf[static_cast<std::size_t>(id)]) * static_cast<std::size_t>(sy), v.minX, v.minZ);
+    }
+
     for (int k = 0; k < v.sizeZ; ++k) {
         const int bz = v.blockZ(k);
         for (int i = 0; i < v.sizeX; ++i) {
@@ -501,21 +546,11 @@ void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, c
                 return {slot(id), 1};
             };
             // A subtree without interpolation, evaluated at each block of the column.
-            const auto leaf = [&](int id, float* o) {
-                const Node& nd = g.nodes[static_cast<std::size_t>(id)];
-                if ((nd.axes & kAxisY) == 0) {
-                    ev.setPosition(bx, v.minY, bz);
-                    const float val = EvaluatorAccess::eval(ev, id);
-                    std::fill(o, o + sy, val);
-                } else {
-                    for (int j = 0; j < sy; ++j) {
-                        ev.setPosition(bx, v.blockY(j), bz);
-                        o[j] = EvaluatorAccess::eval(ev, id);
-                    }
-                }
-            };
+            const auto leaf = [&](int id, float* o) { fillYColumn(id, o, bx, bz); };
 
-            for (const std::int32_t id : plan.region) {
+            for (std::size_t r = 0; r < plan.region.size(); ++r) {
+                if (columnOnly[r]) continue;  // (done, once, above)
+                const std::int32_t id = plan.region[r];
                 const Node& n = g.nodes[static_cast<std::size_t>(id)];
                 float* const o = slot(id);
                 if (n.op == Op::Interpolated) {
