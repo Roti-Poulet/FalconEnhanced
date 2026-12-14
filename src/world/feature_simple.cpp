@@ -138,12 +138,18 @@ bool placeDisk(Context& context, const nlohmann::json& config, int x, int y, int
     // The target: what the disc may replace (dirt, stone, ...).
     std::optional<BlockPredicate> target;
     const auto targetJson = config.find("target");
-    if (targetJson != config.end()) target = parsePredicate(*targetJson);
+    if (targetJson != config.end()) {
+        target = parsePredicate(*targetJson);
+        resolvePredicateStates(*target, context.registry);  // (a list of names becomes blocks here)
+    }
+    // DiskFeature.place: one column at a time, each from its top down (placeColumn's `for (y = top; y > bottom; --y)`;
+    // bottom is the origin's y minus halfHeight minus one). The order is the disc's own rule: the state provider's
+    // "the block below is air" test (disk_sand's sandstone) must see the ground, not the sand this disc just put there.
     int replaced = 0;
     for (int dz = -radius; dz <= radius; ++dz) {
         for (int dx = -radius; dx <= radius; ++dx) {
             if (dx * dx + dz * dz > radius * radius) continue;
-            for (int dy = -halfHeight; dy <= halfHeight; ++dy) {
+            for (int dy = halfHeight; dy >= -halfHeight; --dy) {
                 const int yy = y + dy;
                 if (yy < kMinY || yy >= kMaxY) continue;
                 if (target && !testPredicate(*target, context, x + dx, yy, z + dz)) continue;

@@ -349,36 +349,6 @@ void Structures::pillagerOutpost(Placer& at) const {
     if (!registry_.isAir(hay)) at.put(tx + 2, ty + 1, tz + 2, hay);
 }
 
-// The desert well (a 5 by 5 ring of sandstone with a pool of water in it, four posts and a roof): what the game puts in a desert.
-void Structures::desertWell(Placer& at) const {
-    const Block sandstone = named(registry_, "sandstone");
-    const Block slab = named(registry_, "sandstone_slab");
-    const Block water = named(registry_, "water");
-    const Block wall = named(registry_, "sandstone_wall");
-    if (registry_.isAir(sandstone)) return;
-    const int oy = at.oy;
-    at.box(-2, oy, -2, 2, oy, 2, sandstone);
-    at.hollow(-1, oy, -1, 1, oy, 1);
-    for (int z = -1; z <= 1; ++z) {
-        for (int x = -1; x <= 1; ++x) {
-            at.put(x, oy - 1, z, water);
-            at.clear(x, oy - 2, z);
-        }
-    }
-    for (const auto& [x, z] : {std::pair{-2, -2}, std::pair{2, -2}, std::pair{-2, 2}, std::pair{2, 2}}) {
-        for (int y = oy + 1; y <= oy + 3; ++y) at.put(x, y, z, registry_.isAir(wall) ? sandstone : wall);
-    }
-    if (!registry_.isAir(slab)) {
-        for (int i = -2; i <= 2; ++i) {
-            at.put(i, oy + 4, -2, slab);
-            at.put(i, oy + 4, 2, slab);
-            at.put(-2, oy + 4, i, slab);
-            at.put(2, oy + 4, i, slab);
-        }
-        at.put(0, oy + 4, 0, slab);
-    }
-}
-
 // A ruined portal: the obsidian frame of a nether portal with a quarter of it turned to crying obsidian and some of it broken away,
 // standing in a patch of the Nether that came through with it (netherrack, magma and a block of gold), which is what the game's is.
 void Structures::ruinedPortal(Placer& at, const std::string& variant) const {
@@ -603,57 +573,6 @@ void Structures::abandonedCamp(Placer& at) const {
     }
     if (!registry_.isAir(log)) {
         for (int i = -1; i <= 1; ++i) at.put(3 + i, oy + 1, 2, log);
-    }
-}
-
-// A mineshaft: a corridor of oak supports twenty blocks either way with rails along its floor, and two branches off it, cut through
-// the stone at whatever depth the place was given. The game's is a sprawling thing of many corridors; this is one of its crossings.
-void Structures::mineshaft(Placer& at) const {
-    const Block plank = named(registry_, "oak_planks");
-    const Block fence = named(registry_, "oak_fence");
-    const Block rail = named(registry_, "rail");
-    const Block cobweb = named(registry_, "cobweb");
-    const Block coal = named(registry_, "coal_ore");
-    const Block iron = named(registry_, "iron_ore");
-    if (registry_.isAir(plank)) return;
-    const int y = at.oy, floor = y - 1;
-    // A corridor three blocks wide and three high, with rails down the middle of its floor and, every fifth block, a frame of two
-    // fence posts and a beam of planks against the walls.
-    const auto corridor = [&](int x0, int z0, int x1, int z1) {
-        const bool alongX = std::abs(x1 - x0) >= std::abs(z1 - z0);
-        const int length = alongX ? std::abs(x1 - x0) : std::abs(z1 - z0);
-        for (int i = 0; i <= length; ++i) {
-            const int x = x0 + (x1 - x0) * i / std::max(1, length), z = z0 + (z1 - z0) * i / std::max(1, length);
-            for (const int side : {-1, 0, 1}) {
-                const int cx = alongX ? x : x + side, cz = alongX ? z + side : z;
-                at.hollow(cx, y, cz, cx, y + 2, cz);
-            }
-            if (i % 2 == 0 && !registry_.isAir(rail)) at.put(x, floor, z, rail);
-            if (i % 5 == 0) {
-                for (const int side : {-1, 1}) {
-                    const int px = alongX ? x : x + side * 2, pz = alongX ? z + side * 2 : z;
-                    if (!registry_.isAir(fence)) {
-                        at.put(px, y, pz, fence);
-                        at.put(px, y + 1, pz, fence);
-                    }
-                }
-                for (const int along : {-2, -1, 0, 1, 2}) {  // (the beam the two posts carry, over the corridor)
-                    at.put(alongX ? x : x + along, y + 2, alongX ? z + along : z, plank);
-                }
-            }
-        }
-    };
-    corridor(-20, 0, 20, 0);
-    const int branch = -12 + at.nextInt(24);
-    corridor(branch, 0, branch + at.nextInt(8) - 4, -18);
-    const int branch2 = -12 + at.nextInt(24);
-    corridor(branch2, 0, branch2 + at.nextInt(8) - 4, 18);
-    if (!registry_.isAir(cobweb)) {
-        for (int i = 0; i < 6; ++i) at.put(-20 + at.nextInt(40), y + 2, -1 + at.nextInt(3), cobweb);
-    }
-    for (int i = 0; i < 4; ++i) {  // (the ores the miners were following, left in the walls of the corridor)
-        const int x = -18 + at.nextInt(36);
-        at.put(x, y + at.nextInt(3), at.chance(0.5f) ? -2 : 2, at.chance(0.5f) && !registry_.isAir(iron) ? iron : coal);
     }
 }
 

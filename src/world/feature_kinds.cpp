@@ -50,36 +50,48 @@ bool placeConfiguredType(Context& context, std::string_view type, const nlohmann
     if (type == "minecraft:netherrack_replace_blobs") return placeNetherrackReplaceBlobs(context, doc, x, y, z);
     if (type == "minecraft:projected_random_patchy_square") return placeProjectedRandomPatchySquare(context, doc, x, y, z);
     if (type == "minecraft:no_op") return false;
+    if (type == "minecraft:vines") return placeVines(context, x, y, z);
+    if (type == "minecraft:blue_ice") return placeBlueIce(context, x, y, z);
+    if (type == "minecraft:spike") return placeIceSpike(context, doc, x, y, z);
+    if (type == "minecraft:underwater_magma") return placeUnderwaterMagma(context, doc, x, y, z);
+    if (type == "minecraft:fossil") return placeFossil(context, doc, x, y, z);
+    if (type == "minecraft:template") return placeTemplateFeature(context, doc, x, y, z);
+    if (type == "minecraft:fallen_tree") return placeFallenTree(context, doc, x, y, z);
     if (type == "minecraft:random_selector") {
-        // RandomSelectorFeature: one roll, then the entries in order against their chances, else the default.
-        float roll = context.random.nextFloat();
+        // RandomSelectorFeature: every entry rolls its own nextFloat and is taken when that roll is under its chance
+        // (bytecode: nextFloat, fcmpg, ifge on to the next entry -- not one roll against running totals). The number
+        // of draws matters as much as the pick: the chosen tree's own height and radius are drawn from the same
+        // source, so the entries before the default still advance it.
         const auto features = doc.find("features");
         if (features != doc.end() && features->is_array()) {
             for (const auto& entry : *features) {
                 const float chance = entry.value("chance", 0.0f);
-                if (roll < chance) {
+                if (context.random.nextFloat() < chance) {
                     const auto feature = entry.find("feature");
                     return feature != entry.end() && placeInline(context, *feature, x, y, z);
                 }
-                roll -= chance;
             }
         }
         const auto fallback = doc.find("default");
         return fallback != doc.end() && placeInline(context, *fallback, x, y, z);
     }
     if (type == "minecraft:weighted_random_selector") {
-        // WeightedRandomSelectorFeature: one entry picked by weight (Util.getRandom over the weighted list).
+        // WeightedRandomSelectorFeature: WeightedList.getRandom -- one nextInt over the SUM of the weights (a weight-0
+        // entry holds no slot in the game's flat selector, so it is never picked), then the entry whose slot it is. An
+        // empty list has no selector at all and draws nothing.
         const auto features = doc.find("features");
         if (features == doc.end() || !features->is_array() || features->empty()) return false;
         int total = 0;
-        for (const auto& entry : *features) total += std::max(1, entry.value("weight", 1));
+        for (const auto& entry : *features) total += entry.value("weight", 1);
+        if (total <= 0) return false;
         int pick = context.random.nextInt(total);
         for (const auto& entry : *features) {
-            pick -= std::max(1, entry.value("weight", 1));
-            if (pick < 0) {
+            const int weight = entry.value("weight", 1);
+            if (pick < weight) {
                 const auto data = entry.find("data");
                 return data != entry.end() && placeInline(context, *data, x, y, z);
             }
+            pick -= weight;
         }
         return false;
     }
@@ -90,16 +102,19 @@ bool placeConfiguredType(Context& context, std::string_view type, const nlohmann
         return placeInline(context, (*features)[pick], x, y, z);
     }
     if (type == "minecraft:random_boolean_selector") {
-        const auto feature = doc.find(doc.value("value", true) ? "feature_true" : "feature_false");
+        // RandomBooleanSelectorFeature: one nextBoolean picks the feature (the stream advances even when the pick makes
+        // no difference: the entry after it is another tree's height draw).
+        const auto feature = doc.find(context.random.nextBoolean() ? "feature_true" : "feature_false");
         return feature != doc.end() && placeInline(context, *feature, x, y, z);
     }
     if (type == "minecraft:sequence") {
-        bool any = false;
+        // SequenceFeature: every feature in order, and the first one that places nothing ends the sequence.
         const auto features = doc.find("features");
-        if (features != doc.end() && features->is_array()) {
-            for (const auto& entry : *features) any = placeInline(context, entry, x, y, z) || any;
+        if (features == doc.end() || !features->is_array()) return false;
+        for (const auto& entry : *features) {
+            if (!placeInline(context, entry, x, y, z)) return false;
         }
-        return any;
+        return true;
     }
     return false;
 }

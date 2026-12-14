@@ -73,9 +73,18 @@ bool neighbourIsAir(Context& context, int x, int y, int z) {
 // did not throw it away for touching air. The roll is drawn before the air test, as the game draws it.
 bool oreCanPlace(Context& context, const OreTarget& target, int x, int y, int z, float discardChance) {
     if (!testPredicate(target.target, context, x, y, z)) return false;
-    // AbstractOreFeature.shouldSkipAirCheck: a chance outside (0,1) skips the check without a draw.
-    bool skipAirCheck = true;
-    if (discardChance > 0.0f && discardChance < 1.0f) skipAirCheck = context.random.nextFloat() >= discardChance;
+    // AbstractOreFeature.shouldSkipAirCheck: a chance of 0 or less skips the check; a chance of 1 or more means the check
+    // always runs; between the two the game rolls, and a roll below the chance runs the check. (The port used to treat a
+    // chance of 1 as "skip", which is the opposite: the ancient debris is the one ore configured that way, and it is
+    // placed against air where the game drops it.)
+    bool skipAirCheck;
+    if (discardChance <= 0.0f) {
+        skipAirCheck = true;
+    } else if (discardChance >= 1.0f) {
+        skipAirCheck = false;
+    } else {
+        skipAirCheck = context.random.nextFloat() >= discardChance;
+    }
     if (skipAirCheck) return true;
     static constexpr int kOffsets[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
     for (const auto& offset : kOffsets) {
@@ -174,8 +183,8 @@ bool placeOre(Context& context, const nlohmann::json& config, int x, int y, int 
     const float discardChance = static_cast<float>(config.value("discard_chance_on_air_exposure", 0.0));
     if (size <= 0) return false;
     const std::vector<OreTarget> targets = oreTargets(context, config);
-    if (targets.empty()) return false;
     const float angle = context.random.nextFloat() * 3.1415927f;
+    if (targets.empty()) return false;  // (after the draw: the game draws the angle whatever the targets turn out to be)
     static const bool trace = std::getenv("FALCON_ORE_TRACE") != nullptr;
     if (trace) std::fprintf(stderr, "[ore] %-28s size %d at %d,%d,%d (angle %.4f)\n", context.placed ? context.placed->id.c_str() : "?", size, x, y, z, static_cast<double>(angle));
     const float spread = static_cast<float>(size) / 8.0f;
@@ -193,11 +202,13 @@ bool placeOre(Context& context, const nlohmann::json& config, int x, int y, int 
     const int height = 2 * (2 + i);
     for (int bx = minX; bx <= minX + width; ++bx) {
         for (int bz = minZ; bz <= minZ + width; ++bz) {
-            // OreFeature.place skips a vein whose bottom is above the column's ocean floor (nothing to replace up there).
-            // A column outside this chunk has no heightmap here (the game reads its neighbour chunk's), and asking the
-            // generator for one is a whole column's worth of work per ore of every neighbour chunk; the check is taken as
-            // passed there instead, which costs a vein that lies entirely over the terrain and changes no block.
-            if (!context.world.inside(bx, bz) || minY <= context.world.height(FeatureWorld::OceanFloor, bx, bz)) {
+            // OreFeature.place skips a vein whose bottom is above every column's ocean floor (nothing to replace up
+            // there) and then draws nothing at all -- not even the size node radii of doPlace. So a column of another
+            // chunk has to answer with its own height here like any other: taking the check as passed there (which this
+            // did) places a vein the game skips that only lies over the terrain, which changes no block but leaves the
+            // feature's random a whole vein of draws ahead -- and every later vein of that feature lands elsewhere.
+            // That is what the granite of a neighbour chunk, and the second vein of ore_granite_lower, came to.
+            if (minY <= context.world.height(FeatureWorld::OceanFloor, bx, bz)) {
                 return oreDoPlace(context, targets, size, discardChance, x1, x2, y1, y2, z1, z2, minX, minY, minZ, width, height);
             }
         }
@@ -212,8 +223,8 @@ bool placeScatteredOre(Context& context, const nlohmann::json& config, int x, in
     const float discardChance = static_cast<float>(config.value("discard_chance_on_air_exposure", 0.0));
     if (size <= 0) return false;
     const std::vector<OreTarget> targets = oreTargets(context, config);
-    if (targets.empty()) return false;
     const int count = context.random.nextInt(size + 1);
+    if (targets.empty()) return false;  // (after the draw: the game draws the count whatever the targets turn out to be)
     for (int i = 0; i < count; ++i) {
         const int range = std::min(i, 7);
         // ScatteredOreFeature.getRandomPlacementInOneAxisRelativeToOrigin: Math.round((nextFloat - nextFloat) * range),

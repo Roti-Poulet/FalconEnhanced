@@ -53,7 +53,7 @@ std::string withNamespace(std::string_view id) {
 
 // An anchor of a height provider ("absolute", "above_bottom", "below_top", "relative_to_sea_level") to a block y. The
 // anchors count from the dimension's own bottom, height and sea level (NoiseSettings.minY / height / sea_level), not
-// from this world's -64..320: the Nether's "below_top" is 128 - n and its "relative_to_sea_level" is 32 + n.
+// from this world's -64..319: the Nether's "below_top" is 128 - n and its "relative_to_sea_level" is 32 + n.
 bool anchorY(const nlohmann::json& anchor, int& out, const HeightBounds& bounds) {
     if (anchor.is_number()) {
         out = anchor.get<int>();
@@ -73,7 +73,11 @@ bool anchorY(const nlohmann::json& anchor, int& out, const HeightBounds& bounds)
     }
     if (anchor.contains("below_top")) {
         value = anchor["below_top"].get<int>();
-        out = bounds.minY + bounds.height - value;
+        // VerticalAnchor.BelowTop.resolveY: getMinGenY() + getGenDepth() - 1 - offset. The -1 is the game's: "below_top
+        // 0" is the world's last layer (319), not the first one above it. Without it every height_range that ends
+        // "below_top" (all of the ores but granite) drew nextInt(385) where the game draws nextInt(384): the draws stay
+        // in step -- one call either way -- but the vein's y comes out another number, so the vein lands elsewhere.
+        out = bounds.minY + bounds.height - 1 - value;
         return true;
     }
     if (anchor.contains("relative_to_sea_level")) {  // (VerticalAnchor.aboveSeaLevel: the basalt columns of the deltas)
@@ -310,10 +314,24 @@ BlockPredicate parsePredicate(const nlohmann::json& j, const HeightBounds& bound
         out.tag = j.value("tag", std::string());
     } else if (type == "minecraft:matching_blocks") {
         out.kind = BlockPredicate::Kind::MatchingBlocks;
+        // `blocks` is one block, a `#tag`, or a LIST of blocks (the disks' targets are lists: dirt and grass_block,
+        // and every one of those features used to place nothing because an empty list matches no block at all).
         const auto blocks = j.find("blocks");
         if (blocks != j.end()) {
-            if (blocks->is_string()) out.blocks.push_back(Block::Air);  // (replaced by the loader: a name)
-            out.tag = blocks->is_string() ? blocks->get<std::string>() : std::string();
+            const auto addName = [&out](const nlohmann::json& entry) {
+                if (entry.is_string()) out.names.push_back(entry.get<std::string>());
+            };
+            if (blocks->is_array()) {
+                for (const auto& entry : *blocks) addName(entry);
+            } else {
+                addName(*blocks);  // (replaced by the loader: one name)
+            }
+            if (out.names.size() == 1) {
+                out.tag = out.names.front();
+                out.names.clear();
+            } else {
+                out.blocks.assign(out.names.size(), Block::Air);  // (a placeholder, so the list is not empty)
+            }
         }
     } else if (type == "minecraft:block_match" || type == "minecraft:blockstate_match") {
         // A rule test's block match. blockstate_match also names properties; they are not read (the block is), which is
@@ -463,11 +481,16 @@ Modifier parseModifier(const nlohmann::json& j, const HeightBounds& bounds) {
         out.kind = Modifier::Kind::SurfaceRelative;
         const std::string name = j.value("heightmap", std::string("OCEAN_FLOOR_WG"));
         out.heightmap = name == "WORLD_SURFACE" || name == "WORLD_SURFACE_WG" ? FeatureWorld::WorldSurface
-                       : name == "MOTION_BLOCKING" ? FeatureWorld::MotionBlocking : FeatureWorld::OceanFloor;
-        out.relMin = intOf(j, "min", 0);
-        out.relMax = intOf(j, "max", 0);
-        if (!j.contains("min")) out.relMin = -1000000;
-        if (!j.contains("max")) out.relMax = 1000000;
+                       : name == "MOTION_BLOCKING" ? FeatureWorld::MotionBlocking
+                       : name == "MOTION_BLOCKING_NO_LEAVES" ? FeatureWorld::MotionBlockingNoLeaves
+                                                             : FeatureWorld::OceanFloor;
+        // (26.3 names them max_inclusive/min_inclusive; the optional one that is absent is unbounded, as the game's
+        // OptionalInt is. Reading "max"/"min" left the filter open -- every position passed, and underwater_magma, whose
+        // only filter is this one, ran where the game's seafloor was too shallow.)
+        const auto minIt = j.find("min_inclusive");
+        const auto maxIt = j.find("max_inclusive");
+        out.relMin = minIt != j.end() && minIt->is_number() ? minIt->get<int>() : (j.contains("min") ? intOf(j, "min", 0) : -1000000);
+        out.relMax = maxIt != j.end() && maxIt->is_number() ? maxIt->get<int>() : (j.contains("max") ? intOf(j, "max", 0) : 1000000);
     } else if (type == "minecraft:noise_threshold_count") {
         out.kind = Modifier::Kind::NoiseThresholdCount;
         out.noiseLevel = doubleOf(j, "noise_level", 0.0);
@@ -654,7 +677,12 @@ double IntProvider::mean() const {
 int HeightProvider::sample(DecorationRandom& random) const {
     switch (kind) {
         case Kind::Constant: return min;
-        case Kind::Uniform: return betweenInclusive(random, min, max);
+        case Kind::Uniform: {
+            // TEMPORARY measurement hook: FALCON_ORE_BOUND=<n> forces the uniform draw's bound.
+            static const int forced = std::getenv("FALCON_ORE_BOUND") ? std::atoi(std::getenv("FALCON_ORE_BOUND")) : 0;
+            if (forced > 0) return min + random.nextInt(forced);
+            return betweenInclusive(random, min, max);
+        }
         case Kind::VeryBiasedToBottom: return min + random.nextInt(random.nextInt(max - min + 1) + 1);
         case Kind::Trapezoid: {
             const int span = max - min;
@@ -719,62 +747,118 @@ float FloatProvider::sample(DecorationRandom& random) const {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The world of one chunk
+// The world of the nine chunks a pass writes into
 
-FeatureWorld::FeatureWorld(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras, const worldgen::OverworldGenerator& generator,
-                           const BlockRegistry& registry)
-    : blocks_(static_cast<std::size_t>(kWorldHeight) * 256, Block::Air), chunkX_(chunkX), chunkZ_(chunkZ), generator_(generator), registry_(registry) {
-    for (int y = kMinY; y < kMaxY; ++y) {
-        for (int z = 0; z < 16; ++z) {
-            for (int x = 0; x < 16; ++x) blocks_[static_cast<std::size_t>(index(x, y, z))] = chunk.at(x, y, z);
+FeatureWorld::FeatureWorld(const Features::Nine& nine, int chunkX, int chunkZ, const worldgen::OverworldGenerator& generator, const BlockRegistry& registry,
+                           const BlockTags& tags, std::vector<Features::Write>* writes)
+    : chunkX_(chunkX), chunkZ_(chunkZ), generator_(generator), registry_(registry), tags_(tags), writes_(writes) {
+    // The window: the nine chunks around this one for a pass of the game's model (a feature may read and write any of them,
+    // so a tree of the next chunk reads the ground it stands on and a vein can leave its blocks here), or just this one chunk
+    // for the old path.
+    if (writes != nullptr) {
+        width_ = kWidth;
+        columns_ = kColumns;
+        originX_ = (chunkX - 1) * 16;
+        originZ_ = (chunkZ - 1) * 16;
+        blocks_.assign(static_cast<std::size_t>(kWorldHeight) * columns_, Block::Air);
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                const std::size_t slot = Features::Nine::index(dx, dz);
+                const Chunk* chunk = nine.chunks[slot];
+                if (chunk == nullptr) continue;  // (a window without that chunk: air, and writes there are dropped)
+                const int x0 = (chunkX + dx) * 16, z0 = (chunkZ + dz) * 16;
+                for (int y = kMinY; y < kMaxY; ++y) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) blocks_[static_cast<std::size_t>(index(x0 + x, y, z0 + z))] = chunk->at(x, y, z);
+                    }
+                }
+                // The heightmaps the game keeps while it decorates (the chunk's own are the ones the surface stage left it):
+                // a pass must start from its neighbours' real heightmaps, not from an estimate of the ground.
+                const worldgen::ChunkExtras* extras = nine.extras[slot];
+                if (extras == nullptr) continue;
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        const std::size_t source = static_cast<std::size_t>(x + 16 * z);
+                        const std::size_t col = static_cast<std::size_t>((z0 + z - originZ_) * width_ + (x0 + x - originX_));
+                        heights_[0 * kColumns + col] = extras->heightmaps.worldSurface[source];
+                        heights_[1 * kColumns + col] = extras->heightmaps.oceanFloor[source];
+                        heights_[2 * kColumns + col] = extras->heightmaps.motionBlocking[source];
+                        heightKnown_[0 * kColumns + col] = heightKnown_[1 * kColumns + col] = heightKnown_[2 * kColumns + col] = true;
+                        heightKnown_[3 * kColumns + col] = false;  // (MOTION_BLOCKING_NO_LEAVES: made on first use)
+                    }
+                }
+            }
+        }
+        return;
+    }
+    width_ = 16;
+    columns_ = 256;
+    originX_ = chunkX * 16;
+    originZ_ = chunkZ * 16;
+    blocks_ = std::vector<Block>(static_cast<std::size_t>(kWorldHeight) * columns_, Block::Air);
+    const Chunk* chunk = nine.chunks[Features::Nine::index(0, 0)];
+    const worldgen::ChunkExtras* extras = nine.extras[Features::Nine::index(0, 0)];
+    if (chunk != nullptr) {
+        for (int y = kMinY; y < kMaxY; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) blocks_[static_cast<std::size_t>(index(originX_ + x, y, originZ_ + z))] = chunk->at(x, y, z);
+            }
         }
     }
-    for (int z = 0; z < 16; ++z) {
-        for (int x = 0; x < 16; ++x) {
-            const std::size_t col = static_cast<std::size_t>(z * 16 + x);
-            heights_[0 * 256 + col] = extras.heightmaps.worldSurface[static_cast<std::size_t>(x + 16 * z)];
-            heights_[1 * 256 + col] = extras.heightmaps.oceanFloor[static_cast<std::size_t>(x + 16 * z)];
-            heights_[2 * 256 + col] = extras.heightmaps.motionBlocking[static_cast<std::size_t>(x + 16 * z)];
-            heightKnown_[0 * 256 + col] = heightKnown_[1 * 256 + col] = heightKnown_[2 * 256 + col] = true;
-            heightKnown_[3 * 256 + col] = false;  // (MOTION_BLOCKING_NO_LEAVES: made on first use)
+    if (extras != nullptr) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                const std::size_t source = static_cast<std::size_t>(x + 16 * z);
+                const std::size_t col = static_cast<std::size_t>(z * 16 + x);
+                heights_[0 * kColumns + col] = extras->heightmaps.worldSurface[source];
+                heights_[1 * kColumns + col] = extras->heightmaps.oceanFloor[source];
+                heights_[2 * kColumns + col] = extras->heightmaps.motionBlocking[source];
+                heightKnown_[0 * kColumns + col] = heightKnown_[1 * kColumns + col] = heightKnown_[2 * kColumns + col] = true;
+                heightKnown_[3 * kColumns + col] = false;
+            }
         }
     }
 }
 
-bool FeatureWorld::inside(int x, int z) const { return (x >> 4) == chunkX_ && (z >> 4) == chunkZ_; }
+bool FeatureWorld::inside(int x, int z) const {
+    if (writes_ == nullptr) return (x >> 4) == chunkX_ && (z >> 4) == chunkZ_;  // (the old path: this chunk only)
+    return x >= originX_ && x < originX_ + width_ && z >= originZ_ && z < originZ_ + width_;
+}
 
 Block FeatureWorld::get(int x, int y, int z) const {
     if (y < kMinY || y >= kMaxY) return Block::Air;
     if (!inside(x, z)) return Block::Air;
-    return blocks_[static_cast<std::size_t>(index(x & 15, y, z & 15))];
+    return blocks_[static_cast<std::size_t>(index(x, y, z))];
 }
 
 bool FeatureWorld::counts(int kind, Block block, int y) const {
     (void)y;
     const StateInfo& info = registry_.state(block);
+    // Heightmap.Types in 26.3 asks the tags, not the shape: WORLD_SURFACE is "not air", OCEAN_FLOOR and MOTION_BLOCKING
+    // are `#minecraft:blocks_motion_in_heightmap` (which is `#blocks_motion_no_leaves` plus `#minecraft:leaves`, so a
+    // LEAF counts and a tree may be placed on top of another tree's crown) or a fluid, and MOTION_BLOCKING_NO_LEAVES is
+    // the same without the leaves. Reading the shape instead put a snowy or a leafy column at the wrong height: the tag
+    // also holds blocks that are not full cubes (chests, fences, panes, sculk veins) and leaves it out the other way.
     switch (kind) {
         case WorldSurface: return !info.has(kStateAir);
-        case OceanFloor: return info.has(kStateFullCollision) && !info.has(kStateLiquid);
-        case MotionBlocking: return info.has(kStateFullCollision) || info.has(kStateLiquid);
-        default: {
-            if (!(info.has(kStateFullCollision) || info.has(kStateLiquid))) return false;
-            return !endsWith(registry_.type(block).name, "_leaves");
-        }
+        case OceanFloor:
+        case MotionBlocking: return tags_.contains("minecraft:blocks_motion_in_heightmap", info.block) || info.has(kStateLiquid);
+        default: return tags_.contains("minecraft:blocks_motion_in_heightmap_no_leaves", info.block) || info.has(kStateLiquid);
     }
 }
 
 void FeatureWorld::setHeight(int x, int z, int y) {
-    const std::size_t col = static_cast<std::size_t>((z & 15) * 16 + (x & 15));
+    const std::size_t col = static_cast<std::size_t>((z - originZ_) * width_ + (x - originX_));
     for (int kind = 0; kind < 4; ++kind) {
-        if (!heightKnown_[static_cast<std::size_t>(kind * 256 + col)]) continue;
-        std::int16_t& h = heights_[static_cast<std::size_t>(kind * 256 + col)];
-        const bool countsHere = counts(kind, blocks_[static_cast<std::size_t>(index(x & 15, y, z & 15))], y);
+        if (!heightKnown_[static_cast<std::size_t>(kind * kColumns + col)]) continue;
+        std::int16_t& h = heights_[static_cast<std::size_t>(kind * kColumns + col)];
+        const bool countsHere = counts(kind, blocks_[static_cast<std::size_t>(index(x, y, z))], y);
         if (countsHere) {
             if (y + 1 > h) h = static_cast<std::int16_t>(y + 1);
         } else if (y + 1 == h) {
             int scan = y - 1;
             while (scan >= kMinY) {
-                if (counts(kind, blocks_[static_cast<std::size_t>(index(x & 15, scan, z & 15))], scan)) break;
+                if (counts(kind, blocks_[static_cast<std::size_t>(index(x, scan, z))], scan)) break;
                 --scan;
             }
             h = static_cast<std::int16_t>(scan + 1);
@@ -784,11 +868,29 @@ void FeatureWorld::setHeight(int x, int z, int y) {
 
 void FeatureWorld::set(int x, int y, int z, Block block) {
     if (y < kMinY || y >= kMaxY || !inside(x, z)) return;
-    const std::size_t i = static_cast<std::size_t>(index(x & 15, y, z & 15));
+    const std::size_t i = static_cast<std::size_t>(index(x, y, z));
     if (blocks_[i] == block) return;
+    // FALCON_BLOCK_TRACE=x,y,z: every write to one position, with the pass that made it and what it replaced. The line
+    // that names the pass a contested block came from (a tree decorator and a neighbour's crown, say).
+    static const char* blockTrace = std::getenv("FALCON_BLOCK_TRACE");
+    static int traceAt[3] = {-1000000, -1000000, -1000000};
+    static const bool tracing = [&] {
+        return blockTrace != nullptr && std::sscanf(blockTrace, "%d,%d,%d", &traceAt[0], &traceAt[1], &traceAt[2]) == 3;
+    }();
+    if (tracing && x == traceAt[0] && y == traceAt[1] && z == traceAt[2]) {
+        std::fprintf(stderr, "[block] %d,%d,%d pass %d,%d: %s -> %s\n", x, y, z, chunkX_, chunkZ_, registry_.type(blocks_[i]).name.c_str(),
+                     registry_.type(block).name.c_str());
+    }
     blocks_[i] = block;
     ++changes_;
-    touched_[static_cast<std::size_t>(sectionOf(y))] = true;
+    if (writes_ != nullptr) {
+        // What the pass wrote, in the world's own coordinates: the chunk it falls in gets it when that chunk is finished
+        // (world/proto_window.hpp). The pass itself keeps reading the block out of its own window, so the features after it
+        // see it, as they do in the game.
+        writes_->push_back(Features::Write{x, y, z, block});
+    } else {
+        touched_[static_cast<std::size_t>(sectionOf(y))] = true;  // (the old path: written back into the chunk below)
+    }
     setHeight(x, z, y);
 }
 
@@ -843,22 +945,22 @@ int surfaceColumnHeight(const worldgen::OverworldGenerator& generator, int x, in
 
 int FeatureWorld::height(int kind, int x, int z) const {
     if (!inside(x, z)) {
-        // A neighbouring column: the generator's own estimate of the highest solid terrain block (it knows no plants and no
-        // water, which is what a heightmap placement means on the surface anyway). It costs a whole density column, which is
-        // why the answer is kept across chunks (SurfaceColumnCache).
+        // A column beyond the nine chunks: the generator's own estimate of the highest solid terrain block (it knows no
+        // plants and no water, which is what a heightmap placement means on the surface anyway). It costs a whole density
+        // column, which is why the answer is kept across chunks (SurfaceColumnCache).
         return surfaceColumnHeight(generator_, x, z);
     }
-    const std::size_t col = static_cast<std::size_t>((z & 15) * 16 + (x & 15));
-    if (!heightKnown_[static_cast<std::size_t>(kind * 256 + col)]) {
+    const std::size_t col = static_cast<std::size_t>((z - originZ_) * width_ + (x - originX_));
+    if (!heightKnown_[static_cast<std::size_t>(kind * kColumns + col)]) {
         int scan = kMaxY - 1;
         while (scan >= kMinY) {
-            if (counts(kind, blocks_[static_cast<std::size_t>(index(x & 15, scan, z & 15))], scan)) break;
+            if (counts(kind, blocks_[static_cast<std::size_t>(index(x, scan, z))], scan)) break;
             --scan;
         }
-        heights_[static_cast<std::size_t>(kind * 256 + col)] = static_cast<std::int16_t>(scan + 1);
-        heightKnown_[static_cast<std::size_t>(kind * 256 + col)] = true;
+        heights_[static_cast<std::size_t>(kind * kColumns + col)] = static_cast<std::int16_t>(scan + 1);
+        heightKnown_[static_cast<std::size_t>(kind * kColumns + col)] = true;
     }
-    return heights_[static_cast<std::size_t>(kind * 256 + col)];
+    return heights_[static_cast<std::size_t>(kind * kColumns + col)];
 }
 
 worldgen::BiomeId FeatureWorld::biomeAt(int x, int y, int z) const {
@@ -877,6 +979,7 @@ worldgen::BiomeId FeatureWorld::biomeAt(int x, int y, int z) const {
 }
 
 void FeatureWorld::writeBack(Chunk& chunk) {
+    const int x0 = chunkX_ * 16, z0 = chunkZ_ * 16;  // (the window is indexed by world x/z; this is its middle chunk)
     for (int sy = 0; sy < kSectionCount; ++sy) {
         if (!touched_[static_cast<std::size_t>(sy)]) continue;
         SectionBuilder builder;
@@ -885,7 +988,7 @@ void FeatureWorld::writeBack(Chunk& chunk) {
         for (int ly = 0; ly < 16; ++ly) {
             for (int z = 0; z < 16; ++z) {
                 for (int x = 0; x < 16; ++x) {
-                    const Block block = blocks_[static_cast<std::size_t>(index(x, y0 + ly, z))];
+                    const Block block = blocks_[static_cast<std::size_t>(index(x0 + x, y0 + ly, z0 + z))];
                     if (builder.get(x, ly, z) != block) builder.set(x, ly, z, block);
                 }
             }
@@ -909,7 +1012,9 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
         case Modifier::Kind::Count: {
             const int count = modifier.count.sample(context.random);
             static const bool traceCount = std::getenv("FALCON_FEATURE_COUNT_TRACE") != nullptr;
-            if (traceCount && !context.nearOnly) std::fprintf(stderr, "[count] %s -> %d\n", context.placed ? context.placed->id.c_str() : "?", count);
+            if (traceCount && !context.nearOnly) {
+                std::fprintf(stderr, "[%d,%d] [count] %s -> %d\n", context.world.chunkX(), context.world.chunkZ(), context.placed ? context.placed->id.c_str() : "?", count);
+            }
             for (int i = 0; i < count; ++i) out.push_back(pos);
             break;
         }
@@ -923,8 +1028,9 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
             const int height = context.world.height(modifier.heightmap, pos.x, pos.z);
             static const bool traceHeight = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
             if (traceHeight && !context.nearOnly) {
-                std::fprintf(stderr, "[height] kind %d at %d,%d -> %d (%s)\n", modifier.heightmap, pos.x, pos.z, height,
-                             context.registry.describe(context.world.get(pos.x, height - 1, pos.z)).c_str());
+                std::fprintf(stderr, "[%d,%d] [height] kind %d at %d,%d -> %d (%s) [%s]\n", context.world.chunkX(), context.world.chunkZ(), modifier.heightmap, pos.x, pos.z,
+                             height, context.registry.describe(context.world.get(pos.x, height - 1, pos.z)).c_str(),
+                             context.placed != nullptr ? context.placed->id.c_str() : "-");
             }
             if (height > kMinY) out.push_back({pos.x, height, pos.z});
             break;
@@ -939,8 +1045,9 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
             const bool passes = testPredicate(modifier.predicate, context, pos.x, pos.y, pos.z);
             static const bool tracePredicate = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
             if (tracePredicate && !context.nearOnly && !passes) {
-                std::fprintf(stderr, "[predicate] kind %d tag %s at %d,%d,%d -> %s\n", static_cast<int>(modifier.predicate.kind), modifier.predicate.tag.c_str(), pos.x,
-                             pos.y, pos.z, context.registry.describe(context.world.get(pos.x, pos.y, pos.z)).c_str());
+                std::fprintf(stderr, "[%d,%d] [predicate] kind %d tag %s at %d,%d,%d -> %s\n", context.world.chunkX(), context.world.chunkZ(),
+                             static_cast<int>(modifier.predicate.kind), modifier.predicate.tag.c_str(), pos.x, pos.y, pos.z,
+                             context.registry.describe(context.world.get(pos.x, pos.y, pos.z)).c_str());
             }
             if (passes) out.push_back(pos);
             break;
@@ -962,6 +1069,12 @@ void emit(Context& context, const Modifier& modifier, Pos pos, std::vector<Pos>&
         case Modifier::Kind::SurfaceWaterDepth: {
             const int floor = context.world.height(FeatureWorld::OceanFloor, pos.x, pos.z);
             const int surface = context.world.height(FeatureWorld::WorldSurface, pos.x, pos.z);
+            static const bool traceWater = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+            if (traceWater && !context.nearOnly && surface - floor > modifier.maxWaterDepth) {
+                std::fprintf(stderr, "[%d,%d] [water] %s at %d,%d floor %d surface %d (%s)\n", context.world.chunkX(), context.world.chunkZ(),
+                             context.placed != nullptr ? context.placed->id.c_str() : "-", pos.x, pos.z, floor, surface,
+                             context.registry.describe(context.world.get(pos.x, floor - 1, pos.z)).c_str());
+            }
             if (surface - floor <= modifier.maxWaterDepth) out.push_back(pos);
             break;
         }
@@ -1082,7 +1195,15 @@ bool placeFeatureJson(Context& context, const nlohmann::json& feature, int x, in
 bool placeInline(Context& context, const nlohmann::json& entry, int x, int y, int z) {
     // A placed feature written inside a selector: an id (which brings its own placement along) or {feature, placement},
     // placed from the position the enclosing feature reached (and with the same random continuing).
-    if (entry.is_string()) return placeFeatureJson(context, entry, x, y, z);
+    if (entry.is_string()) {
+        const bool placed = placeFeatureJson(context, entry, x, y, z);
+        static const bool traceNamed = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+        if (traceNamed && !context.nearOnly) {
+            std::fprintf(stderr, "[%d,%d] [inline] %s at %d,%d,%d -> %s\n", context.world.chunkX(), context.world.chunkZ(), entry.get<std::string>().c_str(), x, y, z,
+                         placed ? "placed" : "-");
+        }
+        return placed;
+    }
     if (!entry.is_object()) return false;
     const nlohmann::json* feature = nullptr;
     std::vector<Modifier> placement;
@@ -1143,6 +1264,21 @@ void resolvePredicateStates(BlockPredicate& predicate, const BlockRegistry& regi
         }
         predicate.tag.clear();
     }
+    if (predicate.kind == BlockPredicate::Kind::MatchingBlocks && !predicate.names.empty()) {
+        // A list of blocks: every name resolved, and a '#' entry makes it a tag test (none of 26.3's lists has one).
+        predicate.blocks.clear();
+        for (const std::string& name : predicate.names) {
+            if (!name.empty() && name[0] == '#') {
+                predicate.kind = BlockPredicate::Kind::MatchingBlockTag;
+                predicate.tag = name;
+                predicate.names.clear();
+                predicate.blocks.clear();
+                break;
+            }
+            if (const auto block = registry.parse(withNamespace(name))) predicate.blocks.push_back(*block);
+        }
+        predicate.names.clear();
+    }
     for (auto& child : predicate.children) resolvePredicateStates(child, registry);
 }
 
@@ -1170,7 +1306,13 @@ bool configuredTypeSupported(const std::string& type) {
         "minecraft:random_neighbor_spread", "minecraft:overlay", "minecraft:single_block_pillar", "minecraft:stepped_column_cluster",
         "minecraft:huge_fungus", "minecraft:delta_feature", "minecraft:netherrack_replace_blobs", "minecraft:projected_random_patchy_square",
         // The End's small islands (feature_end.cpp).
-        "minecraft:end_island"};
+        "minecraft:end_island",
+        // The small one-off Overworld features (feature_extra.cpp): the vines of the caves and the swamps, the blue ice of
+        // a frozen ocean's floor, the ice spike of the ice spikes biome, the magma under a seafloor and the fallen trees.
+        "minecraft:vines", "minecraft:blue_ice", "minecraft:spike", "minecraft:underwater_magma", "minecraft:fallen_tree",
+        // The features made of the game's own structure templates (feature_structure.cpp): the fossils of the Overworld's
+        // stone and the desert well.
+        "minecraft:fossil", "minecraft:template"};
     return kDone.count(type) != 0;
 }
 
@@ -1207,12 +1349,16 @@ void appendPlacedIds(const nlohmann::json& entry, const fs::path& tagDir, std::v
 
 // FeatureSorter.buildFeaturesPerStep: the game sorts every placed feature of every step so that one feature always comes
 // after the features that precede it in a biome's list; that sorted position is the `index` setFeatureSeed uses. A depth
-// first search over the "comes before" edges, starting at the vertices in (first-seen id, index in the biome's list) order.
+// first search over the "comes before" edges. Both the map and the edges are a TreeMap/TreeSet whose comparator is
+// Comparator.comparingInt(FeatureData::step).thenComparingInt(FeatureData::featureIndex), so every place the order of
+// that search can be read from -- the vertices it starts from and the successors it walks -- is step first, then id.
+// (It was id first for a long time, which starts the search at another vertex and so gives each step another order: the
+// seeds keep the right counts and the features land at the wrong places.)
 void sortFeatures(Features::Impl& impl, const std::vector<std::vector<std::vector<int>>>& biomeStepLists, std::size_t biomeCount) {
     (void)biomeCount;
     std::unordered_map<int, int> idOf;  // placed index -> first-seen id
     int nextId = 0;
-    using Key = std::pair<int, int>;    // (id, spawn index) — the comparator the game uses
+    using Key = std::pair<int, int>;    // (step, first-seen id) — the game's comparator
     struct Data {
         Key key;
         int placed;
@@ -1226,7 +1372,7 @@ void sortFeatures(Features::Impl& impl, const std::vector<std::vector<std::vecto
             for (int placedIndex : steps[step]) {
                 const auto [it, inserted] = idOf.emplace(placedIndex, nextId);
                 if (inserted) ++nextId;
-                Data data{{it->second, static_cast<int>(step)}, placedIndex, static_cast<int>(step)};
+                Data data{{static_cast<int>(step), it->second}, placedIndex, static_cast<int>(step)};
                 list.push_back(data);
                 nodes[data.key] = data;
             }
@@ -1443,6 +1589,10 @@ std::vector<worldgen::BiomeId> ownBiomes(const worldgen::ChunkExtras& extras) {
 // density column for the surface height, and the same neighbour is asked for by the eight chunks around it, so the answer
 // is kept per generator and chunk on this thread: the decoration is a pure function of the seed and the position, so the
 // cache cannot go stale, and the biomes a chunk decorates with are the same wherever they are asked for.
+// (Tried and left out: the chunk's exact set, from all 1536 quart cells of its biome map. It is what the game lists -- and
+//  what the guess gets wrong when a cave biome sits in the middle of the chunk -- but it is 1536 climate evaluations for
+// every chunk that arrives, and on a 9 x 9 chunk rectangle around chunk -22,16 it moved the match by 0.00 points in both
+// directions. Not worth a slow decoration until something shows it matters.)
 const std::vector<worldgen::BiomeId>& neighbourBiomes(const Features::Impl& impl, int cx, int cz) {
     struct Entry {
         const Features::Impl* owner;
@@ -1467,10 +1617,110 @@ const std::vector<worldgen::BiomeId>& neighbourBiomes(const Features::Impl& impl
 
 }  // namespace
 
+// One chunk's features, run once: its own decoration seed, its own biomes, from its own corner, into `world` (the nine
+// chunks around it for decorateOnce, the one chunk for the old path). Both paths share this, so the two cannot drift.
+namespace {
+
+struct PassTarget {
+    int cx = 0, cz = 0;                             // the chunk whose features these are
+    const std::vector<worldgen::BiomeId>* biomes = nullptr;
+    bool own = true;                                // its writes are the ones the report counts and FALCON_FEATURE_TRACE shows
+    bool nearOnly = false;                          // (the old path: only the origins near `targetX, targetZ`)
+    int targetX = 0, targetZ = 0;
+};
+
+void runFeaturePass(const Features::Impl& impl, features::FeatureWorld& world, const PassTarget& pass, const std::string* configuredType,
+                    std::vector<Features::StepReport>* report) {
+    features::DecorationRandom random(0);  // (the initial seed is overwritten by setDecorationSeed below)
+    features::Context context{world, random, *impl.generator, *impl.registry, *impl.support, *impl.tags, impl};
+    context.bounds = impl.bounds;
+    context.nearOnly = pass.nearOnly;
+    context.targetX = pass.targetX;
+    context.targetZ = pass.targetZ;
+    const std::int64_t decorationSeed = random.setDecorationSeed(impl.generator->seed(), pass.cx * 16, pass.cz * 16);
+    const std::vector<worldgen::BiomeId>& biomes = *pass.biomes;
+    static const bool traceBiomes = std::getenv("FALCON_FEATURE_BIOME_TRACE") != nullptr;
+    if (traceBiomes && pass.own) {
+        std::string names;
+        for (worldgen::BiomeId biome : biomes) names += impl.generator->biomes().name(biome) + std::string(" ");
+        std::fprintf(stderr, "[biomes] chunk %d,%d: %s\n", pass.cx, pass.cz, names.c_str());
+    }
+    for (int step = 0; step < Features::kSteps; ++step) {
+        std::vector<std::int32_t> sortedPositions;
+        for (worldgen::BiomeId biome : biomes) {
+            if (biome >= impl.generator->biomes().size()) continue;
+            const Features::Impl::BiomeStep& range =
+                impl.biomeSteps[static_cast<std::size_t>(biome) * static_cast<std::size_t>(Features::kSteps) + static_cast<std::size_t>(step)];
+            for (std::uint32_t i = 0; i < range.count; ++i) {
+                const std::int32_t placedIndex = impl.biomeFeatures[range.first + i];
+                const auto& index = impl.stepIndex[static_cast<std::size_t>(step)];
+                const auto it = index.find(placedIndex);
+                if (it != index.end()) sortedPositions.push_back(it->second);
+            }
+        }
+        std::sort(sortedPositions.begin(), sortedPositions.end());
+        sortedPositions.erase(std::unique(sortedPositions.begin(), sortedPositions.end()), sortedPositions.end());
+        if (report != nullptr && pass.own) report->push_back(Features::StepReport{step, static_cast<int>(sortedPositions.size()), 0});
+        for (const std::int32_t sortedPosition : sortedPositions) {
+            const std::int32_t placedIndex = impl.stepFeatures[static_cast<std::size_t>(step)][static_cast<std::size_t>(sortedPosition)];
+            if (static_cast<std::size_t>(placedIndex) >= impl.placed.size() || !impl.placed[static_cast<std::size_t>(placedIndex)].supported) continue;
+            if (configuredType != nullptr && impl.configuredOf(impl.placed[static_cast<std::size_t>(placedIndex)]).type != *configuredType) continue;
+            // FALCON_FEATURE_INDEX=<part of a placed feature's id>=<n>: place that feature as if its sorted position
+            // in this step were n. A measurement tool for the one thing about FeatureSorter that cannot be read out
+            // of the data (the order it gives the features of a step): the game's own chunk then says which n it used.
+            std::int32_t featureIndex = sortedPosition;
+            if (const char* forced = std::getenv("FALCON_FEATURE_INDEX")) {
+                const std::string want(forced);
+                const std::size_t eq = want.rfind('=');
+                if (eq != std::string::npos && impl.placed[static_cast<std::size_t>(placedIndex)].id.find(want.substr(0, eq)) != std::string::npos) {
+                    featureIndex = static_cast<std::int32_t>(std::atoi(want.c_str() + eq + 1));
+                }
+            }
+            random.setFeatureSeed(decorationSeed, featureIndex, step);
+            // The feature is placed from the corner of the chunk it belongs to (the pass's), not from the corner of the
+            // chunk being finished: a neighbour's tree stands where the neighbour puts it. Running it from the other
+            // corner instead would grow a second, third ... copy of every feature there.
+            // (the origin's y is the dimension's own bottom: every feature of this data sets its y through a
+            // heightmap or a height range, so only a feature without one would read it)
+            const int changedBefore = world.changes();
+            const bool placed = impl.place(placedIndex, context, pass.cx * 16, impl.bounds.minY, pass.cz * 16);
+            const int placedBlocks = world.changes() - changedBefore;
+            if (report != nullptr && pass.own) report->back().placed += placed ? 1 : 0;
+            // FALCON_FEATURE_TRACE=1: every placed feature of the chunk that is being decorated, whether it wrote
+            // anything, and how many blocks it wrote. The line a disagreement with the game's decoration is read
+            // from first.
+            static const bool trace = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
+            static const bool traceAll = std::getenv("FALCON_FEATURE_TRACE_ALL") != nullptr;  // (every pass, not only this chunk's own)
+            if (trace && (pass.own || traceAll)) {
+                std::fprintf(stderr, "[features] pass %d,%d into chunk %d,%d step %2d index %3d %-42s %s (%d blocks)\n", pass.cx, pass.cz, pass.targetX / 16,
+                             pass.targetZ / 16, step, sortedPosition, impl.placed[static_cast<std::size_t>(placedIndex)].id.c_str(), placed ? "placed" : "-", placedBlocks);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+void Features::decorateOnce(const Nine& nine, int chunkX, int chunkZ, std::vector<Write>& writes, std::vector<StepReport>* report) const {
+    const Impl& impl = *impl_;
+    features::FeatureWorld world(nine, chunkX, chunkZ, *impl.generator, *impl.registry, *impl.tags, &writes);
+    const worldgen::ChunkExtras* extras = nine.extras[Nine::index(0, 0)];
+    if (extras == nullptr) return;
+    // The chunk's own biomes, and no margin: this pass is the game's, it writes into the whole window, so every feature of
+    // the chunk runs and every block it writes is kept (features.hpp).
+    const std::vector<worldgen::BiomeId> biomes = ownBiomes(*extras);
+    runFeaturePass(impl, world, PassTarget{chunkX, chunkZ, &biomes, true, false, chunkX * 16, chunkZ * 16}, nullptr, report);
+}
+
 void Features::decorateFiltered(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras, std::vector<StepReport>* report,
                                 const std::string* configuredType) const {
     const Impl& impl = *impl_;
-    features::FeatureWorld world(chunk, chunkX, chunkZ, extras, *impl.generator, *impl.registry);
+    // The old path: the world of this chunk alone (nothing of the neighbours is read or written), decorated by running the
+    // features of the nine chunks around it and keeping the part of them that lands here.
+    Nine nine;
+    nine.chunks[Nine::index(0, 0)] = &chunk;
+    nine.extras[Nine::index(0, 0)] = &extras;
+    features::FeatureWorld world(nine, chunkX, chunkZ, *impl.generator, *impl.registry, *impl.tags, nullptr);
     // (the neighbour pass is what keeps a tree of the next chunk from being cut off at the border; it can be turned off
     // to measure what it costs)
     bool border = true;
@@ -1480,74 +1730,11 @@ void Features::decorateFiltered(Chunk& chunk, int chunkX, int chunkZ, const worl
             if ((dx != 0 || dz != 0) && !border) continue;
             const int cx = chunkX + dx, cz = chunkZ + dz;
             const bool own = dx == 0 && dz == 0;
-            features::DecorationRandom random(0);  // (the initial seed is overwritten by setDecorationSeed below)
-            features::Context context{world, random, *impl.generator, *impl.registry, *impl.support, *impl.tags, impl};
-            context.bounds = impl.bounds;
-            context.nearOnly = !own;
-            context.targetX = chunkX * 16;
-            context.targetZ = chunkZ * 16;
-            const std::int64_t decorationSeed = random.setDecorationSeed(impl.generator->seed(), cx * 16, cz * 16);
             // The biomes whose features this chunk asks for: its own 3 x 3 neighbourhood's (the game collects every biome
             // of the 3 x 3 chunks and filters each position by the biome there). This chunk's own cells are exact; a
             // neighbour's come from the biome at its middle, which is the small approximation this port makes.
             const std::vector<worldgen::BiomeId> biomes = own ? ownBiomes(extras) : neighbourBiomes(impl, cx, cz);
-            static const bool traceBiomes = std::getenv("FALCON_FEATURE_BIOME_TRACE") != nullptr;
-            if (traceBiomes && own) {
-                std::string names;
-                for (worldgen::BiomeId biome : biomes) names += impl.generator->biomes().name(biome) + std::string(" ");
-                std::fprintf(stderr, "[biomes] chunk %d,%d: %s\n", cx, cz, names.c_str());
-            }
-            for (int step = 0; step < kSteps; ++step) {
-                std::vector<std::int32_t> sortedPositions;
-                for (worldgen::BiomeId biome : biomes) {
-                    if (biome >= impl.generator->biomes().size()) continue;
-                    const Impl::BiomeStep& range = impl.biomeSteps[static_cast<std::size_t>(biome) * static_cast<std::size_t>(kSteps) + static_cast<std::size_t>(step)];
-                    for (std::uint32_t i = 0; i < range.count; ++i) {
-                        const std::int32_t placedIndex = impl.biomeFeatures[range.first + i];
-                        const auto& index = impl.stepIndex[static_cast<std::size_t>(step)];
-                        const auto it = index.find(placedIndex);
-                        if (it != index.end()) sortedPositions.push_back(it->second);
-                    }
-                }
-                std::sort(sortedPositions.begin(), sortedPositions.end());
-                sortedPositions.erase(std::unique(sortedPositions.begin(), sortedPositions.end()), sortedPositions.end());
-                if (report != nullptr && own) report->push_back(StepReport{step, static_cast<int>(sortedPositions.size()), 0});
-                for (const std::int32_t sortedPosition : sortedPositions) {
-                    const std::int32_t placedIndex = impl.stepFeatures[static_cast<std::size_t>(step)][static_cast<std::size_t>(sortedPosition)];
-                    if (static_cast<std::size_t>(placedIndex) >= impl.placed.size() || !impl.placed[static_cast<std::size_t>(placedIndex)].supported) continue;
-                    if (configuredType != nullptr && impl.configuredOf(impl.placed[static_cast<std::size_t>(placedIndex)]).type != *configuredType) continue;
-                    // FALCON_FEATURE_INDEX=<part of a placed feature's id>=<n>: place that feature as if its sorted position
-                    // in this step were n. A measurement tool for the one thing about FeatureSorter that cannot be read out
-                    // of the data (the order it gives the features of a step): the game's own chunk then says which n it used.
-                    std::int32_t featureIndex = sortedPosition;
-                    if (const char* forced = std::getenv("FALCON_FEATURE_INDEX")) {
-                        const std::string want(forced);
-                        const std::size_t eq = want.rfind('=');
-                        if (eq != std::string::npos && impl.placed[static_cast<std::size_t>(placedIndex)].id.find(want.substr(0, eq)) != std::string::npos) {
-                            featureIndex = static_cast<std::int32_t>(std::atoi(want.c_str() + eq + 1));
-                        }
-                    }
-                    random.setFeatureSeed(decorationSeed, featureIndex, step);
-                    // The feature is placed from the corner of the chunk it belongs to (the pass's), not from this
-                    // chunk's: a neighbour's tree stands where the neighbour puts it, and only the part of it that reaches
-                    // into this chunk is kept (FeatureWorld::set drops the rest). Running it from this chunk's corner
-                    // instead would grow a second, third ... copy of every feature here.
-                    // (the origin's y is the dimension's own bottom: every feature of this data sets its y through a
-                    // heightmap or a height range, so only a feature without one would read it)
-                    const int changedBefore = world.changes();
-                    const bool placed = impl.place(placedIndex, context, cx * 16, impl.bounds.minY, cz * 16);
-                    const int placedBlocks = world.changes() - changedBefore;
-                    if (report != nullptr && own) report->back().placed += placed ? 1 : 0;
-                    // FALCON_FEATURE_TRACE=1: every placed feature of the chunk that is being decorated, whether it wrote
-                    // anything, and how many blocks it wrote. The line a disagreement with the game's decoration is read
-                    // from first.
-                    static const bool trace = std::getenv("FALCON_FEATURE_TRACE") != nullptr;
-                    if (trace && own) {
-                        std::fprintf(stderr, "[features] chunk %d,%d step %2d index %3d %-42s %s (%d blocks)\n", chunkX, chunkZ, step, sortedPosition,
-                                     impl.placed[static_cast<std::size_t>(placedIndex)].id.c_str(), placed ? "placed" : "-", placedBlocks);
-                    }
-                }
-            }
+            runFeaturePass(impl, world, PassTarget{cx, cz, &biomes, own, !own, chunkX * 16, chunkZ * 16}, configuredType, report);
         }
     }
     world.writeBack(chunk);
@@ -1684,6 +1871,21 @@ using namespace falcon::features;
 bool Features::Impl::place(int placedIndex, Context& context, int x, int y, int z) const {
     if (placedIndex < 0 || static_cast<std::size_t>(placedIndex) >= placed.size()) return false;
     const PlacedFeature& feature = placed[static_cast<std::size_t>(placedIndex)];
+    // A selector places a placed feature from inside another one; when it returns, the enclosing feature is the one its
+    // own modifiers belong to again. The game keeps them apart this way (PlacedFeature.place for the nested one, and the
+    // biome filter of the enclosing one still asks about the ENCLOSING feature): a stale `placed` here made every tree
+    // after the first in a pass fail the biome filter, because the nested tree's feature is listed in no biome.
+    const PlacedFeature* const outerPlaced = context.placed;
+    const std::int32_t outerIndex = context.placedIndex;
+    struct Restore {
+        Context& context;
+        const PlacedFeature* placed;
+        std::int32_t index;
+        ~Restore() {
+            context.placed = placed;
+            context.placedIndex = index;
+        }
+    } restore{context, outerPlaced, outerIndex};
     context.placed = &feature;
     context.placedIndex = placedIndex;
     const ConfiguredFeature& shape = configuredOf(feature);

@@ -4,6 +4,7 @@
 #include "falcon/worldgen/biome.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -39,20 +40,22 @@ class BlockRegistry;
 // (world/nether_decoration.cpp), which is why the Nether's glowstone, fungi, vines and basalt columns and the End's
 // pillars, chorus plants and small islands are the game's as well.
 //
-// The steps are the game's GenerationStep.Decoration ones; a chunk is decorated with the features of the biomes of the
-// 3 x 3 chunks round it (the game decorates a chunk from the biome set of its neighbourhood and filters each position by
-// the biome there, writing into the whole 3 x 3 region). Here each chunk runs its neighbours' features itself and keeps
-// the writes that land inside it, which is the same result without the neighbours having to be open or finished first:
-// Here each chunk runs its neighbours' features itself and keeps
-// the writes that land inside it, which is the same result without the neighbours having to be open or finished first:
-// a tree that stands in the next chunk still puts the part of its crown that reaches into this one.
+// The steps are the game's GenerationStep.Decoration ones. A chunk's features are run ONCE, seeded with that chunk's own
+// decoration seed and its own biomes, from its own corner, and they write into the eight chunks around it
+// (decorateOnce): that is the game's own model (ChunkGenerator.applyBiomeDecoration writes into a WorldGenRegion of
+// radius 1), and it is why a tree that stands in the next chunk still puts the part of its crown that reaches into this
+// one. A chunk is finished when its own pass and the eight of its neighbours have run (world/proto_window.hpp).
+//
+// The older path, decorate(), keeps the one-chunk model it replaced: it runs the features of all nine chunks of the 3 x 3
+// around one chunk itself and keeps the writes that land inside it. It is still what the tools and the tests ask for a
+// single chunk, and it costs nine passes instead of one.
 //
 // Environment (the probes are the ones to reach for when a tree is not where the game puts it):
 //   FALCON_FEATURE_TRACE=1        every placed feature a chunk tries, whether it wrote anything, and each count/height/
 //                                 predicate an inline feature went through
 //   FALCON_FEATURE_COUNT_TRACE=1  every count draw
 //   FALCON_FEATURE_BIOME_TRACE=1  every biome filter, with the biome it found
-//   FALCON_FEATURE_BORDER=0       the chunk's own features only (no neighbour pass), to measure what it costs
+//   FALCON_FEATURE_BORDER=0       decorate() without the neighbour passes (its own features only), to measure what they cost
 class Features {
 public:
     static constexpr int kSteps = 11;  // GenerationStep.Decoration.values().length
@@ -73,7 +76,29 @@ public:
         int placed = 0;   // of those, the ones that wrote something
     };
 
-    // Decorates a freshly generated chunk (before it is shared with other threads). `report` may be null.
+    // One block a pass wrote, in the world's own coordinates: the chunk it falls in is the one whose blocks it replaces.
+    struct Write {
+        int x = 0, y = 0, z = 0;
+        Block block = Block::Air;
+    };
+
+    // The nine proto-chunks `chunkX, chunkZ`'s features write into, indexed [dz + 1][dx + 1] around it: their terrain (which
+    // has to exist before the features run) and the extras its heightmaps and biomes are made from (features_internal.hpp's
+    // FeatureWorld copies all nine into one window so that a pass reads them as one world).
+    struct Nine {
+        static constexpr int kCount = 9;
+        std::array<const Chunk*, kCount> chunks{};
+        std::array<const worldgen::ChunkExtras*, kCount> extras{};
+        static constexpr std::size_t index(int dx, int dz) { return static_cast<std::size_t>((dz + 1) * 3 + (dx + 1)); }
+    };
+
+    // Runs the features of ONE chunk, once: seeded with its own decoration seed, its own biomes, from its own corner,
+    // writing into whichever of the nine chunks holds the target cell. The blocks it wrote go into `writes` in the order
+    // it wrote them; nothing is written into the chunks themselves. `report` may be null.
+    void decorateOnce(const Nine& nine, int chunkX, int chunkZ, std::vector<Write>& writes, std::vector<StepReport>* report = nullptr) const;
+
+    // The old one-chunk path: decorates a freshly generated chunk with the features of the 3 x 3 around it, keeping the
+    // writes that land inside it (see the comment above). Costs nine passes; the client uses decorateOnce.
     void decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras, std::vector<StepReport>* report = nullptr) const;
 
     // Decorates only the placed features whose configured feature is of `configuredType` ("minecraft:ore"), with the

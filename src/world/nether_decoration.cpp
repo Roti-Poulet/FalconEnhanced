@@ -53,7 +53,7 @@ void NetherDecorator::decorate(Chunk& chunk, int chunkX, int chunkZ, const world
     // The game's own decoration, the same call the Overworld's chunks get: ChunkGenerator.addVanillaDecorations over the
     // biome's lists, step by step.
     if (features_) features_->decorate(chunk, chunkX, chunkZ, extras);
-    structures_.decorate(chunk, chunkX, chunkZ);  // (the fortress, the end city and its ship, on the game's own grids)
+    build(chunk, chunkX, chunkZ);  // (the fortress, the end city and its ship, on the game's own grids)
 }
 
 }  // namespace falcon
