@@ -128,3 +128,45 @@ What the columns cannot get past: each one is the game's own terrain noise (a pr
 about 2.8 us of arithmetic. 1.63 M columns is therefore about 4.6 s of one core whatever the book-keeping does; the rest is parallelism (4.1 of 6 cores at 8000
 chunks, the bands of a tile being handed out one at a time) and the tiles the camera has already got. A build is not hundreds of times faster; it is twice as fast,
 and the whole world is now a five-second job instead of one out of reach.
+
+## The decoration, one pass a chunk (measured 2026-12-14)
+
+The Overworld's chunks are finished the way the game finishes them (`src/world/proto_window.cpp`): a chunk's features run **once**, seeded with its own decoration seed
+and its own biomes, into the nine chunks around it, and a chunk is finished when its own pass and the eight of its neighbours have run -- so a chunk is finished inside a
+5 x 5 window of terrain. What it replaced ran the nine passes of the 3 x 3 around a chunk for every chunk (9 passes a chunk instead of 1).
+
+| `falcon_bench_chunks --size 8 --seed 12345` | 1 thread | 12 threads |
+| --- | --- | --- |
+| the nine-passes-a-chunk model (`--old-decoration`) | 116.7 ms | - |
+| the game's model (the window) | **35.6 ms** | **7.0 ms** |
+
+The block hash is the same at every thread count (the passes write into a list, not into the shared chunks, so no worker sees another's writes).
+
+The Nether, the End and the LOD fill still went through the old path when the window was introduced, and that path had become **1.6x slower than before** (116.7 ms
+against the 73 ms it had been, `--old-decoration` with 8 threads' worth of chunks). The cause was not the feature pass (its trace is byte-identical) and not the terrain
+(identical hash): it was `Context::kBorderMargin` (src/world/features_internal.hpp), raised from 8 to 16 in the same change because a size-64 ore vein reaches 13 blocks
+past its origin and the granite it left 9 to 13 blocks into the south neighbour had been lost. A border pass runs every feature whose *origin* is within that margin, so
+doubling it more than doubled the work of the eight neighbour passes: with the border passes off, a chunk costs 35.4 ms, and the passes alone 81.2 ms against 37.5. It
+is also where the old path's slightly different output came from: the features whose origin sits 9 to 16 blocks outside the chunk now run, and the ones that reach in
+(ore veins, lakes) put their blocks there.
+
+The fix is not to shrink the margin again: the dimensions that need it now go through the window, where the margin does not exist (a pass writes into its whole window).
+
+| `falcon_terrain_compare --rect -22,16,-14,24 --seed 12345` | nine passes a chunk | the window |
+| --- | --- | --- |
+| Nether, blocks the same as the game | 95.02 % | **95.40 %** |
+| End (rect 0,0,4,4), blocks the same | 100.00 % | 100.00 % |
+| Overworld (unchanged by this) | - | 99.24 % |
+
+The Nether's decoration per job in the client fell from 158 ms to 4.6 ms (`[chunks] per job: ... decoration ...`), and the parity run over the 81-chunk rectangle from
+8 s to 1.9 s. The End's and the Nether's structures (the fortress, the end city) are a step of their own now (`NetherDecorator::build`), as the Overworld's already were.
+
+**The LOD fill** (the real columns beyond the loaded chunks, up to 48 chunks out) asked for its chunks one at a time, 48 a frame, each one a full nine-pass decoration:
+in a hidden 20 s run that was 8,003 jobs waiting and 2,989 in flight, and the client made 9 frames a second. It now asks for a tile of 8 x 8 chunks as one job, made by a
+window of the job's own (12 x 12 chunks of terrain, some 15 MB, thrown away with the job) and three tiles at a time: a chunk costs 2.25 terrains and 1.56 passes
+instead of 25 terrains out of a cold window, the pool holds three jobs instead of thousands, and the frame rate is unaffected (193 fps in the same capture). A window
+shared by the whole fill is not possible: at 48 chunks out it would be 7,200 proto-chunks.
+
+**A capture log's fps line is not a frame time.** A hidden window (`--capture`, `--background`) is paced at 10 frames a second by a `sleep_for(100 ms)` in
+`src/client.cpp`, so a capture of a world that is doing nothing reads "9 fps (110 ms)": 5 to 9 ms of work and 100 ms of sleep. `FALCON_NO_PACING=1` measures the frame
+itself (the same capture, 200 fps / 5.0 ms).

@@ -48,7 +48,7 @@ The client id is the **Minecraft launcher's own public id, `00000000402b5328`**.
 
 ## Mods
 
-The **Mods** tab of the Falcon page searches **Modrinth** (its public API, <https://docs.modrinth.com>) for mods that list the game version (26.3), shows each one's icon, title, author, description, downloads and loaders, and has an **Install** button that puts the mod's .jar into `%LOCALAPPDATA%\Falcon\mods` (`~/.local/share/Falcon/mods` on Linux). A filter picks a loader (Fabric, NeoForge, Forge, Quilt), and "Open mods folder" shows the folder.
+The **Mods** tab of the Falcon page searches **Modrinth** (its public API, <https://docs.modrinth.com>) for mods that list the game version (26.4), shows each one's icon, title, author, description, downloads and loaders, and has an **Install** button that puts the mod's .jar into `%LOCALAPPDATA%\Falcon\mods` (`~/.local/share/Falcon/mods` on Linux). A filter picks a loader (Fabric, NeoForge, Forge, Quilt), and "Open mods folder" shows the folder.
 
 - **Which file:** the newest *release* of the project for the game version (the newest version of any kind when there is no release), and in it the .jar marked primary. A newer install of the same mod replaces the older file.
 - **Checked:** the download address must be Modrinth's own file server (`cdn.modrinth.com`, https, no port or login part); the file's name is cut down to plain characters and must end in `.jar`; the size and the SHA-1 Modrinth names must match, else nothing is kept. It is downloaded under a temporary name and moved into place when it is good.
@@ -84,7 +84,7 @@ The **Mods** tab of the Falcon page searches **Modrinth** (its public API, <http
 | `--screenshot <png> [--wait ms]` | Draw one state in an invisible window, save a PNG, quit |
 | `--page settings\|logs` | Open the Settings page, or the Logs tab, first (for screenshots) |
 | `--selftest-signin` | The invisible sign-in window check described above |
-| `--selftest-mods <dir>` | The Mods tab's whole way with the real network: a search for mods of 26.3, their icons, and the install of the first one that has a .jar into `<dir>\mods`. Exit code 0 when it worked |
+| `--selftest-mods <dir>` | The Mods tab's whole way with the real network: a search for mods of 26.4, their icons, and the install of the first one that has a .jar into `<dir>\mods`. Exit code 0 when it worked |
 | `--selftest-update <dir>` | The launcher's own update with the real network, without installing anything: the latest release from GitHub, the version comparison, and the download with its SHA-256 checked, into `<dir>`. Exit code 0 when the download verified |
 | `--devtools` | Enable the browser's developer tools (F12) |
 

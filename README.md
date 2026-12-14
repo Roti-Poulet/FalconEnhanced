@@ -1,6 +1,6 @@
 # Falcon
 
-**A from-scratch C++20 reimplementation (OpenGL and Vulkan) of the Minecraft Java Edition client (26.3)** - the menus, the options screens and a
+**A from-scratch C++20 reimplementation (OpenGL and Vulkan) of the Minecraft Java Edition client (26.4)** - the menus, the options screens and a
 real singleplayer world with the game's own terrain generator, light, physics and inventory. It starts in **16 MB** and a
 **32-chunk world settles at about 1 GB** (more while it loads).
 
@@ -69,10 +69,10 @@ On startup it looks for assets in this order:
 
 1. `--assets <dir>`
 2. the `FALCON_ASSETS_DIR` environment variable
-3. the Falcon launcher's own install, `%LOCALAPPDATA%\Falcon\game\26.3\assets` (it downloads and
+3. the Falcon launcher's own install, `%LOCALAPPDATA%\Falcon\game\26.4\assets` (it downloads and
    unpacks the game there; the data tables sit next to it), so running `Falcon.exe` directly works
    after the launcher has installed the game
-4. on Windows, the newest `26.3\assets` tree that another launcher has already unpacked under
+4. on Windows, the newest `26.4\assets` tree that another launcher has already unpacked under
    `%APPDATA%` (a fallback for development)
 
 A plain `.minecraft` folder is not enough: the title screen needs the button sprites, logo, font
@@ -240,7 +240,7 @@ and the menu backdrop through the `UiContext` interface the game implements.
 - Panorama: six faces on a cube map, 85 degree FOV, 10 degree pitch, spinning at 0.1 degrees per
   game tick of real time; the 1x1 overlay texture is drawn over it.
 - Logo (256x44 from `minecraft.png`) + edition badge, rotating/pulsing yellow splash text with the
-  game's special-day texts, `Minecraft 26.3`, and at the bottom right "not affiliated with Mojang"
+  game's special-day texts, `Minecraft 26.4`, and at the bottom right "not affiliated with Mojang"
   (this client's own line, plain text, in place of the game's copyright notice). Minecraft Realms
   is shown locked: Realms is not implemented (Falcon talks to Mojang only to check that the account owns the game and to join servers in online mode).
 - Quit Game closes the window.
@@ -365,7 +365,7 @@ safe for the file system, `New World (1)`, `New World (2)`, ... when taken, and 
 it does in the game (blank = random, a number, or the Java hash of the text).
 
 **What "Create New World" does:** it writes `<game dir>/saves/<folder>/level.dat` (gzip NBT: name, game
-mode, difficulty, cheats, seed, structures, bonus chest, version 26.3 / 5023) and `session.lock`, so the
+mode, difficulty, cheats, seed, structures, bonus chest, version 26.4 / 5136) and `session.lock`, so the
 world shows up in the list with the right info line. **That is all it makes**: there is no world
 generation, no chunks and no way to play it, and it is not a complete save as the game itself writes one,
 so the real game may refuse to open it. Customize (the Superflat and Single Biome editors), the Alt-key
