@@ -1767,7 +1767,11 @@ const std::vector<worldgen::BiomeId>& neighbourBiomes(const Features::Impl& impl
         int cx, cz;
         std::vector<worldgen::BiomeId> biomes;
     };
-    static thread_local std::vector<Entry> cache;
+    // (a thread_local pointer: MinGW emulates thread-local storage and runs a thread_local constructor on one thread
+    // only, so a plain vector here is garbage on every other decoration worker -- see density.cpp threadEvaluator)
+    static thread_local std::vector<Entry>* cachePtr = nullptr;
+    if (cachePtr == nullptr) cachePtr = new std::vector<Entry>();
+    std::vector<Entry>& cache = *cachePtr;
     for (const Entry& entry : cache) {
         if (entry.owner == &impl && entry.cx == cx && entry.cz == cz) return entry.biomes;
     }

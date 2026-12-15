@@ -208,11 +208,15 @@ OverworldGenerator::~OverworldGenerator() {
 }
 
 OverworldGenerator::Workspace& OverworldGenerator::workspace() const {
-    thread_local std::vector<std::unique_ptr<Workspace>> spaces;
+    // (a thread_local pointer, and no eviction: MinGW runs a thread_local constructor on one thread only, and a caller
+    // keeps this workspace for the whole chunk, so evicting the oldest freed one still in use -- see density.cpp
+    // threadEvaluator for the same two bugs.)
+    static thread_local std::vector<std::unique_ptr<Workspace>>* spacesPtr = nullptr;
+    if (spacesPtr == nullptr) spacesPtr = new std::vector<std::unique_ptr<Workspace>>();
+    std::vector<std::unique_ptr<Workspace>>& spaces = *spacesPtr;
     for (const auto& w : spaces) {
         if (w->generatorId == id_) return *w;
     }
-    if (spaces.size() >= 3) spaces.erase(spaces.begin());
     spaces.push_back(std::make_unique<Workspace>(*this));
     return *spaces.back();
 }

@@ -345,11 +345,19 @@ namespace {
 
 // One evaluator per (thread, graph), so DensityFunction::compute never allocates after its first call on a thread.
 DensityEvaluator& threadEvaluator(const DensityGraph& graph) {
-    thread_local std::vector<std::unique_ptr<DensityEvaluator>> cache;
+    // Heap-allocated through a thread_local pointer: MinGW emulates thread-local storage and runs a thread_local s
+    // constructor on the first thread that touches it and not on the others, so a plain one there is garbage on every
+    // other thread (the decoration memos hit the same trap). Nothing is ever evicted either: evaluating one graph nests
+    // another s -- an ore vein s volumes are filled inside the surface pass, a LOD probe inside a chunk -- so an outer
+    // call still holds this reference when a deeper one asks for a different graph, and erasing the oldest entry freed an
+    // evaluator that was still in use: a use-after-free that corrupted the heap whenever chunks were made on several
+    // threads (falcon_bench_chunks --threads 11 died about one run in ten).
+    static thread_local std::vector<std::unique_ptr<DensityEvaluator>>* cachePtr = nullptr;
+    if (cachePtr == nullptr) cachePtr = new std::vector<std::unique_ptr<DensityEvaluator>>();
+    std::vector<std::unique_ptr<DensityEvaluator>>& cache = *cachePtr;
     for (const auto& e : cache) {
         if (e->graphId() == graph.id()) return *e;
     }
-    if (cache.size() >= 4) cache.erase(cache.begin());
     cache.push_back(std::make_unique<DensityEvaluator>(graph));
     return *cache.back();
 }
@@ -373,8 +381,10 @@ struct VolumeScratch {
 };
 
 VolumeScratch& volumeScratch() {
-    thread_local VolumeScratch s;
-    return s;
+    // (a thread_local pointer for the reason in threadEvaluator: a plain one is constructed on one thread only)
+    static thread_local VolumeScratch* s = nullptr;
+    if (s == nullptr) s = new VolumeScratch();
+    return *s;
 }
 
 // The corner grid of an `interpolated` node over volume v (spec 6.2).
