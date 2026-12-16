@@ -153,6 +153,7 @@ struct TileBuild {
     bool fullReal = false;  // every chunk the tile can touch has a summary: the predicted sample is not needed at all
     int baseChunkX = 0, baseChunkZ = 0, realSide = 0;
     std::uint64_t realStamp = 0;
+    std::uint64_t realVersion = 0;  // the version of the summary store when it was asked for (see LodRenderer::realVersion_)
     int realColumns = 0, totalColumns = 0;  // diagnostics: how much of the finished grid came from real summaries
     std::vector<worldgen::LodSummaryPtr> real;
 };
@@ -436,6 +437,25 @@ LodRenderer::~LodRenderer() {
     if (vao_ != 0) gl::DeleteVertexArrays(1, &vao_);
 }
 
+// The lists that were resolved against the tile store (the wanted tiles' entries and the draw list) hold pointers into it,
+// so anything that inserts, drops or replaces an entry starts them again. Entries are nodes of a map: an insert keeps
+// the pointers and only adds one nobody knows about yet, an erase is what makes them wrong.
+void LodRenderer::invalidateLists() {
+    ++storeVersion_;
+    wantedTiles_.clear();
+    wantedKeys_.clear();
+    drawsValid_ = false;
+    selectValid_ = false;  // (the leaves are chosen again: wanted_ was just cleared, or is about to be)
+}
+
+// A tile that came back or was rebuilt in place: the pointers the lists hold are still right (an entry that is already
+// on the GPU keeps its place in the store), only what the view draws is not, so the draw list is made again while the
+// wanted list is left alone (clearing it would send the frame through the whole quadtree pass again).
+void LodRenderer::invalidateDraws() {
+    ++storeVersion_;
+    drawsValid_ = false;
+}
+
 void LodRenderer::releaseAll() {
     for (Buffer& b : buffers_) {
         b.free.clear();
@@ -445,6 +465,7 @@ void LodRenderer::releaseAll() {
     wanted_.clear();
     uploadedVertices_ = 0;
     uploadedTiles_ = 0;
+    invalidateLists();
     std::lock_guard<std::mutex> lock(shared_->mutex);
     shared_->done.clear();
     shared_->jobMs.store(0.0);
@@ -700,20 +721,23 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
 
 void LodRenderer::blendHybrid(worldgen::LodGrid& grid) { blendHybridGrid(grid); }
 
-void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode mode, bool replace) {
+LodRenderer::Tile* LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode mode, bool replace) {
+    Tile* entry = nullptr;
     const auto found = tiles_.find(key);
     if (found != tiles_.end()) {
         Tile& existing = found->second;
-        existing.lastUsed = frame_;
+        entry = &existing;
+        touch(existing);
         // A newer copy is on its way (or this is not a rebuild): leave it alone. A rebuild keeps the old vertices
         // drawn until the new ones arrive, so a real/predicted change does not open a hole in the terrain.
-        if (!replace || existing.building) return;
+        if (!replace || existing.building) return entry;
         existing.building = true;
     } else {
         Tile tile;
-        tile.lastUsed = frame_;
+        touch(tile);
         tile.building = true;
-        tiles_.emplace(key, tile);
+        entry = &tiles_.emplace(key, tile).first->second;
+        ++storeVersion_;  // (a new entry: the resolved lists are still right for everything else, so not invalidateLists)
     }
     shared_->building.fetch_add(1);
     const int cell = cellOf(key.level);
@@ -739,10 +763,20 @@ void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode
     // The real chunks under this tile (none for anything but the finest cells: a coarse cell spans many chunks, and the
     // predicted surface is what it is for).
     build->hybrid = snapshotReal(key, build->real, build->baseChunkX, build->baseChunkZ, build->realSide, build->fullReal);
-    build->realStamp = build->hybrid ? realStampFor(key) : 0;
+    build->realVersion = realVersion_;
+    // The stamp of what the tile is made from, hashed from the summaries just gathered (the same hash realStampFor()
+    // makes, in the same order): asking the store for it again would be a second lock and a second walk of the same
+    // chunks. realStampFor() only stamps the two finest levels (a coarser tile's list is up to 18 x 18 chunks), so a
+    // coarser tile keeps the 0 it always had and is made again from markTilesForChunk's exact hint instead — the two
+    // sides of upload()'s comparison must agree or a tile would be dropped for ever.
+    if (build->hybrid && cellOf(key.level) <= 2) {
+        std::uint64_t hash = 0xcbf29ce484222325ull;
+        for (const worldgen::LodSummaryPtr& summary : build->real) hash = (hash ^ (summary ? summary->version : 0)) * 0x100000001b3ull;
+        build->realStamp = hash;
+    }
     // How many jobs share the tile: one for every thread the pool is running, up to eight. A tile of the finest cells reads whole chunks, and two bands would read the
     // same ones again, so those are made by one job (they are also the cheap ones: about 16 microseconds a column against a hundred for a probed one).
-    const int bands = mode == worldgen::LodMode::Chunk ? 1 : std::clamp(static_cast<int>(pool_.activeCount()), 1, 8);
+    const int bands = mode == worldgen::LodMode::Chunk ? 1 : bands_;
     build->bandsLeft.store(bands);
     for (int b = 0; b < bands; ++b) {
         const int first = side * b / bands, last = side * (b + 1) / bands;
@@ -779,6 +813,7 @@ void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode
             r.epoch = build->epoch;
             r.priority = build->priority;
             r.realStamp = build->realStamp;
+            r.realVersion = build->realVersion;
             // The queue holds tiles that were wanted when the player was somewhere else (flying fast, or turning): one that is now a good way further off than it was is left out, so the tiles
             // that are wanted now do not wait behind it. It is asked for again if the player comes back.
             if (live && std::hypot(build->centreX - shared->camX.load(), build->centreZ - shared->camZ.load()) > build->askedFrom + 160.0 + build->size) {
@@ -802,6 +837,7 @@ void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode
             shared->building.fetch_sub(1);
         });
     }
+    return entry;
 }
 
 // ---- real chunk summaries -----------------------------------------------------------------------------------------------------------------------------------------
@@ -860,17 +896,30 @@ std::uint64_t LodRenderer::realStampFor(const TileKey& key) const {
     return any ? hash : 0;
 }
 
+// Which tiles read a chunk of the world: a tile's grid covers its own span plus a one-cell ring, so a chunk one chunk
+// past a tile's corner still stands in it. That places the tile exactly (at most four per level), which matters because
+// this is called once for every summary that arrives: the fill makes thousands of them a second, and walking the whole
+// store for each one (#tiles a time) was most of what the fill's drain cost.
 void LodRenderer::markTilesForChunk(ChunkPos pos) {
-    const int cx0 = pos.x * 16, cz0 = pos.z * 16;
-    for (auto& [key, tile] : tiles_) {
-        if (cellOf(key.level) > kMaxRealCell) continue;
-        const int cell = cellOf(key.level);
-        const int tileBlocks = kCells * cell;
-        const int ox = key.tx * tileBlocks, oz = key.tz * tileBlocks;
-        // The tile's columns and its one-cell ring can reach a chunk one chunk before and after its corner.
-        if (cx0 + 16 <= ox - 16 || cx0 >= ox + tileBlocks + 16) continue;
-        if (cz0 + 16 <= oz - 16 || cz0 >= oz + tileBlocks + 16) continue;
-        tile.staleReal = true;
+    if (cellOf(0) != 1) return;  // (no tile reads real columns: the store is not consulted at all)
+    for (int level = 0; level < kLodMaxLevels; ++level) {
+        const int cell = cellOf(level);
+        if (cell > kMaxRealCell) break;
+        // The same limit snapshotReal has: a tile whose chunk list would be wider than kMaxRealSnapshotSide reads no real
+        // columns, and marking it would only make it again for nothing.
+        if (kCells * cell / 16 + 2 > kMaxRealSnapshotSide) continue;
+        const int tileChunks = kCells * cell / 16;  // a tile spans this many chunks a side (level 0: two)
+        // The tile indices whose [t0 - 1, t0 + tileChunks) holds this chunk: at most two, and floor() is what negative
+        // tile indices need.
+        const auto floorDiv = [](int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+        const int first = floorDiv(pos.x + 1 - tileChunks, tileChunks), last = floorDiv(pos.x + 1, tileChunks);
+        const int firstZ = floorDiv(pos.z + 1 - tileChunks, tileChunks), lastZ = floorDiv(pos.z + 1, tileChunks);
+        for (int tz = firstZ; tz <= lastZ; ++tz) {
+            for (int tx = first; tx <= last; ++tx) {
+                const auto it = tiles_.find(TileKey{level, tx, tz});
+                if (it != tiles_.end()) it->second.staleReal = true;
+            }
+        }
     }
 }
 
@@ -889,7 +938,7 @@ void LodRenderer::trimRealChunks(double camX, double camZ) {
     std::sort(byDistance.begin(), byDistance.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [distance, pos] : byDistance) {
         if (realChunks_.size() <= kKeepRealSummaries) break;
-        realChunks_.erase(pos);
+        if (realChunks_.erase(pos) > 0) ++realVersion_;
     }
 }
 
@@ -901,6 +950,7 @@ void LodRenderer::submitRealChunk(ChunkPos pos, worldgen::LodSummaryPtr summary)
         if (it != realChunks_.end() && it->second->version >= summary->version) return;  // an older job came back late
         realChunks_[pos] = std::move(summary);
     }
+    ++realVersion_;
     markTilesForChunk(pos);
 }
 
@@ -914,6 +964,7 @@ void LodRenderer::removeRealChunk(ChunkPos pos) {
         std::lock_guard<std::mutex> lock(realMutex_);
         if (realChunks_.erase(pos) == 0) return;
     }
+    ++realVersion_;
     markTilesForChunk(pos);
 }
 
@@ -922,6 +973,7 @@ void LodRenderer::clearRealChunks() {
         std::lock_guard<std::mutex> lock(realMutex_);
         realChunks_.clear();
     }
+    ++realVersion_;
     for (auto& [key, tile] : tiles_) {
         if (cellOf(key.level) <= kMaxRealCell) tile.staleReal = true;
     }
@@ -1020,6 +1072,7 @@ LodRenderer::Bench LodRenderer::bench(double camX, double camZ, int nearChunks, 
         out.columnsByMode[i] = modeColumns[i].load();
     }
     wanted_.clear();
+    invalidateLists();  // (the bench chose leaves and settings of its own: the next frame starts again)
     return out;
 }
 
@@ -1073,15 +1126,30 @@ void LodRenderer::upload(Result&& result) {
     if (it == tiles_.end()) return;  // let go of while it was being made
     Tile& tile = it->second;
     // A real summary under this tile changed while it was made (or a first one arrived): this surface is older than
-    // the data now on record, so drop it. The tile keeps its old vertices (if it had any) and is asked for again.
-    if (result.realStamp != realStampFor(result.key)) {
+    // the data now on record, so drop it. The tile keeps its old vertices (if it had any) and is asked for again —
+    // the hint is set again here, so a rebuild that was dropped is not forgotten (the frame's own pass only looks for
+    // the hint, since the store's version tells it whether any summary changed at all).
+    // (realVersion_ has not changed since it was asked for: nothing under this tile can have moved, so the stamp needs
+    // no second walk of the tile's chunks.)
+    if (result.realVersion != realVersion_ && result.realStamp != realStampFor(result.key)) {
         tile.building = false;
-        if (tile.state != State::Uploaded) tiles_.erase(it);
+        tile.staleReal = true;
+        if (tile.state != State::Uploaded) {
+            tiles_.erase(it);
+            invalidateLists();
+        }
         return;
     }
     if (result.dropped) {
         tile.building = false;
-        if (tile.state != State::Uploaded) tiles_.erase(it);
+        // Something under it did change while it was being made: it is made again, or the tile would keep the surface it
+        // had before the summary arrived. (A tile that was dropped because the camera had gone is not asked for again
+        // from here: it would only be dropped for the same reason a second time, and asking for it never would.)
+        if (result.realVersion != realVersion_) tile.staleReal = true;
+        if (tile.state != State::Uploaded) {
+            tiles_.erase(it);
+            invalidateLists();
+        }
         return;
     }
     const bool wasUploaded = tile.state == State::Uploaded;
@@ -1091,7 +1159,10 @@ void LodRenderer::upload(Result&& result) {
     std::uint32_t first = 0;
     if (!allocate(count, buffer, first)) {
         tile.building = false;
-        if (!wasUploaded) tiles_.erase(it);  // nothing to draw (or too big for a buffer, which a tile cannot be)
+        if (!wasUploaded) {  // nothing to draw (or too big for a buffer, which a tile cannot be)
+            tiles_.erase(it);
+            invalidateLists();
+        }
         return;
     }
     gl::BindBuffer(gl::ARRAY_BUFFER, buffers_[static_cast<std::size_t>(buffer)].id);
@@ -1119,7 +1190,10 @@ void LodRenderer::upload(Result&& result) {
     }
     uploadedVertices_ += count;
     if (wasUploaded) uploadedVertices_ -= oldCount;
-    else ++uploadedTiles_;
+    else {
+        ++uploadedTiles_;
+        invalidateDraws();  // (it is on the GPU now: what the view draws is no longer what it was)
+    }
 }
 
 void LodRenderer::evict() {
@@ -1127,11 +1201,16 @@ void LodRenderer::evict() {
     constexpr std::size_t kKeepTiles = 6000;
     constexpr std::size_t kKeepVertices = 12u * 1000u * 1000u;  // 144 MB
     if (tiles_.size() <= kKeepTiles && uploadedVertices_ <= kKeepVertices) return;
-    std::vector<std::pair<std::uint64_t, TileKey>> old;
+    // Ten seconds, not a hundred and twenty frames: a tile the player walked away from a moment ago is still there when
+    // they walk back (a hundred and twenty frames is two seconds at 60 a second and twelve at ten, so the same walk
+    // would keep a tile on one PC and rebuild it on another).
+    constexpr double kKeepSeconds = 10.0;
+    std::vector<std::pair<double, TileKey>> old;
     for (const auto& [key, tile] : tiles_) {
-        if (tile.state == State::Uploaded && tile.lastUsed + 120 < frame_) old.emplace_back(tile.lastUsed, key);
+        if (tile.state == State::Uploaded && nowSec_ - tile.lastUsedSec > kKeepSeconds) old.emplace_back(tile.lastUsedSec, key);
     }
     std::sort(old.begin(), old.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    if (!old.empty()) invalidateLists();
     for (const auto& [used, key] : old) {
         if (tiles_.size() <= kKeepTiles && uploadedVertices_ <= kKeepVertices) break;
         const Tile& tile = tiles_.at(key);
@@ -1145,6 +1224,9 @@ void LodRenderer::evict() {
 void LodRenderer::update(double camX, double camZ, int nearChunks, double uploadBudgetMs) {
     const auto updateStarted = std::chrono::steady_clock::now();
     ++frame_;
+    nowSec_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - clockStart_).count();
+    // The most tiles being made at once: past this the queue is longer than the camera can use, and the nearest are made first anyway.
+    constexpr int kMaxBuilding = 1500;
     stats_.tilesBuilding = shared_->building.load();
     stats_.detailCellMin = detail_.cellMin;
     {
@@ -1164,47 +1246,83 @@ void LodRenderer::update(double camX, double camZ, int nearChunks, double upload
     mediumBlocks_ = nearBlocks + zoneSpan * 0.45;
     shared_->camX = camX;
     shared_->camZ = camZ;
-    select(camX, camZ, nearBlocks, maxBlocks);
-    // Nearest first. The tiles come out of the quadtree in the order of its rows, and with a limit on how many are being made (below) the ones that came last, which may be the nearest, were
-    // asked for last: some tiles next to the player waited for hundreds of far ones in other directions.
-    std::stable_sort(wanted_.begin(), wanted_.end(), [](const Wanted& a, const Wanted& b) { return a.distance < b.distance; });
+    bands_ = std::clamp(static_cast<int>(pool_.activeCount()), 1, 8);  // (the pool's own lock: once a frame, not once a tile)
+    // Which tiles the quadtree wants is a function of the camera's place and the settings and of nothing else, so a
+    // camera that has not moved (a menu, an inventory, a player who is looking rather than walking) is not walked again:
+    // the leaves are the ones it picked last frame. (Comparing the inputs exactly, not how far the camera went: the
+    // split tests are continuous in the camera's place, so there is no distance below which the answer cannot change.)
+    const bool sameInputs = selectValid_ && camX == selectCamX_ && camZ == selectCamZ_ && nearChunks == selectNear_ && settings_.radiusChunks == selectRadius_ && topLevel_ == selectTop_;
+    if (!sameInputs) {
+        select(camX, camZ, nearBlocks, maxBlocks);
+        // Nearest first. The tiles come out of the quadtree in the order of its rows, and with a limit on how many are being made (below) the ones that came last, which may be the nearest, were
+        // asked for last: some tiles next to the player waited for hundreds of far ones in other directions.
+        std::stable_sort(wanted_.begin(), wanted_.end(), [](const Wanted& a, const Wanted& b) { return a.distance < b.distance; });
+        selectValid_ = true;
+        selectCamX_ = camX;
+        selectCamZ_ = camZ;
+        selectNear_ = nearChunks;
+        selectRadius_ = settings_.radiusChunks;
+        selectTop_ = topLevel_;
+    }
 
-    // Ask for what is missing: first a coarse stand-in a few levels up (cheap, and it fills the view quickly), then the tile itself.
-    constexpr int kMaxBuilding = 1500;
-    for (const Wanted& w : wanted_) {
-        auto it = tiles_.find(w.key);
-        if (it != tiles_.end()) {
-            it->second.lastUsed = frame_;
-            // A real chunk under this tile arrived, changed or went: make it again. The old vertices stay drawn until
-            // the new ones are on the GPU (request() with replace), so this is a swap, not a hole.
-            if (!it->second.building && it->second.state == State::Uploaded && cellOf(0) == 1 && cellOf(w.key.level) <= kMaxRealCell) {
-                // `staleReal` is the hint, but compare the versions too: a rebuild that was dropped (the camera moved
-                // on) cleared the hint without changing the vertices, and this tile must still catch up.
-                const bool needed = it->second.staleReal || it->second.realStamp != realStampFor(w.key);
-                if (needed) {
+    // Nothing has moved: the same leaves of the same quadtree, every one of them resolved, and no summary changed since
+    // the last pass. Then there is nothing to ask for and the resolved list only has to be kept alive (that is what keeps
+    // tiles from being let go while the camera stands still). A frame that is still while the horizon is full is then no
+    // work at all, not a walk of every wanted tile through a hash map.
+    const bool keysSame = wanted_.size() == wantedKeys_.size() && std::equal(wanted_.begin(), wanted_.end(), wantedKeys_.begin(), [](const Wanted& w, const TileKey& key) { return w.key == key; });
+    const bool sameWanted = keysSame && wantedTiles_.size() == wanted_.size() && loopComplete_ && loopRealVersion_ == realVersion_;
+    if (sameWanted) {
+        for (Tile* tile : wantedTiles_) {
+            if (tile != nullptr) touch(*tile);
+        }
+    } else {
+        // Ask for what is missing: first a coarse stand-in a few levels up (cheap, and it fills the view quickly), then the tile itself.
+        if (!keysSame) drawsValid_ = false;  // (other leaves: which tile stands in for which may have changed too)
+        wantedTiles_.clear();
+        wantedTiles_.reserve(wanted_.size());
+        wantedKeys_.clear();
+        wantedKeys_.reserve(wanted_.size());
+        loopComplete_ = true;
+        loopRealVersion_ = realVersion_;
+        for (const Wanted& w : wanted_) {
+            wantedKeys_.push_back(w.key);
+            auto it = tiles_.find(w.key);
+            if (it != tiles_.end()) {
+                wantedTiles_.push_back(&it->second);
+                touch(it->second);
+                // A real chunk under this tile arrived, changed or went: make it again. The old vertices stay drawn until
+                // the new ones are on the GPU (request() with replace), so this is a swap, not a hole. (`staleReal` is put
+                // exactly by markTilesForChunk when a summary arrives, and again by upload() when a rebuild had to be
+                // dropped, so the hint alone is enough: the versions were compared every frame for every tile to catch
+                // the dropped one, which was a lock and a walk of the tile's chunks a tile a frame.)
+                if (it->second.staleReal && !it->second.building && it->second.state == State::Uploaded) {
                     const int zone = zoneOf(w.distance);
                     const double zoneBase = zone == 0 ? 0.0 : (zone == 1 ? 2.0e7 : 4.0e7);
                     it->second.staleReal = false;
                     request(w.key, zoneBase + 2.0e6 + w.distance, modeFor(w.distance, w.key.level), true);
                 }
+                continue;
             }
-            continue;
+            if (shared_->building.load() >= kMaxBuilding) {
+                loopComplete_ = false;  // (the rest is asked for on the next frame)
+                wantedTiles_.push_back(nullptr);
+                continue;
+            }
+            // The zones order the queue: near stand-in, near tile, middle stand-in, middle tile, far.
+            const int zone = zoneOf(w.distance);
+            const double zoneBase = zone == 0 ? 0.0 : (zone == 1 ? 2.0e7 : 4.0e7);
+            const int standInLevel = std::min(w.key.level + 3, topLevel_);
+            if (standInLevel > w.key.level) {
+                const int shift = standInLevel - w.key.level;
+                const TileKey standIn{standInLevel, w.key.tx >> shift, w.key.tz >> shift};
+                auto s = tiles_.find(standIn);
+                // A coarse stand-in is only there to fill the gap for a moment: the interpolated preliminary surface is the cheapest thing that looks like the place, and it is
+                // ready at once. (It is only ever drawn when nothing of the leaf itself exists, see render().)
+                if (s == tiles_.end()) request(standIn, zoneBase + w.distance * 0.001, worldgen::LodMode::Approximate);
+                else touch(s->second);
+            }
+            wantedTiles_.push_back(request(w.key, zoneBase + 2.0e6 + w.distance, modeFor(w.distance, w.key.level)));
         }
-        if (shared_->building.load() >= kMaxBuilding) break;
-        // The zones order the queue: near stand-in, near tile, middle stand-in, middle tile, far.
-        const int zone = zoneOf(w.distance);
-        const double zoneBase = zone == 0 ? 0.0 : (zone == 1 ? 2.0e7 : 4.0e7);
-        const int standInLevel = std::min(w.key.level + 3, topLevel_);
-        if (standInLevel > w.key.level) {
-            const int shift = standInLevel - w.key.level;
-            const TileKey standIn{standInLevel, w.key.tx >> shift, w.key.tz >> shift};
-            auto s = tiles_.find(standIn);
-            // A coarse stand-in is only there to fill the gap for a moment: the interpolated preliminary surface is the cheapest thing that looks like the place, and it is
-            // ready at once. (It is only ever drawn when nothing of the leaf itself exists, see render().)
-            if (s == tiles_.end()) request(standIn, zoneBase + w.distance * 0.001, worldgen::LodMode::Approximate);
-            else s->second.lastUsed = frame_;
-        }
-        request(w.key, zoneBase + 2.0e6 + w.distance, modeFor(w.distance, w.key.level));
     }
 
     // Where the camera will be in two seconds (at most six chunks on): the tiles that place will want that are not there yet are asked for too, after everything the camera wants now.
@@ -1300,79 +1418,86 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     const Frustum frustum = extractFrustum(viewProj);
 
     std::vector<Draw>& draws = draws_;  // (kept between frames: the draw list is filled without allocating)
-    draws.clear();
-    // The tiles under `key` that are on the GPU, down to `depth` levels finer (the nearest ones: a tile that is there is not looked under). True if there was any.
-    const std::function<bool(const TileKey&, int)> addFinerTiles = [&](const TileKey& key, int depth) -> bool {
-        if (key.level == 0 || depth == 0) return false;
-        bool any = false;
-        for (int b = 0; b < 2; ++b) {
-            for (int a = 0; a < 2; ++a) {
-                const TileKey child{key.level - 1, key.tx * 2 + a, key.tz * 2 + b};
-                const auto it = tiles_.find(child);
-                if (it != tiles_.end() && it->second.state == State::Uploaded) {
-                    it->second.lastUsed = frame_;  // (kept: it is on the screen)
-                    any = true;
-                    if (it->second.drawnFrame != frame_) {  // (a stand-in may serve several leaves: each tile is drawn once)
-                        it->second.drawnFrame = frame_;
-                        draws.push_back({&it->second, child, 0.0f});
+    // Which tiles stand in for which lives in the store, not in the camera: while the wanted leaves and the store are the
+    // same as when the list was made, the list is still right — only the frustum test and the uniforms are per frame
+    // (a frame that rebuilt it walked every wanted tile through the map again, 0.2 ms of a 3.5 ms frame).
+    if (!drawsValid_ || drawsVersion_ != storeVersion_) {
+        draws.clear();
+        // The tiles under `key` that are on the GPU, down to `depth` levels finer (the nearest ones: a tile that is there is not looked under). True if there was any.
+        const std::function<bool(const TileKey&, int)> addFinerTiles = [&](const TileKey& key, int depth) -> bool {
+            if (key.level == 0 || depth == 0) return false;
+            bool any = false;
+            for (int b = 0; b < 2; ++b) {
+                for (int a = 0; a < 2; ++a) {
+                    const TileKey child{key.level - 1, key.tx * 2 + a, key.tz * 2 + b};
+                    const auto it = tiles_.find(child);
+                    if (it != tiles_.end() && it->second.state == State::Uploaded) {
+                        touch(it->second);  // (kept: it is on the screen)
+                        any = true;
+                        if (it->second.drawnFrame != frame_) {  // (a stand-in may serve several leaves: each tile is drawn once)
+                            it->second.drawnFrame = frame_;
+                            draws.push_back({&it->second, child, 0.0f});
+                        }
+                    } else if (addFinerTiles(child, depth - 1)) {
+                        any = true;
                     }
-                } else if (addFinerTiles(child, depth - 1)) {
-                    any = true;
                 }
             }
-        }
-        return any;
-    };
-    for (const Wanted& w : wanted_) {
-        TileKey key = w.key;
-        float bias = 0.0f;
-        Tile* tile = nullptr;
-        for (;;) {
-            const auto it = tiles_.find(key);
-            if (it != tiles_.end() && it->second.state == State::Uploaded) {
-                tile = &it->second;
-                break;
+            return any;
+        };
+        for (const Wanted& w : wanted_) {
+            TileKey key = w.key;
+            float bias = 0.0f;
+            Tile* tile = nullptr;
+            for (;;) {
+                const auto it = tiles_.find(key);
+                if (it != tiles_.end() && it->second.state == State::Uploaded) {
+                    tile = &it->second;
+                    break;
+                }
+                // A stand-in is only drawn once nothing of this leaf is being made: a coarse tile at the same place, five centimetres off, is a coarser picture of the same ground
+                // and the two would change places back and forth while the leaf is built. Until the leaf is there the finer tiles that are stay (addFinerTiles), which is the ground
+                // as it was drawn a moment ago.
+                if (key == w.key && it != tiles_.end()) break;
+                if (key.level >= topLevel_) break;
+                // A coarser tile stands in, slightly biased to avoid z-fighting while maintaining true world elevation:
+                ++key.level;
+                key.tx >>= 1;
+                key.tz >>= 1;
+                bias = 0.05f;
             }
-            // A stand-in is only drawn once nothing of this leaf is being made: a coarse tile at the same place, five centimetres off, is a coarser picture of the same ground
-            // and the two would change places back and forth while the leaf is built. Until the leaf is there the finer tiles that are stay (addFinerTiles), which is the ground
-            // as it was drawn a moment ago.
-            if (key == w.key && it != tiles_.end()) break;
-            if (key.level >= topLevel_) break;
-            // A coarser tile stands in, slightly biased to avoid z-fighting while maintaining true world elevation:
-            ++key.level;
-            key.tx >>= 1;
-            key.tz >>= 1;
-            bias = 0.05f;
-        }
-        // Nothing of this size or coarser is there yet: the finer tiles that are (the leaf was one tile when the camera was somewhere else, and its four were drawn: until the one
-        // that replaces them is made they stay, instead of a hole that shows the sky for the length of a build).
-        if (tile == nullptr) {
-            addFinerTiles(w.key, 3);
-            continue;
-        }
-        if (tile->drawnFrame == frame_) continue;
-        tile->drawnFrame = frame_;
-        draws.push_back({tile, key, bias});
-    }
-    // A coarser tile that stands in for a leaf whose own tile is not there yet covers the leaf's brothers too, and they may have their tiles: both were drawn, nearly in the same plane (the
-    // coarse one 0.05 lower), and the two fought over every pixel (flicker, and the coarse hills showing through the fine ground). A tile with a tile above it is not drawn: the area changes
-    // from the coarse tile to the fine ones when all of them are there.
-    {
-        chosen_.clear();
-        for (const Draw& d : draws) chosen_.insert(d.key);
-        std::erase_if(draws, [&](const Draw& d) {
-            TileKey up = d.key;
-            while (up.level < topLevel_) {
-                ++up.level;
-                up.tx >>= 1;
-                up.tz >>= 1;
-                if (chosen_.count(up) != 0) return true;
+            // Nothing of this size or coarser is there yet: the finer tiles that are (the leaf was one tile when the camera was somewhere else, and its four were drawn: until the one
+            // that replaces them is made they stay, instead of a hole that shows the sky for the length of a build).
+            if (tile == nullptr) {
+                addFinerTiles(w.key, 3);
+                continue;
             }
-            return false;
-        });
-        chosen_.clear();
+            if (tile->drawnFrame == frame_) continue;
+            tile->drawnFrame = frame_;
+            draws.push_back({tile, key, bias});
+        }
+        // A coarser tile that stands in for a leaf whose own tile is not there yet covers the leaf's brothers too, and they may have their tiles: both were drawn, nearly in the same plane (the
+        // coarse one 0.05 lower), and the two fought over every pixel (flicker, and the coarse hills showing through the fine ground). A tile with a tile above it is not drawn: the area changes
+        // from the coarse tile to the fine ones when all of them are there.
+        {
+            chosen_.clear();
+            for (const Draw& d : draws) chosen_.insert(d.key);
+            std::erase_if(draws, [&](const Draw& d) {
+                TileKey up = d.key;
+                while (up.level < topLevel_) {
+                    ++up.level;
+                    up.tx >>= 1;
+                    up.tz >>= 1;
+                    if (chosen_.count(up) != 0) return true;
+                }
+                return false;
+            });
+            chosen_.clear();
+        }
+        std::sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.tile->buffer < b.tile->buffer; });
+        drawsValid_ = true;
+        drawsVersion_ = storeVersion_;
     }
-    std::sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.tile->buffer < b.tile->buffer; });
 
     program_.use();
     models_.bindTextures(0);  // the block pictures on unit 0, the light map on unit 2 (as the chunks' shader has them)
@@ -1397,6 +1522,9 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     int bound = -1;
     int levelsSeen = 0;
     for (const Draw& d : draws) {
+        // (Also the finer tiles that stand in for a leaf this frame, which are not in the wanted list: they are on the
+        // screen, so they must not be let go while the list is only rebuilt when something changes.)
+        touch(*d.tile);
         const float size = static_cast<float>(tileSize(d.key.level));
         const double ox = static_cast<double>(d.key.tx) * static_cast<double>(size), oz = static_cast<double>(d.key.tz) * static_cast<double>(size);
         const float rx = static_cast<float>(ox - camX), rz = static_cast<float>(oz - camZ);

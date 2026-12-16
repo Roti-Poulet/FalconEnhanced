@@ -192,7 +192,10 @@ private:
         int buffer = -1;                // where its vertices are (Uploaded): the buffer, the first vertex and how many
         std::uint32_t first = 0, count = 0;
         float minY = 0.0f, maxY = 0.0f; // the height range, skirt included
-        std::uint64_t lastUsed = 0;     // the frame that last wanted it
+        // When the view last wanted this tile, in seconds since the renderer started: what eviction goes by. (Seconds,
+        // not frames: a hundred and twenty frames is half a second at 240 a second and twelve at ten, and how long a
+        // tile the player has just walked away from is kept must not depend on how fast the PC draws.)
+        double lastUsedSec = 0.0;
         std::uint64_t drawnFrame = 0;   // the frame it was last put in the draw list (a coarse tile may stand in for several leaves: draw it once)
         bool building = false;          // a newer copy is being made; the old one (if uploaded) stays on the screen until it arrives
         bool staleReal = false;         // a real summary under it changed: ask for it again
@@ -214,6 +217,7 @@ private:
         float minY, maxY;
         bool dropped = false;  // not made: the camera had moved away from the tile before a worker got to it (the tile is forgotten, and asked for again if it is wanted again)
         std::uint64_t realStamp = 0;  // the summary versions this result was made from (0: predicted only)
+        std::uint64_t realVersion = 0;  // realVersion_ when it was asked for: unchanged means no summary under it can have changed
         bool hybrid = false;
         bool fullReal = false;
         int realColumns = 0, totalColumns = 0;
@@ -238,6 +242,8 @@ private:
     };
 
     [[nodiscard]] static Detail detailOf(int detail);
+    // "The view wants this tile now": what keeps a tile from being evicted while it is on the screen.
+    void touch(Tile& tile) { tile.lastUsedSec = nowSec_; }
     [[nodiscard]] int cellOf(int level) const { return detail_.cellMin << level; }
     [[nodiscard]] double tileSize(int level) const { return static_cast<double>(kCells) * cellOf(level); }
     void select(double camX, double camZ, double nearBlocks, double maxBlocks);
@@ -246,7 +252,9 @@ private:
     // surface, and the far end from the preliminary surface, so the horizon is there almost at once.
     [[nodiscard]] int zoneOf(double distance) const { return distance <= hotBlocks_ ? 0 : (distance <= mediumBlocks_ ? 1 : 2); }
     [[nodiscard]] worldgen::LodMode modeFor(double distance, int level) const;
-    void request(const TileKey& key, double priority, worldgen::LodMode mode, bool replace = false);
+    // Asks for a tile to be made (or remade) and returns the store entry it made, so that the caller can keep it in
+    // its resolved list of what the view wants without looking it up again.
+    Tile* request(const TileKey& key, double priority, worldgen::LodMode mode, bool replace = false);
     void upload(Result&& result);
     // The chunk summaries a tile can touch (empty if none, or if this tile's cells are wider than a chunk).
     [[nodiscard]] bool snapshotReal(const TileKey& key, std::vector<worldgen::LodSummaryPtr>& out, int& baseChunkX, int& baseChunkZ, int& side, bool& full) const;
@@ -287,11 +295,37 @@ private:
     // The real chunk summaries, by chunk (only the finest LOD levels read them). Immutable and replaced under the lock.
     std::unordered_map<ChunkPos, worldgen::LodSummaryPtr, ChunkPosHash> realChunks_;
     mutable std::mutex realMutex_;
+    // How many times a summary has been added, replaced or let go: a tile's surfaces can only be out of date if this
+    // changed since it was made, so most frames it is one integer compare instead of a walk of every tile's chunks.
+    std::uint64_t realVersion_ = 0;
 
     std::unordered_map<TileKey, Tile, TileKeyHash> tiles_;
+    // How many times what a tile is has changed (one was made, one arrived on the GPU, one went): the list of tiles the
+    // frame draws is only rebuilt when this or the wanted set changed, so a still camera draws from the same list.
+    std::uint64_t storeVersion_ = 0;
+    void invalidateLists();
+    void invalidateDraws();
     std::vector<Wanted> wanted_;  // the leaves of the quadtree this frame
+    // The store entries of `wanted_`, resolved once (nullptr: wanted but not there). Kept while the wanted set and the
+    // store are unchanged, so a still camera needs no hash lookups at all. (`loopComplete_`: every wanted tile was
+    // resolved; a frame that ran out of the building budget resolves the rest on the next one.)
+    std::vector<Tile*> wantedTiles_;
+    std::vector<TileKey> wantedKeys_;
+    std::uint64_t loopRealVersion_ = 0;
+    bool loopComplete_ = false;
+    // What the quadtree was last walked with: the leaves are only chosen again when one of these changes.
+    bool selectValid_ = false;
+    double selectCamX_ = 0.0, selectCamZ_ = 0.0;
+    int selectNear_ = 0, selectRadius_ = 0, selectTop_ = 0;
     std::vector<Draw> draws_;     // the tiles drawn last frame, kept to be filled again (the frame makes no allocations of its own)
+    std::uint64_t drawsVersion_ = 0;
+    bool drawsValid_ = false;
     std::unordered_set<TileKey, TileKeyHash> chosen_;
+    // The pool's thread count as the tile bands use it, read once a frame (the pool's own lock is taken for it).
+    int bands_ = 1;
+    // Seconds since the renderer was made, from the same clock every frame (the tiles' ages for eviction).
+    std::chrono::steady_clock::time_point clockStart_ = std::chrono::steady_clock::now();
+    double nowSec_ = 0.0;
     // Where the camera is going (blocks a second, smoothed): the tiles the quadtree will want a moment from now are made before they are, so that walking does not meet a coarse stand-in.
     double lastCamX_ = 0.0, lastCamZ_ = 0.0, velocityX_ = 0.0, velocityZ_ = 0.0;
     bool haveLastCam_ = false;

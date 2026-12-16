@@ -28,15 +28,18 @@ std::uint64_t rnd(std::uint64_t& state, int bound) {
 
 }  // namespace
 
-bool lodTreeCandidate(std::int64_t seed, int x, int z, double& u, std::uint64_t& h) {
-    h = columnHash(seed, x, z, 0x33);
-    u = unit(h);
+bool lodTreeUnbeaten(std::int64_t seed, int x, int z, double u) {
     for (int dz = -2; dz <= 2; ++dz) {
         for (int dx = -2; dx <= 2; ++dx) {
             if ((dx != 0 || dz != 0) && unit(columnHash(seed, x + dx, z + dz, 0x33)) < u) return false;
         }
     }
     return true;
+}
+
+bool lodTreeCandidate(std::int64_t seed, int x, int z, double& u, std::uint64_t& h) {
+    u = lodTreeChance(seed, x, z, h);
+    return lodTreeUnbeaten(seed, x, z, u);
 }
 
 double lodTreeChance(std::int64_t seed, int x, int z, std::uint64_t& h) {

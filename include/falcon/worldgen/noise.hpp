@@ -33,10 +33,14 @@ public:
     [[nodiscard]] std::uint8_t permutation(int i) const { return perm_[i & 255]; }
 
 protected:
-    [[nodiscard]] float sampleAndLerp(std::int32_t xi, std::int32_t yi, std::int32_t zi, float xf, float yf, float zf, float yfOriginal) const;
+    [[nodiscard]] float sampleAndLerp(std::int32_t xi, std::int32_t yi, std::int32_t zi, float xf, float yf, float zf, float sy) const;
 
     double ox_ = 0.0, oy_ = 0.0, oz_ = 0.0;
     std::uint8_t perm_[256] = {};
+    // The y side of a sample at y = 0, which is where every noise with y_scale 0 (the climate noises) reads: the cell, its
+    // fraction and its smoothstep are constants of the layer then, so a third of the work per octave is not redone.
+    std::int32_t yCell0_ = 0;
+    float yFrac0_ = 0.0f, ySmooth0_ = 0.0f;
 };
 
 class SmearedPerlinNoise : public PerlinNoise {
