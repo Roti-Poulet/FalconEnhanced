@@ -190,14 +190,41 @@ std::int64_t positionSeed(int x, int y, int z) {
     return seed >> 16;
 }
 
+// Mirror.FRONT_BACK, which is the mirror the game's structures use: it flips the x axis, so a state's east and west swap and
+// a stair's handedness turns over (Mirror.getRotation is a half turn for the blocks that face along that axis).
+Block mirrorBlockState(const BlockRegistry& registry, Block state) {
+    Block out = state;
+    if (const std::string_view facing = registry.get(out, "facing"); facing == "east" || facing == "west") {
+        out = registry.with(out, "facing", facing == "east" ? "west" : "east");
+    }
+    if (const std::string_view shape = registry.get(out, "shape"); !shape.empty()) {
+        if (shape == "inner_left") out = registry.with(out, "shape", "inner_right");
+        else if (shape == "inner_right") out = registry.with(out, "shape", "inner_left");
+        else if (shape == "outer_left") out = registry.with(out, "shape", "outer_right");
+        else if (shape == "outer_right") out = registry.with(out, "shape", "outer_left");
+    }
+    // The four-way blocks (iron bars, walls, fences): the east and west connections swap.
+    const std::string_view east = registry.get(out, "east"), west = registry.get(out, "west");
+    if (!east.empty() && !west.empty()) {
+        out = registry.with(out, "east", std::string(west));
+        out = registry.with(out, "west", std::string(east));
+    }
+    return out;
+}
+
 PlacementStats placeTemplate(const StructureTemplate& templ, const TemplateProcessors& processors, const BlockRegistry& registry, const BlockTags* tags, int zeroX,
-                             int zeroY, int zeroZ, int rotation, const PlacementTarget& target) {
+                             int zeroY, int zeroZ, int rotation, const PlacementTarget& target, int mirror, int palette) {
     PlacementStats stats;
     const int quarter = rotation & 3;
+    // StructurePlaceSettings.getRandomPalette: a template with several palettes (a shipwreck's eight woods) places the one the
+    // caller drew for this piece.
+    const std::vector<std::string>& states = templ.allPalettes.size() > 1 ? templ.allPalettes[static_cast<std::size_t>(palette) % templ.allPalettes.size()] : templ.palette;
     for (const StructureTemplate::Block& block : templ.blocks) {
-        const std::array<int, 3> local = rotateAboutCorner(block.x, block.y, block.z, quarter);
+        // StructureTemplate.transform mirrors the position before it turns it (Mirror.FRONT_BACK: x = -x).
+        const int bx = mirror != 0 ? -block.x : block.x;
+        const std::array<int, 3> local = rotateAboutCorner(bx, block.y, block.z, quarter);
         const int x = zeroX + local[0], y = zeroY + local[1], z = zeroZ + local[2];
-        const std::string& paletteText = templ.palette[block.palette];
+        const std::string& paletteText = states[block.palette];
         // BlockIgnoreProcessor.STRUCTURE_BLOCK: a structure block is never placed.
         if (paletteText.rfind("minecraft:structure_block", 0) == 0) continue;
         Block state = registry.parse(paletteText).value_or(Block::Air);
@@ -244,6 +271,9 @@ PlacementStats placeTemplate(const StructureTemplate& templ, const TemplateProce
             if (dropped) break;
         }
         if (dropped) continue;
+        // StructurePlaceSettings' processors run on the template's own state; the world state written is the mirrored and
+        // turned one (Mirror then Rotation, as the game orders them).
+        if (mirror != 0) state = mirrorBlockState(registry, state);
         target.set(x, y, z, rotateBlockState(registry, state, quarter));
         ++stats.placed;
         if (stats.maxX < stats.minX) {

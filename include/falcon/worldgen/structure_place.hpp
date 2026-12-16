@@ -89,8 +89,16 @@ struct PlacementStats {
 // StructureTemplate.placeInWorld's block half: every template block at `zero` (the zero position), turned `rotation`
 // quarter turns, through `processors`. The random_arg is not used: a structure's processors draw from the block's own
 // position, never from the piece's stream (see the note at the top).
+// `mirror` is the game's Mirror as an int (1 = LEFT_RIGHT, 2 = FRONT_BACK, the ordinals' off-by-one is deliberate: 0 is
+// Mirror.NONE where the game's NONE is also 0): the position's x is negated before the turn, and a block whose facing names
+// the mirrored axis is turned with it (BlockState.mirror). Only the ruined portals use it.
+// `palette` picks one of a template's palettes (a shipwreck carries eight, one per wood); a template with one palette ignores it.
 PlacementStats placeTemplate(const StructureTemplate& templ, const TemplateProcessors& processors, const BlockRegistry& registry, const BlockTags* tags, int zeroX,
-                             int zeroY, int zeroZ, int rotation, const PlacementTarget& target);
+                             int zeroY, int zeroZ, int rotation, const PlacementTarget& target, int mirror = 0, int palette = 0);
+
+// BlockState.mirror(Mirror) for the one mirror the game's structures use: FRONT_BACK, which flips the x axis (a stair's
+// facing east becomes west, its left shape a right one, an iron bar's east connection its west one).
+[[nodiscard]] Block mirrorBlockState(const BlockRegistry& registry, Block state);
 
 // ---- turning a template ---------------------------------------------------------------------------------------------------
 // StructureTemplate.transform(pos, Mirror.NONE, rotation, BlockPos.ZERO): a position turned about the template's corner.

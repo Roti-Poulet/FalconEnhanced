@@ -463,26 +463,31 @@ JigsawPlacement Assembler::run(int minY, int maxY) {
     const int centerX = (box.x0 + box.x1) / 2;
     const int centerZ = (box.z0 + box.z1) / 2;
     const int groundDelta = 1;  // StructurePoolElement.getGroundLevelDelta (26.3: every pool element reports 1)
-    // The piece is moved so that its bottom (less the ground level delta) is the corner's y, not the start height: with a
-    // named start connector the corner is already biased by that connector's own y (Structure.GenerationContext keeps the
-    // anchor at the start height, the piece hangs off it).
-    const int shift = cornerY - (box.y0 + groundDelta);
+    // The y the piece is moved to: the corner's own when there is no heightmap projection, else the corner's y plus the first
+    // free height of the terrain over the middle of the piece's footprint (addPieces' `projectStartToHeightmap` branch).
+    int startYY = cornerY;
+    if (!spec_.projectStartToHeightmap.empty() && spec_.firstFreeHeight) {
+        startYY = cornerY + spec_.firstFreeHeight(centerX, centerZ);
+    }
+    // The piece is moved so that its bottom (less the ground level delta) is that y, not the corner's.
+    const int shift = startYY - (box.y0 + groundDelta);
     box.move(shift);
     cornerY += shift;
     // dimension_padding: a start piece that does not fit inside the world keeps its padding clear is not built.
     if (spec_.dimensionPadding > 0 && (box.y0 < minY + spec_.dimensionPadding || box.y1 > maxY - spec_.dimensionPadding)) return out;
     // The space the structure may grow into: the max-distance box (JigsawStructure.MaxDistance, a plain int means the same
-    // both ways) minus the start piece.
+    // both ways) minus the start piece, its middle at the y the start piece was moved to.
     Space space;
     space.allowed.x0 = centerX - spec_.maxDistanceFromCenter;
     space.allowed.x1 = centerX + spec_.maxDistanceFromCenter;
-    space.allowed.y0 = std::max(startY - spec_.maxDistanceFromCenter, minY + spec_.dimensionPadding);
-    space.allowed.y1 = std::min(startY + spec_.maxDistanceFromCenter, maxY - spec_.dimensionPadding);
+    space.allowed.y0 = std::max(startYY - spec_.maxDistanceFromCenter, minY + spec_.dimensionPadding);
+    space.allowed.y1 = std::min(startYY + spec_.maxDistanceFromCenter, maxY - spec_.dimensionPadding);
     space.allowed.z0 = centerZ - spec_.maxDistanceFromCenter;
     space.allowed.z1 = centerZ + spec_.maxDistanceFromCenter;
     space.taken.push_back(box);
     out.stubX = centerX;
-    out.stubY = startY;
+    // (the generation point is the start position plus the corner's own offset from it, which a named connector biases)
+    out.stubY = startYY + (cornerY - shift - startY);
     out.stubZ = centerZ;
     auto shared = std::make_shared<Space>(space);
     Piece startPiece;
@@ -568,10 +573,17 @@ void Assembler::tryPlacingChildren(std::size_t pieceIndex, const std::shared_ptr
                     const int offY = joinY - childJig.y;
                     const int offZ = joinZ - childJig.z;
                     const Box childBox = elementBox(*child, offX, offY, offZ, rotation);
-                    // The child is shifted so its joining connector sits at the parent's front position (its y is what
-                    // the ground level deltas are counted from).
+                    // Where the child's own bottom goes: a rigid child of a rigid parent hangs off the parent's floor level
+                    // (`jigY - childJig.y`); anything else is set down on the heightmap at the parent's connector instead.
                     const int dy = jigY - childJig.y + stepY(parentJig.front);
-                    const int shift = (parentMinY + dy) - childBox.y0;
+                    int joinYY = 0;
+                    if (parent.element->rigid && child->rigid) {
+                        joinYY = parentMinY + dy;
+                    } else {
+                        const int ground = spec_.firstFreeHeight ? spec_.firstFreeHeight(parentJig.x, parentJig.z) : parentMinY + dy;
+                        joinYY = ground - childJig.y;
+                    }
+                    const int shift = joinYY - childBox.y0;
                     Box moved = childBox;
                     moved.move(shift);
                     if (!fitsFree(*free, moved)) continue;
@@ -582,7 +594,7 @@ void Assembler::tryPlacingChildren(std::size_t pieceIndex, const std::shared_ptr
                     piece.y = offY + shift;
                     piece.z = offZ;
                     piece.rotation = rotation;
-                    piece.groundDelta = parentGroundDelta - dy;
+                    piece.groundDelta = child->rigid ? parentGroundDelta - dy : 1;  // StructurePoolElement.getGroundLevelDelta
                     piece.box = moved;
                     pieces_.push_back(piece);
                     const std::size_t childIndex = pieces_.size() - 1;

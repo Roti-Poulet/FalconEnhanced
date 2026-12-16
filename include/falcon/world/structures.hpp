@@ -5,6 +5,7 @@
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/worldgen/beardifier.hpp"
 #include "falcon/worldgen/structure_jigsaw.hpp"
+#include "falcon/worldgen/structure_place.hpp"
 #include "falcon/worldgen/structure_placement.hpp"
 
 #include <array>
@@ -85,7 +86,7 @@ private:
     // the Nether (the fortress stands at a fixed height there) or on the ground of one of the End's outer islands.
     // Jigsaw: a structure whose pieces are laid out from its own data (the trial chambers, the ancient cities): its
     // start_height puts it, not a heightmap, so the surface gates do not apply to it.
-    enum class Anchor { Surface, SeaFloor, Underground, Beach, Nether, EndIsland, Jigsaw };
+    enum class Anchor { Surface, SeaFloor, Underground, Beach, Nether, EndIsland, Jigsaw, NetherFossil, Portal };
 
     struct Kind;
 
@@ -130,14 +131,28 @@ private:
         // when the game places a structure's pieces in a chunk. Both are read from the structure files, not guessed.
         int step = 4;
         int stepIndex = 0;
-        // The share of its set's roll this structure takes. One set can hold several structures and the game picks between them
-        // by weight (the Nether's `nether_complexes` holds fortresses at 2 and bastions at 3): the kinds drawn here take their
-        // weight's share of a place, so a world has the game's number of fortresses even though no bastion is drawn.
-        float share = 1.0f;
+        // This structure's weight in its set's file. A set with several structures picks ONE of them at a place, by weight
+        // (`nether_complexes` holds the fortress at 2 and the bastion at 3), and if that one's biomes do not allow the place,
+        // the place holds nothing at all - the game draws again, it does not fall back to another structure of the set.
+        int weight = 1;
         // The game's jigsaw placement data, for a Jigsaw kind (read once, from worldgen/structure/<name>.json).
         worldgen::JigsawSpec jigsaw;
         bool hasJigsaw = false;
-        std::function<void(const Structures&, Placer&)> build;
+        std::function<void(const Structures&, const Kind&, Placer&)> build;
+        // The few fields of a structure's own file its piece generator reads beyond the jigsaw block.
+        float largeProbability = 0.3f;    // ocean_ruin: `large_probability`
+        float clusterProbability = 0.9f;  // ocean_ruin: `cluster_probability`
+        // ruined_portal: one `setup` of the structure's file (RuinedPortalStructure.Setup).
+        struct PortalSetup {
+            float weight = 1.0f;
+            float airPocket = 0.0f;
+            float mossiness = 0.2f;
+            bool overgrown = false, vines = false, blackstone = false, canBeCold = true;
+            int placement = 0;  // RuinedPortalPiece.VerticalPlacement: 0 on_land_surface, 1 partly_buried, 2 on_ocean_floor, 3 in_nether, 4 underground
+        };
+        std::vector<PortalSetup> portalSetups;
+        bool isBeached = false;        // shipwreck is_beached
+        bool oceanRuinWarm = false;    // ocean_ruin biome_temp
     };
 
     // A structure set: one grid of places, shared by the kinds that may stand on it (the game picks one of them by biome).
@@ -161,24 +176,56 @@ private:
 
     // ---- the buildings (structure_buildings.cpp) ----
     void pyramid(Placer& at) const;
-    void igloo(Placer& at) const;    void village(Placer& at, const std::string& variant) const;
+    void village(Placer& at, const std::string& variant) const;
     // The village from the game's own structure templates (worldgen/structure_jigsaw.hpp); false when the data set has no
     // templates, and the hand-made village below is drawn instead.
     bool villageFromTemplates(Placer& at, const std::string& variant) const;
     void villageApproximation(Placer& at, const std::string& variant) const;
     void swampHut(Placer& at) const;
-    void pillagerOutpost(Placer& at) const;
-    void ruinedPortal(Placer& at, const std::string& variant) const;
     void mansion(Placer& at) const;
     void junglePyramid(Placer& at) const;
     void trailRuins(Placer& at) const;
     void abandonedCamp(Placer& at) const;
+
+    // ---- the game's own template piece generators (world/structure_templates.cpp) --------------------------------------------
+    // Each of these lays out one structure's pieces exactly the way the game's own class of that name does: the same
+    // random draws in the same order, the same template files, the same rotations, the same processor lists, the same
+    // heights (read from the game's heightmaps) and the same piece order. They write into the chunk being decorated
+    // through the Placer, so a structure that spans several chunks is stamped by each of them in turn.
+    void shipwreckPieces(Placer& at, bool beached) const;         // ShipwreckPieces / ShipwreckStructure
+    void oceanRuinPieces(Placer& at, bool warm, float largeProbability, float clusterProbability) const;
+    void ruinedPortalPieces(Placer& at, const Kind& kind) const;  // RuinedPortalStructure / RuinedPortalPiece
+    void iglooPieces(Placer& at) const;                           // IglooPieces / IglooStructure
+    void netherFossilPieces(Placer& at, const Kind& kind) const;   // NetherFossilPieces / NetherFossilStructure
+
+    // One piece of a template-built structure: what the game's TemplateStructurePiece keeps (the template, its position,
+    // the quarter turns and the rotation pivot) plus the processor list the piece was made with.
+    struct TemplatePiece {
+        std::string name;                       // "shipwreck/with_mast"
+        worldgen::TemplateProcessors processors;
+        int rotation = 0;                       // Rotation ordinal: 0 none, 1 clockwise 90, 2 half, 3 counterclockwise 90
+        bool mirror = false;                    // Mirror.FRONT_BACK, which flips the template's x before the turn
+        int x = 0, y = 0, z = 0;                // templatePosition: the corner the template is turned about
+        std::array<int, 3> pivot{0, 0, 0};      // StructurePlaceSettings.getRotationPivot
+        // CappedProcessor (the ocean ruins' suspicious sand): at most `cap` of the piece's blocks that are `from` become
+        // `to`, drawn from a positional random over the whole piece (see stampPiece).
+        int cap = 0;
+        Block from = Block::Air, to = Block::Air;
+    };
+    // Writes one piece into `at` and answers the blocks it wrote (world positions, in the template's order).
+    std::vector<std::pair<std::array<int, 3>, Block>> stampPiece(Placer& at, const TemplatePiece& piece) const;
+    // The game's heightmaps over the terrain this client generates: WORLD_SURFACE_WG (the first air above the ground or the
+    // sea) and OCEAN_FLOOR_WG (the first air above the ground itself). ChunkGenerator.getFirstFreeHeight, predicted from the
+    // density the way the game predicts it.
+    [[nodiscard]] int worldSurfaceAt(int x, int z) const;
+    [[nodiscard]] int oceanFloorAt(int x, int z) const;
+    // The first y from the top that is not air, the sea's surface included (Heightmap.Types.WORLD_SURFACE_WG).
+    [[nodiscard]] int topOccupiedAt(int x, int z) const;
+    [[nodiscard]] int surfaceHeightAt(int x, int z) const { return generator_.surfaceHeightAt(x, z); }
     // One of the game's jigsaw structures of the data (JigsawPlacement, worldgen/structure_jigsaw_place.cpp). False when
     // its layout cannot be read or it starts nowhere near this chunk.
     bool dataJigsaw(Placer& at, const std::string& name) const;
     void monument(Placer& at) const;
-    void shipwreck(Placer& at, bool beached) const;
-    void oceanRuin(Placer& at, bool warm) const;
     void buriedTreasure(Placer& at) const;
 
     // ---- the structures of the dimensions (structure_stronghold.cpp, structure_nether_end.cpp) ----
@@ -201,8 +248,10 @@ private:
     [[nodiscard]] bool readRings(Rings& rings) const;
     // The strongholds of this seed, put on their rings. Called once, from the constructor.
     void placeStrongholds();
-    // The share of `set`'s dice a kind takes, by the weights in the set's file (1.0 when the set names only one structure).
-    [[nodiscard]] float shareOf(const std::string& set, const std::string& structure) const;
+    // A structure's weight in its set's file, and a set's structures put in the order that file names them (the order the
+    // game's own weighted pick walks them in).
+    [[nodiscard]] int weightOf(const std::string& set, const std::string& structure) const;
+    void readSetOrder(Group& group) const;
     // The blocks of the strongholds whose middle falls in this chunk.
     void decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const;
     // The mineshafts: the pieces of every start whose box reaches this chunk, placed the way StructureStart.placeInChunk does

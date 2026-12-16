@@ -65,6 +65,9 @@ struct JigsawSpec {
     TerrainAdjustment terrainAdjustment = TerrainAdjustment::None;  // `terrain_adaptation`: the beardifier's formula for this structure's pieces
     int dimensionPadding = 0;          // `dimension_padding`: how far a start piece must keep off the world's top and bottom
     bool ignoreWaterlogging = false;   // `liquid_settings`
+    // `project_start_to_heightmap`: the start piece is lifted onto this heightmap (ChunkGenerator.getFirstFreeHeight), which
+    // needs the terrain. Empty when the structure is placed at its plain start height. Set by the caller that has a generator.
+    std::function<int(int, int)> firstFreeHeight;
 };
 
 struct PlacedStructureBlock {
