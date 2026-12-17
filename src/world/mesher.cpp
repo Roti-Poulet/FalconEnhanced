@@ -620,8 +620,7 @@ struct Mesher {
         for (int cx = 0; cx < 2; ++cx) {
             for (int cz = 0; cz < 2; ++cz) h[cx][cz] = aboveSame ? 1.0 : cornerHeight(x, y, z, cx, cz, lava);
         }
-        const auto quad = [&](int face, const double (&heights)[4], int layer, bool reversed = false) {
-            const std::size_t first = out.size();
+        const auto quad = [&](int face, const double (&heights)[4], int layer) {
             for (int i = 0; i < 4; ++i) {
                 const int* sel = kFaceCorners[face][i];
                 const double px = x + sel[0];
@@ -638,19 +637,9 @@ struct Mesher {
                 out.push_back(makeVertex(px, py, pz, layer, u, v, rgb, faceShade(face), sky255, block255));
             if (ids != nullptr) idList.push_back(id);
             }
-            if (reversed) std::swap(out[first + 1], out[first + 3]);  // the same quad seen from the other side
-            tagQuad(mesh, fluidState.type, kAnyFacing);  // (the tops are not flat: the corners have their own heights)
+            tagQuad(mesh, fluidState.type, kAnyFacing);  // (a fluid side is not flat: its corners have their own heights)
         };
-        if (!aboveSame) {
-            const double top[4] = {h[0][0], h[0][1], h[1][1], h[1][0]};  // up: (0,0) (0,1) (1,1) (1,0) in (x, z)
-            quad(kUp, top, fluidState.fluidStill);
-            quad(kUp, top, fluidState.fluidStill, true);  // and from below, where the sea surface is seen from under the water
-        }
-        // Underside: only where there is something to look through.
-        if (!isFluid(padded.flagsAt(x, y - 1, z), lava) && !padded.opaque(x, y - 1, z)) {
-            const double flat[4] = {1, 1, 1, 1};
-            quad(kDown, flat, fluidState.fluidStill);
-        }
+        // The fluid's surface and underside are drawn by fluidSurfaces (they merge).
         for (const int face : {kEast, kWest, kSouth, kNorth}) {
             const int* step = kStep[face];
             const int nx = x + step[0], nz = z + step[2];
@@ -662,6 +651,119 @@ struct Mesher {
                 if (sel[1]) sideH[i] = h[sel[0]][sel[2]];
             }
             quad(face, sideH, fluidState.fluidFlow);
+        }
+    }
+
+    // The top of a fluid and its underside, merged. Both lie in one plane, so neighbouring cells whose quads would come out
+    // identical - same block, picture, tint, light and corner heights - are drawn as one quad, exactly as the cube pass
+    // merges faces. An ocean surface is then a few quads a section instead of two per block (4 608 of them for a section of
+    // sea, front and underside). Every value in the key goes into the vertices, so a merged quad is indistinguishable from
+    // the cells it replaces.
+    void fluidSurfaces() {
+        for (const int face : {kUp, kDown}) {
+            const bool up = face == kUp;
+            for (int y = 0; y < 16; ++y) {
+                struct Cell {
+                    bool present = false;
+                    int layer = 0;
+                    std::uint32_t rgb = 0;
+                    std::uint16_t id = 0;
+                    std::uint8_t type = 0;  // the RenderType the fluid is drawn with (water is Translucent, lava Opaque)
+                    int sky = 0, block = 0;
+                    double h[4] = {0, 0, 0, 0};  // the corner heights in the quad's own corner order (kUp)
+                    bool operator==(const Cell&) const = default;
+                };
+                std::array<Cell, 256> cells;
+                bool any = false;
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        const StateRender* s = state[static_cast<std::size_t>(SectionData::index(x, y, z))];
+                        if (s == nullptr) continue;
+                        const bool fluidCell = s->kind == RenderKind::Fluid;
+                        const bool waterlogged = !fluidCell && (padded.flagsAt(x, y, z) & kStateWater) != 0;
+                        if (!fluidCell && !waterlogged) continue;
+                        const StateRender& fs = fluidCell ? *s : models.render(commonBlocks().water);
+                        const bool lava = fs.isLava;
+                        const Block block = padded.at(x, y, z);
+                        if (up) {
+                            if (isFluid(padded.flagsAt(x, y + 1, z), lava)) continue;  // there is fluid above: no surface here
+                        } else {
+                            if (isFluid(padded.flagsAt(x, y - 1, z), lava) || padded.opaque(x, y - 1, z)) continue;
+                        }
+                        Cell& cell = cells[static_cast<std::size_t>(z * 16 + x)];
+                        cell.present = true;
+                        cell.layer = fs.fluidStill;
+                        cell.type = static_cast<std::uint8_t>(fs.type);
+                        cell.rgb = fs.fluidTint >= 0 ? tint(fs, x, z) : 0xFFFFFF;
+                        cell.id = ids == nullptr ? 0 : ids->of(block);
+                        flatLight(x, y, z, kUp, cell.sky, cell.block);  // (the fluid's own light for every face, as fluid() takes it)
+                        if (fs.isLava) cell.block = 255;
+                        if (up) {
+                            double h[2][2];
+                            for (int cx = 0; cx < 2; ++cx) {
+                                for (int cz = 0; cz < 2; ++cz) h[cx][cz] = cornerHeight(x, y, z, cx, cz, lava);
+                            }
+                            cell.h[0] = h[0][0];  // in kFaceCorners[kUp] order: (0,0) (0,1) (1,1) (1,0) in (x, z)
+                            cell.h[1] = h[0][1];
+                            cell.h[2] = h[1][1];
+                            cell.h[3] = h[1][0];
+                        } else {
+                            cell.h[0] = cell.h[1] = cell.h[2] = cell.h[3] = 1.0;  // the underside is flat, on the block's floor
+                        }
+                        any = true;
+                    }
+                }
+                if (!any) continue;
+                for (int b = 0; b < 16; ++b) {
+                    for (int a = 0; a < 16;) {
+                        Cell& first = cells[static_cast<std::size_t>(b * 16 + a)];
+                        if (!first.present) {
+                            ++a;
+                            continue;
+                        }
+                        const Cell value = first;
+                        int w = 1;
+                        while (a + w < 16 && cells[static_cast<std::size_t>(b * 16 + a + w)] == value) ++w;
+                        int hgt = 1;
+                        for (; b + hgt < 16; ++hgt) {
+                            bool rowMatches = true;
+                            for (int k = 0; k < w; ++k) {
+                                if (cells[static_cast<std::size_t>((b + hgt) * 16 + a + k)] != value) {
+                                    rowMatches = false;
+                                    break;
+                                }
+                            }
+                            if (!rowMatches) break;
+                        }
+                        for (int dy = 0; dy < hgt; ++dy) {
+                            for (int dx = 0; dx < w; ++dx) cells[static_cast<std::size_t>((b + dy) * 16 + a + dx)].present = false;
+                        }
+                        // One quad over the rectangle, in the face's own corner order (kFaceCorners):
+                        // kUp runs (x0,z0) (x0,z1) (x1,z1) (x1,z0); kDown is (x0,z1) (x0,z0) (x1,z0) (x1,z1).
+                        const int x0 = a, z0 = b, x1 = a + w, z1 = b + hgt;
+                        const double cx[4] = {static_cast<double>(x0), static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(x1)};
+                        const double cz[4] = {static_cast<double>(up ? z0 : z1), static_cast<double>(up ? z1 : z0), static_cast<double>(up ? z1 : z0),
+                                              static_cast<double>(up ? z0 : z1)};
+                        const auto type = static_cast<RenderType>(value.type);
+                        std::vector<MeshVertex>& out = listFor(mesh, type);
+                        std::vector<std::uint16_t>& idList = idsFor(mesh, type);
+                        const auto emit = [&](bool reversed) {
+                            const std::size_t at = out.size();
+                            for (int i = 0; i < 4; ++i) {
+                                const double py = up ? y + value.h[i] : y;
+                                double u = 0, v = 0;
+                                naturalUv(face, cx[i], py, cz[i], u, v);
+                                out.push_back(makeVertex(cx[i], py, cz[i], value.layer, u, v, value.rgb, faceShade(face), value.sky, value.block));
+                                if (ids != nullptr) idList.push_back(value.id);
+                            }
+                            if (reversed) std::swap(out[at + 1], out[at + 3]);  // the same quad seen from the other side
+                            tagQuad(mesh, type, kAnyFacing);                    // (a fluid top is not flat: its corners have their own heights)
+                        };
+                        emit(false);
+                        if (up) emit(true);  // the surface seen from under the water
+                    }
+                }
+            }
         }
     }
     // The pack's mc_Entity ids (null: none): set for the section being built.
@@ -759,7 +861,9 @@ SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProv
         if (s != nullptr && s->kind != RenderKind::Cube) anyShape = true;
         if (s == nullptr && (flags & kStateWater) != 0) anyShape = true;
     }
-    // Fluids first: the translucent list is drawn in this order, so ice and glass over water must come after the water.
+    // Fluids first: the translucent list is drawn in this order, so ice and glass over water must come after the water. The
+    // surfaces of a fluid are one plane and are merged (fluidSurfaces); its sides are per block (their heights differ).
+    if (anyShape) m.fluidSurfaces();
     if (anyShape) m.shapes();
     m.cubeFaces();
     return mesh;

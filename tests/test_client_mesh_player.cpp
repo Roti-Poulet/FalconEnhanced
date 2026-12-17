@@ -133,29 +133,34 @@ void test_mesher() {
         CHECK(falcon::quadCount(meshSection(around(blob.build()), models, 0, 0, 0, true, false).opaque.size()) == 6);
     }
 
-    // Water goes to the translucent list, one top face per block, and only where it meets air.
+    // Water goes to the translucent list, and only where it meets air. The surface of a fluid is one plane, merged like the
+    // cube faces: the eight by eight tops of the pond are one quad, drawn twice (the surface, and the same seen from under
+    // the water). Its sides touch stone and its bottom too, so nothing else is drawn.
     falcon::SectionBuilder lake;
     lake.fillLayers(0, 4, cb.stone);
     for (int x = 4; x < 12; ++x) {
         for (int z = 4; z < 12; ++z) lake.set(x, 3, z, cb.water);
     }
     const auto pond = mesh(around(lake.build()));
-    CHECK(falcon::quadCount(pond.translucent.size()) == 128);  // the surface, front and reversed (seen from under the water); the sides touch stone, the bottom too
+    CHECK(falcon::quadCount(pond.translucent.size()) == 2);
     int fluidTops = 0;
     for (std::size_t q = 0; q < pond.translucent.size(); q += 4) {
         CHECK(pond.translucent[q].layer == FakeModels::kWaterStill);
         fluidTops += pond.translucent[q].y > 3 * kMeshScale;
     }
-    CHECK(fluidTops == 128);
-    // An interior corner of the sea is 8/9 of a block high (a source block).
-    bool foundInterior = false;
-    for (const auto& v : pond.translucent) {
-        if (v.x == 8 * kMeshScale && v.z == 8 * kMeshScale) {
-            foundInterior = true;
-            CHECK(std::abs(v.y - (3.0 + 8.0 / 9.0) * kMeshScale) < 3);
+    CHECK(fluidTops == 2);
+    // Every corner of it stands at a source block's height, 8/9 of a block above the fluid's floor.
+    for (const auto& v : pond.translucent) CHECK(std::abs(v.y - (3.0 + 8.0 / 9.0) * kMeshScale) < 3);
+    // Two pools a block apart stay two quads: the merge never crosses a gap.
+    {
+        falcon::SectionBuilder two;
+        two.fillLayers(0, 4, cb.stone);
+        for (int x = 2; x < 5; ++x) {
+            for (int z = 2; z < 5; ++z) two.set(x, 3, z, cb.water);
+            for (int z = 6; z < 9; ++z) two.set(x, 3, z, cb.water);
         }
+        CHECK(falcon::quadCount(mesh(around(two.build())).translucent.size()) == 4);  // two surfaces, each front and reversed
     }
-    CHECK(foundInterior);
     // Water next to water shows no side; water against air does (down to the floor of the block).
     falcon::SectionBuilder bath;
     bath.fillLayers(0, 1, cb.stone);
