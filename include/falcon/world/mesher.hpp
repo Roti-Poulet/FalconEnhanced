@@ -45,9 +45,6 @@ struct SectionMesh {
     std::vector<MeshVertex> opaque;
     std::vector<MeshVertex> cutout;
     std::vector<MeshVertex> translucent;
-    // True if the section has leaf faces between two leaf blocks (hidden by nothing, kept by Fancy leaves): the faces the leaf level of
-    // detail drops far away. Only sections with some are worth building again when the player comes near or goes far.
-    bool leafInterior = false;
     // How the faces of this section connect (see kVisibilityOpen). Solid rock is 0, air is kVisibilityOpen.
     std::uint64_t visibility = kVisibilityOpen;
     // For each quad of the three lists, the way it faces: a Face (0..5) when it lies square to an axis, kAnyFacing (6) otherwise. The
@@ -71,10 +68,10 @@ struct SectionNeighborhood {
 };
 
 // Builds the quads of the middle section. `originX/Y/Z` is the block position of its corner (for tints and the choice
-// between alternative models). Only faces that can be seen are made, and neighbouring cube faces with the same
-// picture are merged into one quad.
+// between alternative models). Only faces that can be seen are made - a face between two of the same see-through
+// block (two leaves, two panes of glass) is not - and neighbouring cube faces with the same picture are merged into one quad.
 [[nodiscard]] SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProvider& models, int originX, int originY,
-                                      int originZ, bool smoothLighting = true, bool cutoutLeaves = true, bool leafLod = false);
+                                      int originZ, bool smoothLighting = true, bool cutoutLeaves = true);
 
 // Collects the neighbourhood of a section from a level. Below the world is solid bedrock, above it air.
 [[nodiscard]] SectionNeighborhood snapshotNeighborhood(const Level& level, int chunkX, int sectionIndex, int chunkZ);

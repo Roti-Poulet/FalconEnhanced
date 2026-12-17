@@ -379,8 +379,6 @@ private:
         // The Chunk Fade option: a section that has just been built is drawn blended, from nothing (fade 0) to itself (1) over that many seconds.
         bool fadeSeen = false;    // it has been through a frame since it was built
         float fade = 1.0f;
-        bool lodFar = false;      // built without the leaf faces between leaf blocks (it was far from the player)
-        bool lodMatters = false;  // it has such faces: worth building again when it crosses the line
     };
     struct VisibleSection {
         const GpuSection* section;
@@ -396,8 +394,6 @@ private:
         int cutoutVertices;
         int translucentVertices;
         std::uint32_t gen = 0;  // which request of this section made it
-        bool lodFar = false;
-        bool leafInterior = false;
         std::array<int, kFacingGroups> opaqueGroups{}, cutoutGroups{};
         std::uint64_t visibility = kVisibilityOpen;  // how the faces of the section connect (occlusion culling)
         std::vector<std::uint16_t> entityIds;        // the pack's mc_Entity id per vertex, in the same order as vertices
@@ -423,13 +419,6 @@ private:
     void applyServerLight(ChunkPos pos, const ChunkLightPatch& patch);
     void requestSectionMesh(const SectionKey& key, float priority);
     void remeshAll();  // re-mesh every section on the GPU (after a change to smooth lighting or the leaves option)
-    // Leaf level of detail: leaf faces hidden between two leaf blocks are only made within this many chunks of the player (a forest has
-    // several times more of them than anything else, and from further than this they cannot be told apart). Sections that cross the
-    // line are built again, with a margin so that walking along it does not build them over and over.
-    static constexpr int kLeafDetailChunks = 4;
-    static constexpr int kLeafDetailMargin = 2;
-    [[nodiscard]] bool leafLodFor(const SectionKey& key) const;
-    void refreshLeafDetail();
     void acceptChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk, std::shared_ptr<worldgen::LodChunkSummary> summary = nullptr);
     // Replace the real summary of a chunk (its light changed, or an edit changed its blocks) and hand it to the LODs.
     void publishRealSummary(ChunkPos pos, std::shared_ptr<worldgen::LodChunkSummary> summary);

@@ -107,6 +107,32 @@ void test_mesher() {
     mixed.set(1, 0, 0, cb.dirt);
     CHECK(falcon::quadCount(mesh(around(mixed.build())).opaque.size()) == 10);  // five visible faces each, none merged
 
+    // Leaves: the face between two of the same leaf block is not drawn (the inner faces of a tree's foliage are most of its
+    // geometry), while a face towards air is, and so is the one between two kinds of leaf (their pictures differ).
+    {
+        const Block oak = blockNamed("oak_leaves");
+        const Block birch = blockNamed("birch_leaves");
+        falcon::SectionBuilder pair;
+        pair.set(0, 0, 0, oak);
+        pair.set(1, 0, 0, oak);
+        const auto both = mesh(around(pair.build()));
+        CHECK(falcon::quadCount(both.cutout.size()) == 6 && both.opaque.empty());  // the shell of a 2x1x1 box, as two stone blocks give
+        falcon::SectionBuilder kinds;
+        kinds.set(0, 0, 0, oak);
+        kinds.set(1, 0, 0, birch);
+        CHECK(falcon::quadCount(mesh(around(kinds.build())).cutout.size()) == 12);  // both keep their touching face
+        // A 4x4x4 blob: nothing inside it is drawn, so its six sides - each one merged quad - are all that is left.
+        falcon::SectionBuilder blob;
+        for (int x = 4; x < 8; ++x) {
+            for (int y = 4; y < 8; ++y) {
+                for (int z = 4; z < 8; ++z) blob.set(x, y, z, oak);
+            }
+        }
+        CHECK(falcon::quadCount(mesh(around(blob.build())).cutout.size()) == 6);
+        // The same leaves drawn solid (Fast graphics, the Leaves option off): the inner faces were culled before too.
+        CHECK(falcon::quadCount(meshSection(around(blob.build()), models, 0, 0, 0, true, false).opaque.size()) == 6);
+    }
+
     // Water goes to the translucent list, one top face per block, and only where it meets air.
     falcon::SectionBuilder lake;
     lake.fillLayers(0, 4, cb.stone);

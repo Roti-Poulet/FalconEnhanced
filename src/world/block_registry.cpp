@@ -693,6 +693,9 @@ std::shared_ptr<const BlockRegistry> BlockRegistry::makeMinimal() {
     add("water_cauldron", kStateHasModel, {{"level", {"1", "2", "3"}}});
     add("lava_cauldron", kStateHasModel);
     add("powder_snow_cauldron", kStateHasModel, {{"level", {"1", "2", "3"}}});
+    // Two leaves, for the mesher: the face between two of the same see-through block is not made.
+    add("oak_leaves", kStateFullCollision | kStateHasModel);
+    add("birch_leaves", kStateFullCollision | kStateHasModel);
     BlockRegistryBuilder::finish(*reg);
     return reg;
 }

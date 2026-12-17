@@ -222,8 +222,6 @@ struct Mesher {
     bool tintsReady = false;
     bool smooth = true;  // the Smooth Lighting option: per-corner light and ambient occlusion, or flat per-face light
     bool cutoutLeaves = true;  // the Leaves option: see-through (Cutout) leaves, or solid (Opaque) ones
-    bool leafLod = false;      // far from the player: leaf faces between two leaf blocks are not made (they cannot be told apart at that distance)
-    bool leafInterior = false; // set when a leaf face next to another leaf block came up (made or skipped): what the level of detail changes
 
     // The tint colour a face of this state has in column (x, z) of the section: from the biomes, made on first use.
     [[nodiscard]] std::uint32_t tint(const StateRender& s, int x, int z) {
@@ -334,13 +332,11 @@ struct Mesher {
                         if (s == nullptr || s->kind != RenderKind::Cube) continue;
                         const int nx = p[0] + step[0], ny = p[1] + step[1], nz = p[2] + step[2];
                         if (padded.opaque(nx, ny, nz)) continue;  // hidden by its neighbour
-                        // (Leaves hide their faces against each other only when drawn solid - Fast graphics. Fancy leaves keep every
-                        // face, as the game's do: through the holes of the nearest leaf you see the faces behind it, which is what
-                        // gives a tree its dense look.)
-                        if (s->cullSame && sameBlock(padded.at(p[0], p[1], p[2]), padded.at(nx, ny, nz))) {
-                            if (s->leaves) leafInterior = true;
-                            if (!s->leaves || !cutoutLeaves || leafLod) continue;
-                        }
+                        // A face between two of the same see-through block is not drawn: the second leaf of a pair (or of a
+                        // glass, ice, slime... pair) hides it, and it is the bulk of a forest's geometry - a solid blob of
+                        // leaves is then its outer shell only. (The game draws these interior leaf faces in Fancy graphics;
+                        // culling them is a deliberate saving, and Fast graphics culls them too.)
+                        if (s->cullSame && sameBlock(padded.at(p[0], p[1], p[2]), padded.at(nx, ny, nz))) continue;
                         std::uint32_t rgb = 0xFFFFFF;
                         if (s->faceTint[static_cast<std::size_t>(face)] >= 0) rgb = tint(*s, p[0], p[2]);
                         // The light at the four corners of the face. Flat ones (all four alike) may merge with their
@@ -495,10 +491,7 @@ struct Mesher {
                 if (quad.cullFace >= 0) {
                     const int* step = kStep[quad.cullFace];
                     if (padded.opaque(x + step[0], y + step[1], z + step[2])) continue;
-                    if (s.cullSame && sameBlock(block, padded.at(x + step[0], y + step[1], z + step[2]))) {
-                        if (s.leaves) leafInterior = true;
-                        if (!s.leaves || !cutoutLeaves || leafLod) continue;
-                    }
+                    if (s.cullSame && sameBlock(block, padded.at(x + step[0], y + step[1], z + step[2]))) continue;  // (as above: the face between two of the same see-through block)
                 }
                 const std::uint32_t rgb = quad.tint >= 0 ? tint(s, x, z) : 0xFFFFFF;
                 // BlockModelLighter.getDirectionalBrightness: the override's face if the element has one, else the way the quad faces.
@@ -728,7 +721,7 @@ std::uint64_t computeVisibility(const Padded& padded) {
 }  // namespace
 
 SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProvider& models, int originX, int originY, int originZ,
-                        bool smoothLighting, bool cutoutLeaves, bool leafLod) {
+                        bool smoothLighting, bool cutoutLeaves) {
     SectionMesh mesh;
     const BlockRegistry& registry = blockRegistry();
     const SectionPtr& middle = around.sections[static_cast<std::size_t>(SectionNeighborhood::slot(0, 0, 0))];
@@ -751,7 +744,6 @@ SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProv
     m.biomes = around.biomes.data();
     m.smooth = smoothLighting;
     m.cutoutLeaves = cutoutLeaves;
-    m.leafLod = leafLod;
     bool anyShape = false;
     for (int i = 0; i < kSectionVolume; ++i) {
         const int x = i & 15, z = (i >> 4) & 15, y = i >> 8;
@@ -770,7 +762,6 @@ SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProv
     // Fluids first: the translucent list is drawn in this order, so ice and glass over water must come after the water.
     if (anyShape) m.shapes();
     m.cubeFaces();
-    mesh.leafInterior = m.leafInterior;
     return mesh;
 }
 
