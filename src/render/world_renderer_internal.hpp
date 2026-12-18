@@ -74,8 +74,14 @@ void packMesh(Result& result, SectionMesh&& mesh) {
             at += count[g];
         }
         // Reused by the thread from one section to the next (the pack stage was allocating two of these per mesh).
-        thread_local std::vector<MeshVertex> sorted;
-        thread_local std::vector<std::uint16_t> sortedIds;
+        // Reused by the thread from one section to the next. Through thread_local pointers: MinGW emulates thread-local
+        // storage and runs a thread_local constructor on one thread only, so a plain vector there is garbage on every
+        // other worker (see density.cpp threadEvaluator).
+        static thread_local std::vector<MeshVertex>* sortedPtr = nullptr;
+        static thread_local std::vector<std::uint16_t>* sortedIdsPtr = nullptr;
+        if (sortedPtr == nullptr) { sortedPtr = new std::vector<MeshVertex>(); sortedIdsPtr = new std::vector<std::uint16_t>(); }
+        std::vector<MeshVertex>& sorted = *sortedPtr;
+        std::vector<std::uint16_t>& sortedIds = *sortedIdsPtr;
         sorted.resize(list.size());
         sortedIds.resize(list.size());
         for (std::size_t q = 0; q < quads; ++q) {

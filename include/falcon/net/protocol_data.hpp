@@ -106,6 +106,9 @@ struct ComponentIds {
 [[nodiscard]] ItemStack readItemStack(Reader& r, const ComponentIds& ids, bool& known);
 // Steps over one particle (its type's number, then its data) and over a resolvable profile (a player head's, or the skin of a mannequin).
 [[nodiscard]] bool skipParticle(Reader& r, const std::unordered_map<int, ParticleData>& kinds, const ComponentIds& ids);
+// The same for the data alone, after its type's number has been read (a level_particles packet says the type before the rest of the burst, so the
+// caller has to know which particle it is before it can step over what the type carries).
+[[nodiscard]] bool skipParticleData(ParticleData kind, Reader& r, const ComponentIds& ids);
 [[nodiscard]] bool skipResolvableProfile(Reader& r);
 // An LpVec3, the low-precision vector the game sends for velocities and for the point of a click on an entity: read, and written the way the game writes it.
 void readLpVec3(Reader& r, double& x, double& y, double& z);

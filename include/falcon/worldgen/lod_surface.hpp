@@ -7,10 +7,10 @@
 #include "falcon/worldgen/lod_real.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <unordered_map>
 #include <vector>
 
 namespace falcon::worldgen {
@@ -131,14 +131,31 @@ private:
         bool frozen = false;                        // its water is ice
     };
     // The biome of a column is a 3D noise lookup; many columns of a tile share its four-block cell,
-    // and the far cells cover a wider stretch, so the paint caches it per coarse place.
+    // and the far cells cover a wider stretch, so the paint caches it per coarse place. The cache is an
+    // open-addressed table with a generation stamp instead of a map: a tile is made by several threads at once, and a
+    // fresh map per tile meant a hash table built and thrown away a thousand times a second. The table is sized for
+    // the columns a call paints (twice over, so it is never full) and the one instance a worker owns is reused.
     struct BiomeCache {
-        std::unordered_map<std::uint64_t, BiomeId> values;
+        struct Entry {
+            std::uint64_t key = 0;   // the coarse place, + 1 (0: never used)
+            std::uint32_t stamp = 0; // which call filled it
+            BiomeId value = 0;
+        };
+        std::vector<Entry> slots;
+        std::uint32_t generation = 0;
+        // A new call painting `columns` columns: a stamp per slot, so nothing is cleared, and the table is grown when
+        // the columns outnumber it (a test grid of 44 000 columns has more than one place a slot).
+        void begin(std::size_t columns);
         [[nodiscard]] BiomeId at(const OverworldGenerator& generator, int x, int y, int z, int stride);
     };
     // The colour and the sea of a column whose ground is at `floor`; `varied`: trees and shades.
     // `cell`: how wide the column is drawn (a cell of a far LOD is wider than a tree, and only some of its columns read: see the trees below).
     [[nodiscard]] LodColumn paint(int x, int z, int floor, bool varied, int cell = 1, BiomeCache* biomes = nullptr, int biomeStride = 1) const;
+    // Per-thread scratch for one tile: the heights, the node rows, the interpolation tables and the biome cache, kept
+    // and reused so that a tile allocates nothing (a worker makes thousands of tiles, each of which used to build and
+    // throw away a handful of vectors and a hash map, the allocator lock included).
+    struct Workspace;
+    [[nodiscard]] static Workspace& workspace();
     // The light of a cell as the chunks' smooth lighting leaves it: a cell lower than the ground round it (a pit, the foot of a wall) is shaded, the more so the more of its
     // neighbours stand higher; a cell that is the highest of its neighbours is open to the sky. 255 is fully lit, as the game counts 0..3 of occlusion over four corners.
     [[nodiscard]] static std::uint8_t shadeOf(int top, int north, int south, int west, int east);

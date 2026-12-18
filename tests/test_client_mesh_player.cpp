@@ -107,29 +107,60 @@ void test_mesher() {
     mixed.set(1, 0, 0, cb.dirt);
     CHECK(falcon::quadCount(mesh(around(mixed.build())).opaque.size()) == 10);  // five visible faces each, none merged
 
-    // Water goes to the translucent list, one top face per block, and only where it meets air.
+    // Leaves: the face between two of the same leaf block is not drawn (the inner faces of a tree's foliage are most of its
+    // geometry), while a face towards air is, and so is the one between two kinds of leaf (their pictures differ).
+    {
+        const Block oak = blockNamed("oak_leaves");
+        const Block birch = blockNamed("birch_leaves");
+        falcon::SectionBuilder pair;
+        pair.set(0, 0, 0, oak);
+        pair.set(1, 0, 0, oak);
+        const auto both = mesh(around(pair.build()));
+        CHECK(falcon::quadCount(both.cutout.size()) == 6 && both.opaque.empty());  // the shell of a 2x1x1 box, as two stone blocks give
+        falcon::SectionBuilder kinds;
+        kinds.set(0, 0, 0, oak);
+        kinds.set(1, 0, 0, birch);
+        CHECK(falcon::quadCount(mesh(around(kinds.build())).cutout.size()) == 12);  // both keep their touching face
+        // A 4x4x4 blob: nothing inside it is drawn, so its six sides - each one merged quad - are all that is left.
+        falcon::SectionBuilder blob;
+        for (int x = 4; x < 8; ++x) {
+            for (int y = 4; y < 8; ++y) {
+                for (int z = 4; z < 8; ++z) blob.set(x, y, z, oak);
+            }
+        }
+        CHECK(falcon::quadCount(mesh(around(blob.build())).cutout.size()) == 6);
+        // The same leaves drawn solid (Fast graphics, the Leaves option off): the inner faces were culled before too.
+        CHECK(falcon::quadCount(meshSection(around(blob.build()), models, 0, 0, 0, true, false).opaque.size()) == 6);
+    }
+
+    // Water goes to the translucent list, and only where it meets air. The surface of a fluid is one plane, merged like the
+    // cube faces: the eight by eight tops of the pond are one quad, drawn twice (the surface, and the same seen from under
+    // the water). Its sides touch stone and its bottom too, so nothing else is drawn.
     falcon::SectionBuilder lake;
     lake.fillLayers(0, 4, cb.stone);
     for (int x = 4; x < 12; ++x) {
         for (int z = 4; z < 12; ++z) lake.set(x, 3, z, cb.water);
     }
     const auto pond = mesh(around(lake.build()));
-    CHECK(falcon::quadCount(pond.translucent.size()) == 128);  // the surface, front and reversed (seen from under the water); the sides touch stone, the bottom too
+    CHECK(falcon::quadCount(pond.translucent.size()) == 2);
     int fluidTops = 0;
     for (std::size_t q = 0; q < pond.translucent.size(); q += 4) {
         CHECK(pond.translucent[q].layer == FakeModels::kWaterStill);
         fluidTops += pond.translucent[q].y > 3 * kMeshScale;
     }
-    CHECK(fluidTops == 128);
-    // An interior corner of the sea is 8/9 of a block high (a source block).
-    bool foundInterior = false;
-    for (const auto& v : pond.translucent) {
-        if (v.x == 8 * kMeshScale && v.z == 8 * kMeshScale) {
-            foundInterior = true;
-            CHECK(std::abs(v.y - (3.0 + 8.0 / 9.0) * kMeshScale) < 3);
+    CHECK(fluidTops == 2);
+    // Every corner of it stands at a source block's height, 8/9 of a block above the fluid's floor.
+    for (const auto& v : pond.translucent) CHECK(std::abs(v.y - (3.0 + 8.0 / 9.0) * kMeshScale) < 3);
+    // Two pools a block apart stay two quads: the merge never crosses a gap.
+    {
+        falcon::SectionBuilder two;
+        two.fillLayers(0, 4, cb.stone);
+        for (int x = 2; x < 5; ++x) {
+            for (int z = 2; z < 5; ++z) two.set(x, 3, z, cb.water);
+            for (int z = 6; z < 9; ++z) two.set(x, 3, z, cb.water);
         }
+        CHECK(falcon::quadCount(mesh(around(two.build())).translucent.size()) == 4);  // two surfaces, each front and reversed
     }
-    CHECK(foundInterior);
     // Water next to water shows no side; water against air does (down to the floor of the block).
     falcon::SectionBuilder bath;
     bath.fillLayers(0, 1, cb.stone);

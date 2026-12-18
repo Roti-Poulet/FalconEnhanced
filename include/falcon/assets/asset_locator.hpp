@@ -26,7 +26,7 @@ struct AssetSearchResult {
 //   1. `explicitDir` (from --assets) - authoritative: no fallback if it is invalid
 //   2. $FALCON_ASSETS_DIR - authoritative as well
 //   3. the Falcon launcher's own install, %LOCALAPPDATA%\Falcon\game\<version>\assets (Windows only)
-//   4. the newest 26.3 asset tree that some other launcher has already unpacked under %APPDATA% (Windows only, development)
+//   4. the newest 26.4 asset tree that some other launcher has already unpacked under %APPDATA% (Windows only, development)
 [[nodiscard]] AssetSearchResult locateAssets(const std::optional<std::filesystem::path>& explicitDir);
 
 }  // namespace falcon

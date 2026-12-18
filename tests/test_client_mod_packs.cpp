@@ -48,7 +48,7 @@ void writeMod(const fs::path& mods, const std::string& id, const std::string& na
 }
 
 // The one pack.mcmeta a working mod ships.
-const char* const kGoodMcmeta = R"({"pack":{"pack_format":97,"description":"Example textures"}})";
+const char* const kGoodMcmeta = R"({"pack":{"pack_format":104,"description":"Example textures"}})";
 
 // A refusal that was not expected is printed with its reason: a scan that quietly takes nothing looks the same as a fixture that is not a pack, and the reason is the
 // difference.
@@ -183,7 +183,7 @@ void test_mod_pack_store_and_order() {
                        "resourcePack.server.name":"World Specific Resources",
                        "resourcePack.vanilla.name":"Default","resourcePack.vanilla.description":"Vanilla look"})json");
     fs::create_directories(gameDir / "resourcepacks" / "Player Pack");
-    writeText(gameDir / "resourcepacks" / "Player Pack" / "pack.mcmeta", R"({"pack":{"pack_format":97,"description":"The player's"}})");
+    writeText(gameDir / "resourcepacks" / "Player Pack" / "pack.mcmeta", R"({"pack":{"pack_format":104,"description":"The player's"}})");
 
     writeMod(mods, "examplemod", "Example Mod", kGoodMcmeta);
 
@@ -250,7 +250,7 @@ void test_mod_pack_store_and_order() {
     {
         serverPack = falcon::serverPackId(kAbcHash);
         const fs::path file = gameDir / "server-resource-packs" / (std::string(kAbcHash) + ".zip");
-        writeBytes(file, makeZip({{"pack.mcmeta", R"({"pack":{"description":"Server look","min_format":97,"max_format":98}})"},
+        writeBytes(file, makeZip({{"pack.mcmeta", R"({"pack":{"description":"Server look","min_format":104,"max_format":105}})"},
                                   {"assets/minecraft/textures/a.txt", "server payload"}}));
         falcon::ServerPack pack;
         pack.hash = kAbcHash;
@@ -278,7 +278,7 @@ void test_mod_pack_store_and_order() {
     // The store reads the mods folder of Falcon's own as well, and the first one to hold a mod id wins.
     {
         const fs::path other = base / "falcon_mods";
-        writeMod(other, "examplemod", "Shadowed", R"({"pack":{"pack_format":97,"description":"Not this one"}})");
+        writeMod(other, "examplemod", "Shadowed", R"({"pack":{"pack_format":104,"description":"Not this one"}})");
         store.setFolders({mods, other}, config);
         store.scan();
         CHECK(store.packs().size() == 1 && store.find("examplemod") && store.find("examplemod")->title == "Example Mod");

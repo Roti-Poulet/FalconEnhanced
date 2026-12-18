@@ -413,6 +413,7 @@ add_library(falcon_core
     src/world/light.cpp
     src/world/decoration.cpp
     src/world/features.cpp
+    src/world/proto_window.cpp
     src/world/feature_tree.cpp
     src/world/feature_kinds.cpp
     src/world/feature_helpers.cpp
@@ -427,11 +428,15 @@ add_library(falcon_core
     src/world/feature_lake.cpp
     src/world/feature_iceberg.cpp
     src/world/feature_sculk.cpp
+    src/world/feature_extra.cpp
+    src/world/feature_structure.cpp
     src/world/structures.cpp
     src/world/structure_stronghold.cpp
     src/world/structure_nether_end.cpp
     src/world/data_packs.cpp
     src/world/structure_buildings.cpp
+    src/world/structure_templates.cpp
+    src/world/structure_mineshaft.cpp
     src/world/terrain.cpp
     src/world/mesher.cpp
     src/world/level_info.cpp
@@ -502,6 +507,7 @@ add_library(falcon_core
     src/worldgen/random_state.cpp
     src/worldgen/density.cpp
     src/worldgen/density_build.cpp
+    src/worldgen/beardifier.cpp
     src/worldgen/noise_router.cpp
     src/worldgen/biome.cpp
     src/worldgen/aquifer.cpp
@@ -514,7 +520,16 @@ add_library(falcon_core
     src/worldgen/lod_real.cpp
     src/worldgen/lod_trees.cpp
     src/worldgen/structure_template.cpp
+    src/worldgen/structure_place.cpp
     src/worldgen/structure_jigsaw.cpp
+    src/worldgen/structure_jigsaw_place.cpp
+    src/worldgen/structure_mineshaft.cpp
+    src/worldgen/structure_mineshaft_place.cpp
+    src/worldgen/structure_placement.cpp
+    src/worldgen/structure_rings.cpp
+    src/worldgen/structure_stronghold.cpp
+    src/worldgen/structure_stronghold_place.cpp
+    src/worldgen/java_random.cpp
     src/net/server_pinger.cpp
     src/net/connection.cpp
     src/net/protocol_data.cpp
@@ -664,12 +679,12 @@ endif()
 if(MSVC)
     set_source_files_properties(src/worldgen/noise.cpp src/worldgen/density.cpp src/worldgen/density_build.cpp src/worldgen/noise_router.cpp
                                 src/worldgen/biome.cpp src/worldgen/aquifer.cpp src/worldgen/legacy_noise.cpp src/worldgen/material.cpp
-                                src/worldgen/overworld_generator.cpp
+                                src/worldgen/overworld_generator.cpp src/worldgen/underground.cpp src/worldgen/nether_carver.cpp
                                 PROPERTIES COMPILE_OPTIONS "/fp:strict")
 else()
     set_source_files_properties(src/worldgen/noise.cpp src/worldgen/density.cpp src/worldgen/density_build.cpp src/worldgen/noise_router.cpp
                                 src/worldgen/biome.cpp src/worldgen/aquifer.cpp src/worldgen/legacy_noise.cpp src/worldgen/material.cpp
-                                src/worldgen/overworld_generator.cpp
+                                src/worldgen/overworld_generator.cpp src/worldgen/underground.cpp src/worldgen/nether_carver.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
@@ -837,3 +852,4 @@ option(FALCON_BUILD_LAUNCHER "Make the launcher target available (cmake --build 
 if(FALCON_BUILD_LAUNCHER)
     add_subdirectory(launcher)
 endif()
+

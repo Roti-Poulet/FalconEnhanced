@@ -68,15 +68,15 @@ AssetSearchResult locateAssets(const std::optional<fs::path>& explicitDir) {
     result.notes.push_back("no assets folder was given (--assets <folder>, or FALCON_ASSETS_DIR; the Falcon launcher passes it)");
     return result;
 #else
-    // 1. The Falcon launcher's own install: %LOCALAPPDATA%\Falcon\game\26.3\assets. The launcher downloads and
+    // 1. The Falcon launcher's own install: %LOCALAPPDATA%\Falcon\game\26.4\assets. The launcher downloads and
     //    unpacks the game here, and the data tables (registries.json, data/, ...) sit next to the assets folder, which
     //    is also where the client's default --data looks. This is the normal fallback when Falcon.exe is started
     //    directly rather than through the launcher (which passes --assets itself).
     if (const auto falcon = falconDataDir()) {
         const fs::path game = *falcon / "game";
-        const fs::path own = game / "26.3" / "assets";
+        const fs::path own = game / "26.4" / "assets";
         if (isValidAssetRoot(normalizeRoot(own))) {
-            result.location = AssetLocation{normalizeRoot(own), "the Falcon launcher's 26.3 game assets"};
+            result.location = AssetLocation{normalizeRoot(own), "the Falcon launcher's 26.4 game assets"};
             return result;
         }
         std::error_code ec;
@@ -125,7 +125,7 @@ AssetSearchResult locateAssets(const std::optional<fs::path>& explicitDir) {
                 for (fs::directory_iterator client(unpacked, localEc), clientEnd; !localEc && client != clientEnd; client.increment(localEc)) {
                     std::error_code clientEc;
                     if (!client->is_directory(clientEc)) continue;
-                    consider(client->path() / "26.3" / "assets", "an unpacked copy of the 26.3 assets");
+                    consider(client->path() / "26.4" / "assets", "an unpacked copy of the 26.4 assets");
                 }
             }
         }
@@ -133,7 +133,7 @@ AssetSearchResult locateAssets(const std::optional<fs::path>& explicitDir) {
             result.location = AssetLocation{*best, bestSource};
             return result;
         }
-        result.notes.push_back("no unpacked 26.3 asset tree was found under " + describe(appdata) + " or " +
+        result.notes.push_back("no unpacked 26.4 asset tree was found under " + describe(appdata) + " or " +
                                describe(falconDataDir().value_or(fs::path("%LOCALAPPDATA%\\Falcon"))));
     } else {
         result.notes.push_back("%APPDATA% is not set");

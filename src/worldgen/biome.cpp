@@ -762,11 +762,15 @@ std::vector<BiomeId> BiomeSource::possibleBiomes() const {
 }
 
 BiomeSource::Context& BiomeSource::threadContext() const {
-    thread_local std::vector<std::unique_ptr<Context>> contexts;
+    // (a thread_local pointer, and no eviction: MinGW runs a thread_local s constructor on one thread only, and a
+    // caller keeps this reference while it samples, so evicting the oldest freed a context still in use -- see
+    // density.cpp s threadEvaluator for the same two bugs.)
+    static thread_local std::vector<std::unique_ptr<Context>>* contextsPtr = nullptr;
+    if (contextsPtr == nullptr) contextsPtr = new std::vector<std::unique_ptr<Context>>();
+    std::vector<std::unique_ptr<Context>>& contexts = *contextsPtr;
     for (const auto& c : contexts) {
         if (c->sourceId() == id_) return *c;
     }
-    if (contexts.size() >= 4) contexts.erase(contexts.begin());
     contexts.push_back(std::make_unique<Context>(*this));
     return *contexts.back();
 }

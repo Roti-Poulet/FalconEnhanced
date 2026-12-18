@@ -323,7 +323,7 @@ void test_store_and_repository() {
 
     // A pack the server sent: the file it was saved as, and what the server asked of it.
     const fs::path file = gameDir / "server-resource-packs" / (std::string(kAbcHash) + ".zip");
-    writeBytes(file, makeZip({{"pack.mcmeta", R"({"pack":{"description":"Server look","min_format":97,"max_format":98}})"},
+    writeBytes(file, makeZip({{"pack.mcmeta", R"({"pack":{"description":"Server look","min_format":104,"max_format":105}})"},
                               {"assets/minecraft/textures/a.txt", "pack payload"}}));
     const std::uint64_t before = store.revision();
     ServerPack pack;

@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
     }
     if (dim == "nether") {  // (the Nether's caves, as the game session adds them before the decoration)
         auto carver = std::make_shared<const falcon::worldgen::NetherCarver>(*registry, seed);
-        generator->setChunkStage([carver](std::vector<falcon::Block>& blocks, int x, int z) { carver->apply(blocks, x, z); });
+        generator->setChunkStage([carver](std::vector<falcon::Block>& blocks, int x, int z, falcon::worldgen::Aquifer&) { carver->apply(blocks, x, z); });
     }
     // The game's placed-feature table of this dimension (its biome source lists only its own biomes, which is what
     // FeatureSorter numbers the seeds by).

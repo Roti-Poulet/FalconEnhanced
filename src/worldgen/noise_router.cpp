@@ -167,7 +167,11 @@ std::vector<float> NoiseRouter::finalDensityVolume(int chunkX, int chunkZ) const
 }
 
 const float* NoiseRouter::finalDensityVolumeScratch(int chunkX, int chunkZ) const {
-    thread_local std::vector<float> buffer;
+    // (a thread_local pointer: MinGW emulates thread-local storage and runs a thread_local constructor on one thread
+    // only, so a plain one here is garbage on every other thread -- see density.cpp threadEvaluator)
+    static thread_local std::vector<float>* bufferPtr = nullptr;
+    if (bufferPtr == nullptr) bufferPtr = new std::vector<float>();
+    std::vector<float>& buffer = *bufferPtr;
     if (buffer.size() < chunkVolumeSize()) buffer.resize(chunkVolumeSize());
     finalDensityVolume(chunkX, chunkZ, buffer.data());
     return buffer.data();

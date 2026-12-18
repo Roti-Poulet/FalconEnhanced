@@ -1684,16 +1684,27 @@ void Mobs::tickShots(const MobTick& in) {
         }
         // Two half steps, so a fast arrow does not jump through a wall.
         bool hitBlock = false;
+        int hitX = 0, hitY = 0, hitZ = 0;  // (the block, once one is met: the arrow is backed out of it below)
         for (int step = 0; step < 2 && !hitBlock; ++step) {
             p.x += p.vx / 2.0;
             p.y += p.vy / 2.0;
             p.z += p.vz / 2.0;
             if (mobBlocks(level.block(fl(p.x), fl(p.y), fl(p.z)))) {
                 hitBlock = true;
+                hitX = fl(p.x);
+                hitY = fl(p.y);
+                hitZ = fl(p.z);
                 p.x -= p.vx / 2.0;
                 p.y -= p.vy / 2.0;
                 p.z -= p.vz / 2.0;
             }
+        }
+        // TargetBlock.onProjectileHit: the block it came to, the face it struck (it was flying along the axis of that face), and the point of
+        // the hit -- the arrow's own, just short of the block again, which is the point TargetBlock reads its strength from.
+        if (hitBlock && host_.projectileHitBlock) {
+            const double ax = std::fabs(p.vx), ay = std::fabs(p.vy), az = std::fabs(p.vz);
+            const int face = ax >= ay && ax >= az ? (p.vx > 0.0 ? 1 : 0) : ay >= az ? (p.vy > 0.0 ? 3 : 2) : (p.vz > 0.0 ? 5 : 4);
+            host_.projectileHitBlock(hitX, hitY, hitZ, face, p.x, p.y, p.z, p.kind == Projectile::Kind::Arrow);
         }
         // The player's own arrow (projectiles::kPlayerOwner, a negative id): what it meets is a mob, and the blow counts as the player's
         // (Mobs::hurt's byPlayer, so a kill drops its loot and pays its experience exactly as a blow by hand does). A piercing arrow goes

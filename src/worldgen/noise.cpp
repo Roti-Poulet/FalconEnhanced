@@ -39,6 +39,10 @@ PerlinNoise::PerlinNoise(RandomSource& random) {
     ox_ = random.nextDouble() * 256.0;
     oy_ = random.nextDouble() * 256.0;
     oz_ = random.nextDouble() * 256.0;
+    const auto yAtZero = static_cast<double>(javaFloor(oy_));
+    yCell0_ = static_cast<std::int32_t>(yAtZero);
+    yFrac0_ = static_cast<float>(oy_ - yAtZero);
+    ySmooth0_ = smoothstep(yFrac0_);
     for (int i = 0; i < 256; ++i) perm_[i] = static_cast<std::uint8_t>(i);
     for (int i = 0; i < 256; ++i) {
         const int j = random.nextInt(256 - i);
@@ -48,7 +52,8 @@ PerlinNoise::PerlinNoise(RandomSource& random) {
     }
 }
 
-float PerlinNoise::sampleAndLerp(std::int32_t xi, std::int32_t yi, std::int32_t zi, float xf, float yf, float zf, float yfOriginal) const {
+// `sy` is smoothstep of the y fraction: the caller has it already (it is a constant of a layer when the sample is at y = 0).
+float PerlinNoise::sampleAndLerp(std::int32_t xi, std::int32_t yi, std::int32_t zi, float xf, float yf, float zf, float sy) const {
     // All index sums are 32-bit wrapping adds; only the low 8 bits are used.
     const auto ux = static_cast<std::uint32_t>(xi);
     const auto uy = static_cast<std::uint32_t>(yi);
@@ -71,7 +76,6 @@ float PerlinNoise::sampleAndLerp(std::int32_t xi, std::int32_t yi, std::int32_t 
     const float d011 = gradDot(perm_[(p01 + uz + 1u) & 255u], xf, yf1, zf1);
     const float d111 = gradDot(perm_[(p11 + uz + 1u) & 255u], xf1, yf1, zf1);
     const float sx = smoothstep(xf);
-    const float sy = smoothstep(yfOriginal);
     const float sz = smoothstep(zf);
     // Mth.lerp3(sx, sy, sz, ...) = lerp(sz, lerp2(sx, sy, c000, c100, c010, c110), lerp2(sx, sy, c001, c101, c011, c111))
     const float l0 = lerpf(sy, lerpf(sx, d000, d100), lerpf(sx, d010, d110));
@@ -81,16 +85,24 @@ float PerlinNoise::sampleAndLerp(std::int32_t xi, std::int32_t yi, std::int32_t 
 
 float PerlinNoise::get(double x, double y, double z) const {
     const double dx = wrapCoord(x) + ox_;
-    const double dy = wrapCoord(y) + oy_;
     const double dz = wrapCoord(z) + oz_;
     const std::int32_t ix = javaFloor(dx);
-    const std::int32_t iy = javaFloor(dy);
     const std::int32_t iz = javaFloor(dz);
     const float fx = static_cast<float>(dx - static_cast<double>(ix));
-    const float fy = static_cast<float>(dy - static_cast<double>(iy));
     const float fz = static_cast<float>(dz - static_cast<double>(iz));
-    return sampleAndLerp(ix, iy, iz, fx, fy, fz, fy);
+    // A sample at y = 0 (every noise whose settings say y_scale 0: the climate noises, at any block y) has the layer's own
+    // constant y cell, fraction and smoothstep: skip the third of the per-octave coordinate work that cannot change.
+    if (y == 0.0) return sampleAndLerp(ix, yCell0_, iz, fx, yFrac0_, fz, ySmooth0_);
+    const double dy = wrapCoord(y) + oy_;
+    const std::int32_t iy = javaFloor(dy);
+    const float fy = static_cast<float>(dy - static_cast<double>(iy));
+    return sampleAndLerp(ix, iy, iz, fx, fy, fz, smoothstep(fy));
 }
+
+// The fraction `yfrac` the smear works on is always below 1 (see get), so a scale above 1 + a small margin can never
+// snap it to a non-zero multiple: floor(yfrac / scale + 1e-7) is 0. (The margin covers the 1e-7 that is added and a
+// fraction that sits as close below 1 as a double can: the game's own scales are 68.44 and 5475.3.)
+SmearedPerlinNoise::SmearedPerlinNoise(RandomSource& random, double fudgeYScale) : PerlinNoise(random), fudgeYScale_(fudgeYScale), flat_(fudgeYScale > 1.001) {}
 
 float SmearedPerlinNoise::get(double x, double y, double z) const {
     const double dx = wrapCoord(x) + ox_;
@@ -102,11 +114,15 @@ float SmearedPerlinNoise::get(double x, double y, double z) const {
     const float fx = static_cast<float>(dx - static_cast<double>(ix));
     const double yfrac = dy - static_cast<double>(iy);
     const float fz = static_cast<float>(dz - static_cast<double>(iz));
-    // computeFudgeY uses the RAW y argument, not the wrapped and offset one.
+    // computeFudgeY uses the RAW y argument, not the wrapped and offset one, and snaps the fraction down to a multiple of
+    // the layer's fudge scale. That multiple is 0 for every layer of the game's own blended noises (their scales are 68
+    // and 5475, and a fraction is below 1), so the fraction is what goes into the lerp: skip the division and the floor.
+    // The old blend noise is 40 of these a corner, which was the densest arithmetic in the terrain.
+    if (flat_) return sampleAndLerp(ix, iy, iz, fx, static_cast<float>(yfrac), fz, smoothstep(static_cast<float>(yfrac)));
     const double base = (y >= 0.0 && y < yfrac) ? y : yfrac;
     const double fudge = static_cast<double>(javaFloor(base / fudgeYScale_ + static_cast<double>(1.0E-7f))) * fudgeYScale_;
     const float fyFudged = static_cast<float>(yfrac - fudge);
-    return sampleAndLerp(ix, iy, iz, fx, fyFudged, fz, static_cast<float>(yfrac));
+    return sampleAndLerp(ix, iy, iz, fx, fyFudged, fz, smoothstep(static_cast<float>(yfrac)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

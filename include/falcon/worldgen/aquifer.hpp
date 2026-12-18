@@ -89,6 +89,18 @@ public:
 
     // NoiseBasedAquifer.computeSubstance(x, y, z, density), with the density widened from the float the fill produced.
     [[nodiscard]] Substance computeSubstance(int x, int y, int z, double density);
+    // What computeSubstance answers above skipSamplingAboveY (and for settings without aquifers): the fluid picker's own
+    // answer at that y, the same value computeSubstance returns there without touching any aquifer state. doFill asks this
+    // directly for the blocks above the skip line, where the call could only ever return this.
+    [[nodiscard]] Substance pickerSubstance(int y) const {
+        const FluidStatus global = shared_.globalFluid(y);
+        switch (global.at(y)) {
+            case Fluid::Water: return Substance::Water;
+            case Fluid::Lava: return Substance::Lava;
+            case Fluid::Air: break;
+        }
+        return Substance::Air;
+    }
     // After computeSubstance: whether the fluid block placed there is to be ticked once after generation.
     [[nodiscard]] bool shouldScheduleFluidUpdate() const { return shouldSchedule_; }
 
@@ -129,6 +141,15 @@ private:
     int minGridX_ = 0, minGridY_ = 0, minGridZ_ = 0;
     int sizeX_ = 0, sizeY_ = 0, sizeZ_ = 0;
     std::vector<Cell> cells_;
+
+    // The twelve cells computeSubstance() picks the nearest four of: their grid coordinates depend only on the column
+    // and on the grid layer, so they are worked out once for each run of blocks that share them (a column is 384 blocks
+    // high and the layer changes every 12 of them) instead of for every block. doFill walks one column at a time,
+    // top down, so that is a 12x cut of the index arithmetic, which was most of this function's cost.
+    static constexpr int kNeighbourCells = 12;
+    std::size_t neighbour_[kNeighbourCells] = {};
+    int nbGx_ = 0, nbGy_ = 0, nbGz_ = 0;
+    bool nbValid_ = false;
 };
 
 }  // namespace falcon::worldgen

@@ -37,6 +37,7 @@
 #include "falcon/world/fishing.hpp"
 #include "falcon/world/hanging.hpp"
 #include "falcon/world/world_save.hpp"
+#include "falcon/world/features.hpp"
 #include "falcon/world/item_entity.hpp"
 #include "falcon/world/xp_orb.hpp"
 #include "falcon/world/display.hpp"
@@ -157,6 +158,11 @@ public:
     // The game's commands (null when its command list is missing), and what the argument parsers and the suggestions need to know.
     [[nodiscard]] const CommandTree* commandTree() const { return commands_.get(); }
     [[nodiscard]] CommandContext commandContext() const;
+    // ---- what a server knows that this client cannot (ClientboundCommandSuggestionsPacket) ----
+    // The command text being typed (without its slash) is sent to the server, which answers with the names of the players online, the entities a
+    // selector may pick and the values a plugin's argument accepts. The answer is kept until the chat takes it; a newer question replaces it.
+    void requestCommandSuggestions(const std::string& textWithoutSlash);
+    bool takeCommandSuggestions(int& start, int& length, std::vector<std::string>& list);
     [[nodiscard]] bool gameRuleOn(const std::string& rule) const;
     void addChatMessage(const std::string& text);
 
@@ -678,7 +684,16 @@ private:
     void useCompassOnLodestone(ItemStack& stack, int x, int y, int z);
     void syncCreativeSlots();             // creative on a server: what the player took or put in the inventory is told to it
     void damageHeldTool(int amount);
+    // Where a command runs from (game_commands.cpp): the player's feet, or the place and facing /execute put it. Relative ~ coordinates
+    // and the distance selector are measured from here.
+    struct CommandOrigin {
+        double x = 0.0, y = 0.0, z = 0.0;
+        float yaw = 0.0f, pitch = 0.0f;
+    };
     void runCommand(const std::string& text);  // a command typed in the chat, without its "/"
+    // The same, run as somebody in particular and from somewhere in particular: what /execute leaves for the command after "run".
+    // `selfIsPlayer` false means the executor is the mob `selfMob` of this world (its @s, its rotation). `depth` stops a runaway chain.
+    void runCommandAs(const std::string& text, bool selfIsPlayer, int selfMob, const CommandOrigin& origin, int depth);
     void applyGameRule(const std::string& rule, const std::string& value);
     void tickBurning();
     // Powder snow (world/powder_snow.hpp): the cold a body takes inside it (Entity.freezeTime), the boots that keep it off, and the flames it puts
@@ -939,6 +954,10 @@ private:
         std::shared_ptr<const worldgen::OverworldGenerator> generator;
         std::shared_ptr<const Decorator> decorator;
         std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate;
+        // The window's decoration of this dimension (world/proto_window.hpp): the feature table it runs and the buildings that
+        // go on a finished chunk. Both null when the dimension decorates the old one-chunk way through `decorate`.
+        std::shared_ptr<const Features> features;
+        std::function<void(Chunk&, int, int)> build;
         std::shared_ptr<WorldEdits> edits;
         NbtTag mobs, containers;
         std::vector<ItemEntity> items;
@@ -1028,6 +1047,7 @@ private:
     // through the systems that own the world, under the caps a mod cannot lift (game_session_mod_world.cpp).
     [[nodiscard]] ModWorld& modWorld();
     void tickTime();  // the clock: a tick of the day, unless the game rule advance_time is off
+    void tickRemoteTime();  // the day of a server: advanced locally at the rate the server's own clock runs at, and set outright by every set_time
     void tickWeather();  // the weather: a tick of the cycle (unless advance_weather is off), the eased levels, the bolts and the rain's sound (game_session_weather.cpp)
     // The y of the highest block of a column that is not air (kMinY - 1 for a column of nothing, or one that is not loaded): where a bolt comes
     // down, and the ground a strike sets fire to.
@@ -1312,6 +1332,13 @@ private:
     weather::Weather weather_;
     int weatherSoundTicks_ = 0;   // ticks to the next rain sound (the game loops one; this plays it again every couple of seconds)
     int lightningTestTicks_ = 0;  // FALCON_TEST_LIGHTNING: counts to the next bolt a test run strikes near the player
+    // ---- what the commands keep (game_commands.cpp) ----
+    std::set<std::string> tags_;                 // /tag: the tags on the player (the game's scoreboard tags; not saved yet)
+    std::set<std::string> recipesUnlocked_;      // /recipe give|take: the recipes the book was told about (see the comment on /recipe)
+    int spectateId_ = -1;                        // /spectate: the mob the camera follows, -1 for nobody
+    bool tickFrozen_ = false;                    // /tick freeze: the world's ticks stand still (the world is drawn, nothing moves)
+    int tickSteps_ = 0;                          // /tick step: how many ticks to run while it is frozen
+    double tickRate_ = 20.0;                     // /tick rate: how many game ticks a second the world runs (20 without the command)
     bool timePaused_ = false;  // /time pause
     double timeRate_ = 1.0;    // /time rate: how fast the day goes (1: normal)
     double timeFraction_ = 0.0;  // the part of a tick a rate other than 1 has gathered
@@ -1321,6 +1348,16 @@ private:
     std::unique_ptr<net::MultiplayerClient> remote_;  // the server this session plays on (null: a world of this computer)
     net::RemoteHandler remoteHandler_;
     std::string remoteLost_;
+    // The last answer a server gave the chat's tab completion (command_suggestion), kept until the chat screen takes it: the number it answers with, the
+    // range of the command text and the suggestions themselves.
+    struct CommandSuggestionAnswer {
+        bool ready = false;
+        int id = -1;
+        int start = 0;
+        int length = 0;
+        std::vector<std::string> list;
+    } commandSuggestions_;
+    int commandSuggestionId_ = 0;  // the number of the last question (the server's answer carries it back)
     int lastInputFlags_ = 0;
     std::unique_ptr<net::SkinFetcher> localSkins_;                                   // the signed-in account's own skin, looked up at Mojang
     std::map<std::string, std::unique_ptr<Texture2D>> skinTextures_;                  // downloaded skins by their hash

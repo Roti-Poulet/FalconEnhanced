@@ -63,7 +63,31 @@ std::uint64_t SoundSystem::play(const std::string& event, SoundSource source, fl
 
     const float gain = calculateVolume(volume * picked->volume, source);
     if (gain <= 0.0f) return 0;  // silent sounds are not started
-    return engine_.playSound(sound, gain, std::clamp(pitch * picked->pitch, kPitchMin, kPitchMax));
+    const std::uint64_t id = engine_.playSound(sound, gain, std::clamp(pitch * picked->pitch, kPitchMin, kPitchMax));
+    if (id != 0) {
+        played_.push_back({id, event, source});
+        if (played_.size() > 256) played_.pop_front();  // (as long as a one-shot sound can last)
+    }
+    return id;
+}
+
+// /stopsound: everything this system started that matches. A voice that has already finished is simply no longer there; the engine
+// is asked, so the count is what was really stopped.
+int SoundSystem::stopWhere(const std::string& event, const std::string& sourceName) {
+    int stopped = 0;
+    for (PlayedVoice& voice : played_) {
+        if (voice.id == 0) continue;
+        if (!event.empty() && voice.event != event) continue;
+        if (!sourceName.empty() && sourceName != soundSourceName(voice.source)) continue;
+        if (!engine_.isSoundActive(voice.id)) {
+            voice.id = 0;
+            continue;
+        }
+        engine_.stopSound(voice.id);
+        voice.id = 0;
+        ++stopped;
+    }
+    return stopped;
 }
 
 void SoundSystem::playButtonClick() {

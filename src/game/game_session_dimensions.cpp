@@ -41,11 +41,16 @@ bool GameSession::prepareDimension(int dimension) {
     }
     if (dimension == 1) {  // the Nether's caves (the End has none)
         auto carver = std::make_shared<const worldgen::NetherCarver>(*registry_, info_.seed);
-        generator->setChunkStage([carver](std::vector<Block>& blocks, int chunkX, int chunkZ) { carver->apply(blocks, chunkX, chunkZ); });
+        generator->setChunkStage([carver](std::vector<Block>& blocks, int chunkX, int chunkZ, worldgen::Aquifer&) { carver->apply(blocks, chunkX, chunkZ); });
     }
     dim.generator = std::move(generator);
     const worldgen::OverworldGenerator* self = dim.generator.get();
     auto decoration = std::make_shared<const NetherDecorator>(*self, *registry_, info_.seed, dimension, dataRoot_);
+    // The game's own model again (world/proto_window.hpp): one decoration pass a chunk, into the eight around it, and the
+    // dimension's buildings on the chunk they belong to. The one-chunk `decorate` is kept for the tools that want a chunk on
+    // its own; the client no longer calls it (it ran the nine passes of a chunk, at 116 ms against 36).
+    dim.features = decoration->featureTable();
+    dim.build = [decoration](Chunk& chunk, int cx, int cz) { decoration->build(chunk, cx, cz); };
     dim.decorate = [decoration](Chunk& chunk, int cx, int cz, const worldgen::ChunkExtras& extras) { decoration->decorate(chunk, cx, cz, extras); };
     dim.edits = std::make_shared<WorldEdits>();
     // What the player left there before.
@@ -125,6 +130,8 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     world.generator = dim.generator;
     world.decorator = dimension == 0 ? dim.decorator : nullptr;
     world.decorate = dim.decorate;
+    world.features = dim.features;
+    world.build = dim.build;
     world.edits = dim.edits;
     world.skylight = dimension != 1;
     world.lods = dimension == 0;

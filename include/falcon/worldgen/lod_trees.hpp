@@ -19,6 +19,11 @@ inline constexpr std::uint8_t kLodTreeNone = 255;
 // biome's tree density, it decides whether a tree really grows here.
 [[nodiscard]] bool lodTreeCandidate(std::int64_t seed, int x, int z, double& u, std::uint64_t& h);
 
+// The second half of that test alone: is the candidate whose number is `u` unbeaten by the trees within two blocks (24 hashes)? A column with a low density turns down
+// almost every candidate by its own number, and the caller that knows the density asks for the number first and only then pays for the neighbourhood (a forest column used
+// to cost 25 hashes a candidate, twenty-five times over).
+[[nodiscard]] bool lodTreeUnbeaten(std::int64_t seed, int x, int z, double u);
+
 // The candidate's own number in 0..1 at a column (and its hash), for a whole cell of a far LOD, which is wider than a crown: how much of the forest's canopy covers it. The
 // same number lodTreeCandidate starts from, so the far cells and the near columns agree.
 [[nodiscard]] double lodTreeChance(std::int64_t seed, int x, int z, std::uint64_t& h);

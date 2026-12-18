@@ -215,7 +215,7 @@ void testUnderground(const GameData& gd, const falcon::BlockRegistry& registry, 
     if (!gen) return;
     const falcon::worldgen::Underground underground(registry, 12345);
     const OverworldGenerator* self = gen.get();
-    gen->setChunkStage([&underground, self](std::vector<Block>& blocks, int cx, int cz) { underground.apply(blocks, cx, cz, *self); });
+    gen->setChunkStage([&underground, self](std::vector<Block>& blocks, int cx, int cz, falcon::worldgen::Aquifer& aquifer) { underground.apply(blocks, cx, cz, *self, aquifer); });
     // The ores come from the game's placed features, which run after the generator (each chunk's own decoration), so the
     // chunks are decorated with the ore features alone before they are read back.
     const falcon::Decorator decorator(*gen, registry, 12345);

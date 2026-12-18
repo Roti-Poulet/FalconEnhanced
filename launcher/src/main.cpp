@@ -4,9 +4,9 @@
 // Options (all for development):  --mock [state]         pretend flows with no network or disk; with a state the UI is frozen in it
 //                                  --screenshot <file.png> [--wait <ms>]   draw the UI off-screen, save it, write <file>.txt with the timings, exit
 //                                  --selftest-signin      open the Microsoft sign-in window invisibly, check that it hands back the redirect and that it can be cancelled (no network), exit code 0 when it does
-//                                  --selftest-tables <dir>   download Falcon's data tables into <dir>/26.3 like the installation does (real network), check them, write <dir>/selftest-tables.txt, exit code 0 when they are good
-//                                  --selftest-install <dir>  download the game's files and Falcon's data tables into <dir>/26.3 like the installation does (real network, a few hundred MB), write <dir>/selftest-install.txt, exit code 0 when it worked
-//                                  --selftest-mods <dir>     search Modrinth for mods of 26.3, fetch their icons and install the first one that has a .jar into <dir>/mods (real network), write <dir>/selftest-mods.txt, exit code 0 when it worked
+//                                  --selftest-tables <dir>   download Falcon's data tables into <dir>/26.4 like the installation does (real network), check them, write <dir>/selftest-tables.txt, exit code 0 when they are good
+//                                  --selftest-install <dir>  download the game's files and Falcon's data tables into <dir>/26.4 like the installation does (real network, a few hundred MB), write <dir>/selftest-install.txt, exit code 0 when it worked
+//                                  --selftest-mods <dir>     search Modrinth for mods of 26.4, fetch their icons and install the first one that has a .jar into <dir>/mods (real network), write <dir>/selftest-mods.txt, exit code 0 when it worked
 //                                  --selftest-update <dir>   ask GitHub for the latest release, download its launcher into <dir> and check its SHA-256: nothing is installed and nothing running is touched (real network), write <dir>/selftest-update.txt, exit code 0 when the download verified
 //                                  --devtools             F12 and the page's context menu
 //                                  --verify-signature <file>  make the check the launch path makes of the client (verifyFileSignature, with the publisher this launcher was built naming): the answer goes to the log, exit 0 signed and accepted, 2 unsigned, 1 refused
@@ -154,18 +154,18 @@ int selfTestTables(const std::wstring& dir) {
     GameFiles files(*http, std::filesystem::path(dir));
     const std::atomic<bool> cancel{false};
     std::string said;
-    const auto result = files.installTables("26.3", [&](const InstallProgress& p) { said = p.label; }, cancel);
+    const auto result = files.installTables("26.4", [&](const InstallProgress& p) { said = p.label; }, cancel);
     bool good = result.ok();  // (the tables only: the game's own data/ folder is not part of this check)
     for (const std::string& name : GameFiles::dataTableFiles()) {
         std::error_code ec;
-        good = good && std::filesystem::is_regular_file(std::filesystem::path(dir) / "26.3" / std::filesystem::path(widen(name)), ec);
+        good = good && std::filesystem::is_regular_file(std::filesystem::path(dir) / "26.4" / std::filesystem::path(widen(name)), ec);
     }
     std::string text = good ? std::string("ok: ") + said : std::string("failed: ") + (result.ok() ? std::string("the tables are not complete") : result.error.message);
     writeFileAtomic(std::filesystem::path(dir) / "selftest-tables.txt", text);
     return good ? 0 : 1;
 }
 
-// --selftest-mods: the Mods tab's whole way, with the real network: a search for mods of 26.3 (the most downloaded first), their icons, and the install of the first one that has a .jar.
+// --selftest-mods: the Mods tab's whole way, with the real network: a search for mods of 26.4 (the most downloaded first), their icons, and the install of the first one that has a .jar.
 int selfTestMods(const std::wstring& dir) {
     const std::unique_ptr<HttpClient> http = makeSystemHttpClient(std::string("FalconLauncher/") + FALCON_LAUNCHER_VERSION);
     Modrinth modrinth(*http);
@@ -175,9 +175,9 @@ int selfTestMods(const std::wstring& dir) {
         return good ? 0 : 1;
     };
     ModQuery query;
-    query.gameVersion = "26.3";
+    query.gameVersion = "26.4";
     const auto page = modrinth.search(query);
-    if (!page || page->hits.empty()) return finish(false, page ? "the search found nothing for 26.3" : "the search: " + page.error.message);
+    if (!page || page->hits.empty()) return finish(false, page ? "the search found nothing for 26.4" : "the search: " + page.error.message);
     std::vector<std::string> urls;
     for (const ModHit& hit : page->hits) urls.push_back(hit.iconUrl);
     int pictures = 0;
@@ -202,7 +202,7 @@ int selfTestMods(const std::wstring& dir) {
             last = hit.title + ": " + (project ? project->reason : project.error.message);
             continue;
         }
-        const auto file = modrinth.chooseFile(hit.projectId, "26.3", "");
+        const auto file = modrinth.chooseFile(hit.projectId, "26.4", "");
         if (!file) {
             last = hit.title + ": " + file.error.message;
             continue;
@@ -217,7 +217,7 @@ int selfTestMods(const std::wstring& dir) {
         return finish(true, std::to_string(page->hits.size()) + " mods of " + std::to_string(page->total) + ", " + std::to_string(pictures) + " pictures, " + std::to_string(blocked) + " optimization mods marked" +
                                 (refused.empty() ? std::string() : " (" + refused + " refused by the check)") + ", installed " + hit.title + " " + done->versionNumber + " as " + done->file);
     }
-    return finish(false, "no mod of the first page had a .jar for 26.3 (" + last + ")");
+    return finish(false, "no mod of the first page had a .jar for 26.4 (" + last + ")");
 }
 
 // --selftest-install: everything Play downloads before it starts the game (the client jar's assets and data, the sounds and languages, the data tables), into a folder of its own.
@@ -228,7 +228,7 @@ int selfTestInstall(const std::wstring& dir) {
     const std::atomic<bool> cancel{false};
     std::string said;
     int lastPercent = -1;
-    const auto result = files.install("26.3", [&](const InstallProgress& p) {
+    const auto result = files.install("26.4", [&](const InstallProgress& p) {
         said = p.label;
         if (p.total > 0) {
             const int percent = static_cast<int>(p.done * 100 / p.total);
@@ -236,7 +236,7 @@ int selfTestInstall(const std::wstring& dir) {
             lastPercent = percent;
         }
     }, cancel);
-    const bool good = result.ok() && files.isInstalled("26.3");
+    const bool good = result.ok() && files.isInstalled("26.4");
     const std::string text = good ? std::string("ok: ") + said : std::string("failed: ") + (result.ok() ? std::string("the files are not complete") : result.error.message);
     writeFileAtomic(std::filesystem::path(dir) / "selftest-install.txt", text);
     return good ? 0 : 1;

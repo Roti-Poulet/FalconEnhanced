@@ -68,8 +68,8 @@ static std::string nextValue(int& i, int argc, const char* const* argv) {
 std::string usageText() {
     return "Usage: Falcon [options]\n"
             "  --assets <dir>          Unpacked game assets (the folder that contains 'minecraft/').\n"
-            "                          Default: $FALCON_ASSETS_DIR, then the Falcon launcher's %LOCALAPPDATA%\\Falcon\\game\\26.3\\assets,\n"
-            "                          then the newest 26.3 assets another launcher has unpacked.\n"
+            "                          Default: $FALCON_ASSETS_DIR, then the Falcon launcher's %LOCALAPPDATA%\\Falcon\\game\\26.4\\assets,\n"
+            "                          then the newest 26.4 assets another launcher has unpacked.\n"
            "  --size <W>x<H>          Initial window size (default 854x480)\n"
            "  --capture <file.png>    Save one frame as a PNG and exit\n"
            "  --capture-after <s>     Seconds to run before capturing (default 4)\n"
@@ -121,6 +121,7 @@ std::string usageText() {
            "  --effect <id>[,<s>[,<level>]]  Put a status effect on the player at start-up (regeneration, speed ...), for screenshots and tests\n"
            "  --particles <name>:<n>:<s>  Burst <n> of the game's <name> particles in front of the player for <s> seconds (flame:40:4), for screenshots\n"
            "  --hurt <type>:<n>@<s>   Damage every mob of that type when <s> seconds are up (repeatable; ender_dragon:100@6)\n"
+           "  --command <text>@<s>    Run a chat command (without the \"/\") when <s> seconds are up, once the world is open (repeatable)\n"
            "  --time <ticks>          The time of day once the world is ready (0 sunrise, 6000 noon, 18000 midnight); the clock stops there (for screenshots)\n"
            "  --weather <kind[:ticks]>  The weather once the world is ready: clear, rain or thunder, for that many ticks (for screenshots; the rain then runs\n"
            "                          its own cycle)\n"
@@ -292,6 +293,11 @@ ClientOptions parseOptions(int argc, const char* const* argv) {
             o.holdShift = true;
         } else if (arg == "--give") {
             o.give.push_back(nextValue(i, argc, argv));
+        } else if (arg == "--command") {  // --command TEXT@SECONDS: run a chat command once the world is open and that long has passed
+            const std::string v = nextValue(i, argc, argv);
+            const auto at = v.rfind('@');
+            if (at == std::string::npos || at == 0) throw std::invalid_argument("--command expects TEXT@SECONDS, got " + v);
+            o.commands.emplace_back(v.substr(0, at), std::stod(v.substr(at + 1)));
         } else if (arg == "--hurt") {  // the dragon's health, for a scripted run: SPECIES:AMOUNT@SECONDS, e.g. ender_dragon:100@6
             const std::string v = nextValue(i, argc, argv);
             const auto colon = v.find(':');

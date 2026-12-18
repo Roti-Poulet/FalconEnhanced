@@ -112,8 +112,10 @@ LightInput snapshotLightInput(const Level& level, int chunkX, int chunkZ) {
 }
 
 std::shared_ptr<const ChunkLight> computeChunkLight(const LightInput& input) {
-    thread_local Scratch scratch;
-    Scratch& s = scratch;
+    // (a thread_local pointer: MinGW runs a thread_local constructor on one thread only -- see density.cpp threadEvaluator)
+    static thread_local Scratch* scratch = nullptr;
+    if (scratch == nullptr) scratch = new Scratch();
+    Scratch& s = *scratch;
     const BlockRegistry& registry = blockRegistry();
     std::fill(s.opacity.begin(), s.opacity.end(), std::uint8_t{0});
     std::fill(s.sky.begin(), s.sky.end(), std::uint8_t{0});

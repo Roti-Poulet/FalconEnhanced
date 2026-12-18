@@ -1,7 +1,7 @@
 param(
-    [string]$From = '',                                  # a folder that holds the tables (default: the newest copy of 26.3 that a launcher has unpacked under %APPDATA%)
+    [string]$From = '',                                  # a folder that holds the tables (default: the newest copy of 26.4 that a launcher has unpacked under %APPDATA%)
     [string]$Out = (Join-Path $env:TEMP 'falcon-data-tables'),
-    [string]$Version = '26.3',
+    [string]$Version = '26.4',
     [string]$Tag = ''                                    # the release the zip will be uploaded to, e.g. v1.2.0 (default: the version in the launcher's CMakeLists)
 )
 # Makes the zip of Falcon's data tables that the launcher downloads (launcher/src/game_files.cpp: GameFiles::dataTableFiles) and puts its address and SHA-256 into

@@ -113,8 +113,29 @@ bool validCoordinate(const std::string& w, bool integer) {
     return parseNumber(w, integer, v);
 }
 
-std::string withNamespace(const std::string& id) { return id.find(':') == std::string::npos ? "minecraft:" + id : id; }
+// "5", "1..5", "..5", "1..": the game's range syntax (MinMaxBounds).
+bool parseRangeText(const std::string& text, bool integer, double& lo, double& hi) {
+    const std::size_t dots = text.find("..");
+    const auto one = [&](const std::string& part, double& out) {
+        double v = 0.0;
+        if (!parseNumber(part, integer, v)) return false;
+        out = v;
+        return true;
+    };
+    if (dots == std::string::npos) {
+        if (!one(text, lo)) return false;
+        hi = lo;
+        return true;
+    }
+    const std::string low = text.substr(0, dots), high = text.substr(dots + 2);
+    lo = -1.0 / 0.0;
+    hi = 1.0 / 0.0;
+    if (!low.empty() && !one(low, lo)) return false;
+    if (!high.empty() && !one(high, hi)) return false;
+    return true;
+}
 
+std::string withNamespace(const std::string& id) { return id.find(':') == std::string::npos ? "minecraft:" + id : id; }
 bool known(const CommandContext& ctx, const std::string& registry, const std::string& id) {
     if (!ctx.names) return true;
     const std::vector<std::string>& all = ctx.names(registry);
@@ -225,6 +246,33 @@ ArgResult parseArgument(const CommandNode& node, const std::string& text, std::s
         if (!number.empty() && (number.back() == 'd' || number.back() == 's' || number.back() == 't')) number.pop_back();
         double v;
         if (!parseNumber(number, false, v)) return fail("Invalid time '" + word + "'");
+        if (node.properties.count("min") != 0 && v < std::atof(node.property("min").c_str())) return fail("Time must not be less than " + node.property("min") + " ticks");
+        return done(we);
+    }
+    if (p == "minecraft:int_range" || p == "minecraft:float_range") {
+        if (word.empty()) return missing();
+        const bool integer = p == "minecraft:int_range";
+        double lo = 0.0, hi = 0.0;
+        if (!parseRangeText(word, integer, lo, hi)) return fail(integer ? "Expected an integer or a range of them" : "Expected a number or a range of them");
+        // MinMaxBounds: the minimum may not be above the maximum, and the argument's own min/max bound both ends.
+        if (lo > hi) return fail("Invalid range: the minimum is greater than the maximum");
+        if (node.properties.count("min") != 0 && lo < std::atof(node.property("min").c_str())) return fail("Range must not go below " + node.property("min"));
+        if (node.properties.count("max") != 0 && hi > std::atof(node.property("max").c_str())) return fail("Range must not go above " + node.property("max"));
+        return done(we);
+    }
+    if (p == "minecraft:swizzle") {  // /execute align: some of x, y and z, in any order, each at most once
+        if (word.empty()) return missing();
+        bool seen[3] = {false, false, false};
+        for (const char c : word) {
+            const std::size_t axis = c == 'x' ? 0 : c == 'y' ? 1 : c == 'z' ? 2 : 3;
+            if (axis > 2 || seen[axis]) return fail("Invalid swizzle '" + word + "'");
+            seen[axis] = true;
+        }
+        return done(we);
+    }
+    if (p == "minecraft:entity_anchor") {
+        if (word.empty()) return missing();
+        if (word != "eyes" && word != "feet") return fail("Invalid anchor '" + word + "'");
         return done(we);
     }
     if (p == "minecraft:message" || p == "minecraft:component" || p == "minecraft:style" || p == "minecraft:dialog") return pos >= text.size() ? missing() : done(text.size());
@@ -334,6 +382,8 @@ std::string smartTail(const CommandTree& tree, const CommandNode& n, bool cheats
 }
 
 }  // namespace
+
+bool parseCommandRange(const std::string& text, bool integer, double& lo, double& hi) { return parseRangeText(text, integer, lo, hi); }
 
 std::shared_ptr<const CommandTree> CommandTree::loadFromGameData(const std::filesystem::path& gameDataDir, std::string& error) {
     std::ifstream in(gameDataDir / "commands.json", std::ios::binary);

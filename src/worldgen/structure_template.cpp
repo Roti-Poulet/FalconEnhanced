@@ -25,30 +25,43 @@ std::optional<StructureTemplate> StructureTemplate::read(const std::vector<unsig
     if (!root || root->type != NbtTag::Type::Compound) return std::nullopt;
     const NbtTag* size = root->get("size");
     const NbtTag* palette = root->get("palette");
-    if (size == nullptr || size->items.size() != 3 || palette == nullptr) return std::nullopt;
+    const NbtTag* palettes = root->get("palettes");
+    if (size == nullptr || size->items.size() != 3 || (palette == nullptr && palettes == nullptr)) return std::nullopt;
 
     StructureTemplate out;
     out.size = {static_cast<int>(intOf(*size, 0)), static_cast<int>(intOf(*size, 1)), static_cast<int>(intOf(*size, 2))};
-    out.palette.reserve(palette->items.size());
-    for (const NbtTag& entry : palette->items) {
-        // 26.3 writes a palette entry as {id: "minecraft:grass_block", properties: {...}}; older formats wrote
-        // {Name, Properties}. Both are read, and the properties become the state string the registry speaks:
-        // "minecraft:oak_stairs[facing=east,half=bottom]", keys in a fixed order so two reads of one file are the same.
-        std::string state = entry.getString("id", entry.getString("Name"));
-        const NbtTag* properties = entry.get("properties") != nullptr ? entry.get("properties") : entry.get("Properties");
-        if (properties != nullptr && !properties->fields.empty()) {
-            std::vector<std::pair<std::string, std::string>> pairs;
-            pairs.reserve(properties->fields.size());
-            for (const auto& [key, value] : properties->fields) pairs.emplace_back(key, value.type == NbtTag::Type::String ? value.text : std::to_string(value.integer));
-            std::sort(pairs.begin(), pairs.end());
-            state += '[';
-            for (std::size_t i = 0; i < pairs.size(); ++i) {
-                if (i != 0) state += ',';
-                state += pairs[i].first + "=" + pairs[i].second;
+    // One palette entry: 26.3 writes {id: "minecraft:grass_block", properties: {...}}; older formats wrote
+    // {Name, Properties}. Both are read, and the properties become the state string the registry speaks
+    // ("minecraft:oak_stairs[facing=east,half=bottom]"), keys in a fixed order so two reads of one file are the same.
+    const auto readPalette = [](const NbtTag& list, std::vector<std::string>& into) {
+        into.reserve(list.items.size());
+        for (const NbtTag& entry : list.items) {
+            std::string state = entry.getString("id", entry.getString("Name"));
+            const NbtTag* properties = entry.get("properties") != nullptr ? entry.get("properties") : entry.get("Properties");
+            if (properties != nullptr && !properties->fields.empty()) {
+                std::vector<std::pair<std::string, std::string>> pairs;
+                pairs.reserve(properties->fields.size());
+                for (const auto& [key, value] : properties->fields) {
+                    pairs.emplace_back(key, value.type == NbtTag::Type::String ? value.text : std::to_string(value.integer));
+                }
+                std::sort(pairs.begin(), pairs.end());
+                state += '[';
+                for (std::size_t i = 0; i < pairs.size(); ++i) {
+                    if (i != 0) state += ',';
+                    state += pairs[i].first + "=" + pairs[i].second;
+                }
+                state += ']';
             }
-            state += ']';
+            into.push_back(std::move(state));
         }
-        out.palette.push_back(std::move(state));
+    };
+    if (palette != nullptr) readPalette(*palette, out.palette);
+    if (palettes != nullptr) {
+        for (const NbtTag& one : palettes->items) {
+            out.allPalettes.emplace_back();
+            readPalette(one, out.allPalettes.back());
+        }
+        if (out.palette.empty() && !out.allPalettes.empty()) out.palette = out.allPalettes.front();
     }
 
     const NbtTag* blocks = root->get("blocks");

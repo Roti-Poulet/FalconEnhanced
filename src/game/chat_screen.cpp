@@ -122,6 +122,9 @@ void ChatScreen::refreshCommand() {
         return;
     }
     suggestionBase_ = 1;
+    // The server knows what this client cannot (the players online, the entities a selector names): it is asked to complete the same text, and its answer
+    // replaces what was worked out here when it comes (ClientboundCommandSuggestionsPacket, taken in render()).
+    services_.session->requestCommandSuggestions(encodeUtf8(input_.substr(1)));
     const CommandTree* tree = services_.session->commandTree();
     if (tree == nullptr) return;
     const CommandContext context = services_.session->commandContext();
@@ -259,6 +262,21 @@ std::string ChatScreen::coloredInput() const {
 
 void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime& time) {
     font_ = &g.font();
+    // The server's answer to the last command_suggestion (it is on its way for a couple of frames): the game replaces the list it worked out with what the
+    // server knows, which is how the players online and the entities a selector names complete.
+    if (services_.session != nullptr && !input_.empty() && input_[0] == U'/') {
+        int start = 0, length = 0;
+        std::vector<std::string> list;
+        if (services_.session->takeCommandSuggestions(start, length, list)) {
+            suggestions_.start = static_cast<std::size_t>(std::max(0, start));
+            suggestions_.list = std::move(list);
+            suggestionBase_ = 1;
+            selected_ = 0;
+            firstShown_ = 0;
+            usage_.clear();
+            commandError_.clear();
+        }
+    }
     if (services_.session != nullptr) {
         services_.session->renderHud(g, width_, height_, /*chatFocused=*/true);
         // A piece of the log that a server made clickable: the pointing hand over it, and its show_text tooltip, drawn in the

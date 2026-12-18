@@ -20,14 +20,14 @@ function devAvatar(): string {
 
 const base = (): LauncherState => ({
   phase: 'home',
-  app: { version: '1.4.5', mock: true, gameVersion: '26.3', clientBundled: true, gameDir: 'C:/Users/you/AppData/Local/Falcon/game/26.3', platform: 'windows' },
+  app: { version: '1.4.5', mock: true, gameVersion: '26.4', clientBundled: true, gameDir: 'C:/Users/you/AppData/Local/Falcon/game/26.4', platform: 'windows' },
   setup: { steps: [], error: null },
   auth: { configured: true, status: 'signedIn', message: '', error: null },
   account: { name: 'FalconPlayer', uuid: '069a79f444e94726a5befca90e38aaf5', owns: true, hasProfile: true, avatar: devAvatar() },
-  game: { status: 'ready', phase: '', label: '', done: 0, total: 0, error: null, version: '26.3', data: true },
+  game: { status: 'ready', phase: '', label: '', done: 0, total: 0, error: null, version: '26.4', data: true },
   settings: { keepOpen: true },
-  mods: { dir: 'C:/Users/you/AppData/Local/Falcon/mods', gameVersion: '26.3', installed: {}, busy: {}, blocked: [] },
-  shaders: { dir: 'C:/Users/you/AppData/Local/Falcon/shaderpacks', gameVersion: '26.3', installed: {}, busy: {}, enabled: '' },
+  mods: { dir: 'C:/Users/you/AppData/Local/Falcon/mods', gameVersion: '26.4', installed: {}, busy: {}, blocked: [] },
+  shaders: { dir: 'C:/Users/you/AppData/Local/Falcon/shaderpacks', gameVersion: '26.4', installed: {}, busy: {}, enabled: '' },
 });
 
 function stateFor(name: string): LauncherState {

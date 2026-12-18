@@ -287,6 +287,22 @@ struct RemoteHandler {
     // Gui.setOverlayMessage. The bars are named by the server's UUID, so the one who keeps them has to give them an id of its own.
     std::function<void(const BossBarUpdate&)> bossBar;
     std::function<void(const StyledText&)> actionBar;
+    // ClientboundSetTimePacket: the game ticks, and the overworld clock's own count (the day) with the rate it runs at (0: the day stands still, as the
+    // doDaylightCycle rule off makes it, and then the server sends the same count again every second).
+    std::function<void(long long gameTime, long long dayTime, float rate)> time;
+    // ClientboundGameEventPacket, the weather's part of it (ClientboundGameEventPacket.START_RAINING, STOP_RAINING, RAIN_LEVEL_CHANGE, THUNDER_LEVEL_CHANGE):
+    // 1 the rain begins, 2 it ends, 7 how hard it rains (0..1), 8 how hard it thunders, as values a client eases its own levels towards.
+    std::function<void(int event, float value)> weatherEvent;
+    // ClientboundUpdateMobEffectPacket and ClientboundRemoveMobEffectPacket, of the player's own entity: the effect's name without its namespace
+    // ("regeneration"), the ticks it has left, its amplifier (0 is level I), and whether it is ambient (the blue edge a beacon's has) and drawn in the HUD.
+    std::function<void(const std::string& effect, int durationTicks, int amplifier, bool ambient, bool showIcon)> effect;
+    std::function<void(const std::string& effect)> removeEffect;
+    // ClientboundLevelParticlesPacket: a burst of a named particle at a place, spread over a box round it, each one going somewhere within the speeds
+    // given, `count` of them (ParticleEngine.add: Level.addParticle is what the game's own handler calls with the packet's numbers).
+    std::function<void(const std::string& particle, double x, double y, double z, double sx, double sy, double sz, double vx, double vy, double vz, int count)> particles;
+    // ClientboundCommandSuggestionsPacket: the server's answer to command_suggestion, with the number that packet carried. `start` and `length` are the
+    // range of the command text (after the slash) the suggestions replace, and the texts are what may go there.
+    std::function<void(int id, int start, int length, const std::vector<std::string>& suggestions)> commandSuggestions;
     std::function<void(const std::string&)> disconnect;
 };
 
@@ -351,6 +367,10 @@ public:
     // from the registry_data packet of the configuration phase, in the order the server lists the biomes; this turns each name into the number of Falcon's own registry.
     void setBiomeResolver(std::function<std::uint16_t(std::string_view)> resolve) { biomeResolver_ = std::move(resolve); }
     void setParticleKinds(std::unordered_map<int, ParticleData> kinds) { particleKinds_ = std::move(kinds); }  // what each particle type carries (see particleDataOf)
+    // The names of the particle types by their number ("flame"), for a burst the server asks for: without them its packets could only be stepped over.
+    void setParticleNames(std::map<int, std::string> names) { particleNames_ = std::move(names); }
+    // The names of the status effects by their number ("regeneration"), from the game's mob_effect registry: what the effect packets carry is a number.
+    void setEffectNames(std::vector<std::string> names) { effectNames_ = std::move(names); }
     void setSoundNames(std::vector<std::string> names) { soundNames_ = std::move(names); }  // by the number the game gives each sound event
     // The chunk radius the server said it keeps round the player (ClientboundSetChunkCacheRadiusPacket, 0 before it has said):
     // how far the chunks it sends will reach. The loading screen needs it, since the chunks beyond it are never coming.
@@ -418,6 +438,9 @@ public:
     void sendPlayerLoaded();
     void sendChat(const std::string& text);
     void sendCommand(const std::string& textWithoutSlash);
+    // ServerboundCommandSuggestionPacket (15): ask the server to complete the command text being typed (without its slash). The answer comes back under
+    // the same number; a server that does not answer is not waited for (the client's own completion is shown until then).
+    void sendCommandSuggestion(int id, const std::string& textWithoutSlash);
     void sendRespawn();
     void sendHeldSlot(int slot);
     void sendDig(int action, int x, int y, int z, int face);  // kActionStartDestroy, kActionAbortDestroy or kActionStopDestroy
@@ -531,6 +554,12 @@ private:
     std::map<Uuid, TabEntry> tab_;
     std::map<std::string, TeamInfo> teams_;
     std::unordered_map<int, ParticleData> particleKinds_;
+    std::map<int, std::string> particleNames_;  // the name of each particle type of the game's registry, by its number
+    std::vector<std::string> effectNames_;      // the name of each status effect, by its number (minecraft:mob_effect)
+    // 26.3 keeps the day in a world clock of its own (minecraft:overworld, and the End's), and set_time gives every clock the server has: the one the day
+    // of this world comes from is found by its name in the registry the server sent, and -1 (a server that sent none) falls back to the first it lists.
+    std::vector<std::string> worldClockNames_;
+    int overworldClock_ = -1;
     std::vector<std::uint16_t> biomeIds_;  // the server's biome numbers, as Falcon's (see setBiomeResolver)
     std::function<std::uint16_t(std::string_view)> biomeResolver_;
     std::string dimension_;                      // the dimension the player is in (its name), to tell a respawn that changes the world from one that does not

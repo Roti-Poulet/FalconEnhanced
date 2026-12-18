@@ -24,7 +24,7 @@ struct TitleScreenOptions {
     std::optional<std::string> splash;
     bool fadeIn = false;         // true on the first screen shown after launch
     bool easterEggLogo = false;  // 1-in-10000 "Minceraft" logo
-    std::string versionText = "Minecraft 26.3";
+    std::string versionText = "Minecraft 26.4";
 };
 
 // The Java Edition main menu.

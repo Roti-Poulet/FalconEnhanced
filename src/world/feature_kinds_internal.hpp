@@ -108,6 +108,17 @@ bool placeLake(Context& context, const nlohmann::json& config, int x, int y, int
 bool placeIceberg(Context& context, const nlohmann::json& config, int x, int y, int z);
 // feature_sculk.cpp
 bool placeSculkPatch(Context& context, const nlohmann::json& config, int x, int y, int z);
+// feature_extra.cpp: the small one-off Overworld features (the vines, the blue ice under a frozen ocean, the ice spike,
+// the magma under a seafloor, the fallen trees)
+bool placeVines(Context& context, int x, int y, int z);
+bool placeBlueIce(Context& context, int x, int y, int z);
+bool placeIceSpike(Context& context, const nlohmann::json& config, int x, int y, int z);
+bool placeUnderwaterMagma(Context& context, const nlohmann::json& config, int x, int y, int z);
+bool placeFallenTree(Context& context, const nlohmann::json& config, int x, int y, int z);
+// feature_structure.cpp: the features that are the game's own structure templates (the fossils, the desert well through
+// the `template` feature type).
+bool placeFossil(Context& context, const nlohmann::json& config, int x, int y, int z);
+bool placeTemplateFeature(Context& context, const nlohmann::json& config, int x, int y, int z);
 
 }  // namespace features
 }  // namespace falcon

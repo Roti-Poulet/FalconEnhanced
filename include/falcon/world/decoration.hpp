@@ -24,21 +24,31 @@ class Decorator {
 public:
     // `dataRoot` is the folder that holds data/minecraft/worldgen (empty: taken from the generator).
     Decorator(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::int64_t seed, std::filesystem::path dataRoot = {});
+    ~Decorator();
+    Decorator(const Decorator&) = delete;
+    Decorator& operator=(const Decorator&) = delete;
 
     // What a biome grows, for the far levels of detail: how many trees a chunk of it has, the kind of the commonest
     // (0 none, 1 oak, 2 birch, 3 spruce, 4 acacia, 5 jungle, 6 cherry, 7 dark oak) and how tall such a tree usually is.
     [[nodiscard]] worldgen::LodTrees treeFacts(worldgen::BiomeId biome) const;
 
-    // Decorates a freshly generated chunk (before it is shared with other threads).
+    // Decorates a freshly generated chunk, the old one-chunk way (nine passes, keeping what lands here; see
+    // world/features.hpp). The client finishes its chunks through world/proto_window.hpp instead.
     void decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras) const;
 
-    // The feature table, for the probe tool (null when the game's data was not there).
+    // The buildings (the structures), on a chunk whose plants are already there: the last step of finishing a chunk, and the
+    // one that runs on the chunk it belongs to (a pyramid clears the grass and trees where it stands).
+    void build(Chunk& chunk, int chunkX, int chunkZ) const;
+
+    // The feature table, for the probe tool and the window (null when the game's data was not there).
     [[nodiscard]] const Features* features() const { return features_.get(); }
+    [[nodiscard]] std::shared_ptr<const Features> featureTable() const { return features_; }
 
 private:
     const worldgen::OverworldGenerator& generator_;
     const BlockRegistry& registry_;
     std::int64_t seed_;
+    int beardToken_ = 0;                // the generator's beardifier hook for these buildings (cleared with us)
     Structures structures_;              // the buildings on the ground (after the plants, so they clear them)
     std::shared_ptr<const Features> features_;
 };

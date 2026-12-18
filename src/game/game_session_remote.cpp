@@ -172,6 +172,51 @@ std::vector<std::string> soundEventNames(const std::filesystem::path& dataRoot) 
     return names;
 }
 
+// The names of the status effects by their number (registries.json, minecraft:mob_effect), without the namespace: the effect packets carry a number, and the
+// session keeps its effects by name ("regeneration").
+std::vector<std::string> effectNameList(const std::filesystem::path& dataRoot) {
+    std::vector<std::string> names;
+    std::ifstream in(dataRoot / "registries.json", std::ios::binary);
+    if (!in) return names;
+    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
+    if (!doc.is_object()) return names;
+    const auto registry = doc.find("minecraft:mob_effect");
+    if (registry == doc.end()) return names;
+    const auto entries = registry->find("entries");
+    if (entries == registry->end()) return names;
+    for (auto it = entries->begin(); it != entries->end(); ++it) {
+        const int id = it.value().value("protocol_id", -1);
+        if (id < 0 || id > 1000) continue;
+        if (names.size() <= static_cast<std::size_t>(id)) names.resize(static_cast<std::size_t>(id) + 1);
+        std::string name = it.key();
+        if (name.compare(0, 10, "minecraft:") == 0) name.erase(0, 10);
+        names[static_cast<std::size_t>(id)] = std::move(name);
+    }
+    return names;
+}
+
+// The names of the particle types by their number (registries.json, minecraft:particle_type), without the namespace: what a level_particles packet names
+// by a number, and what the particle engine knows a burst by ("flame").
+std::map<int, std::string> particleNameList(const std::filesystem::path& dataRoot) {
+    std::map<int, std::string> names;
+    std::ifstream in(dataRoot / "registries.json", std::ios::binary);
+    if (!in) return names;
+    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
+    if (!doc.is_object()) return names;
+    const auto registry = doc.find("minecraft:particle_type");
+    if (registry == doc.end()) return names;
+    const auto entries = registry->find("entries");
+    if (entries == registry->end()) return names;
+    for (const auto& [name, entry] : entries->items()) {
+        const int id = entry.value("protocol_id", -1);
+        if (id < 0) continue;
+        std::string bare = name;
+        if (bare.compare(0, 10, "minecraft:") == 0) bare.erase(0, 10);
+        names[id] = std::move(bare);
+    }
+    return names;
+}
+
 // What each particle type of the game's registry carries after its number (needed to step over the particles in entity data).
 std::unordered_map<int, net::ParticleData> particleKinds(const std::filesystem::path& dataRoot) {
     std::unordered_map<int, net::ParticleData> kinds;
@@ -293,6 +338,24 @@ void GameSession::refreshClientInformation() {
 
 const char* GameSession::remoteConnectStatus() const { return remote_ ? remote_->connectStatusKey() : ""; }
 
+// ServerboundCommandSuggestionPacket: what the chat is typing, for the server to complete. Nothing is asked of a world of this computer: the command tree
+// it holds is complete on its own.
+void GameSession::requestCommandSuggestions(const std::string& textWithoutSlash) {
+    if (!remote_ || !remote_->inPlay()) return;
+    remote_->sendCommandSuggestion(++commandSuggestionId_, textWithoutSlash);
+}
+
+// The newest answer the server gave, once. `start` and `length` are the range of the command text (after its slash) the list replaces.
+bool GameSession::takeCommandSuggestions(int& start, int& length, std::vector<std::string>& list) {
+    if (!commandSuggestions_.ready) return false;
+    commandSuggestions_.ready = false;
+    start = commandSuggestions_.start;
+    length = commandSuggestions_.length;
+    list = std::move(commandSuggestions_.list);
+    commandSuggestions_.list.clear();
+    return true;
+}
+
 bool GameSession::connectRemote(const std::string& host, int port, const std::string& username, std::string& error) {
     remote_ = std::make_unique<net::MultiplayerClient>(*registry_);
     remote_->setClientInformation(clientInformationFromOptions());
@@ -338,6 +401,8 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     });
     remote_->setComponentIds(componentIds(dataRoot_));
     remote_->setParticleKinds(particleKinds(dataRoot_));
+    remote_->setParticleNames(particleNameList(dataRoot_));
+    remote_->setEffectNames(effectNameList(dataRoot_));
     remote_->setSoundNames(soundEventNames(dataRoot_));
     menuTypeNames_ = menuTypeNameList(dataRoot_);
     physics_.reset();  // the server runs the world: no falling blocks, fire, redstone or random ticks of ours on its chunks
@@ -604,6 +669,67 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     };
     // ClientboundSetActionBarTextPacket: the one line above the hotbar, which is Gui.setOverlayMessage, so a chat's overlay message and this packet write the same line.
     h.actionBar = [this](const StyledText& text) { overlays_.showActionBar(text); };
+    // ClientboundSetTimePacket: the server's day clock. The world of a server draws nothing by its own clock (tickTime does not run there), so this is the
+    // whole of the day and night it sees, and the rate is what the server's doDaylightCycle rule leaves it at.
+    h.time = [this](long long gameTime, long long dayTime, float rate) {
+        gameTime_ = gameTime;
+        dayTime_ = dayTime;
+        // The rate is the server's own (/time rate, and 0 while doDaylightCycle is off): the day is advanced locally by it between the packets, so the sky moves
+        // every tick rather than once a second when the server says where the clock stands.
+        timeRate_ = rate > 0.0f ? static_cast<double>(rate) : 1.0;
+        timePaused_ = rate <= 0.0f;
+        if (netLogging()) log::line("net: the server's clock: day time %lld (day %lld), rate %.2f\n", dayTime, dayTime / 24000, static_cast<double>(rate));
+    };
+    // ClientboundGameEventPacket: the rain begins or ends, and the levels it is drawn at (ClientLevel keeps both, easing its own copies towards the server's).
+    h.weatherEvent = [this](int event, float value) {
+        switch (event) {
+            case 1: weather_.raining = true; break;   // START_RAINING
+            case 2: weather_.raining = false; break;  // STOP_RAINING
+            case 7: weather_.rainLevel = std::clamp(value, 0.0f, 1.0f); break;    // RAIN_LEVEL_CHANGE
+            case 8: weather_.thunderLevel = std::clamp(value, 0.0f, 1.0f); break;  // THUNDER_LEVEL_CHANGE
+            default: break;
+        }
+        if (event == 7 || event == 8) weather_.thundering = weather_.thunderLevel > 0.0f;
+        if (netLogging()) log::line("net: the weather event %d, value %.2f (%s, rain %.2f, thunder %.2f)\n", event, static_cast<double>(value),
+                                    weather_.raining ? "raining" : "clear", static_cast<double>(weather_.rainLevel), static_cast<double>(weather_.thunderLevel));
+    };
+    // ClientboundUpdateMobEffectPacket / ClientboundRemoveMobEffectPacket: on a server the player's effects are the server's, so they arrive here instead of
+    // from a bottle. The name comes from the game's mob_effect registry (the packet carries its number).
+    h.effect = [this](const std::string& effect, int durationTicks, int amplifier, bool ambient, bool showIcon) {
+        if (netLogging()) log::line("net: the effect %s, level %d, for %d ticks\n", effect.c_str(), amplifier + 1, durationTicks);
+        addEffect(effect, durationTicks, amplifier, showIcon, ambient);
+    };
+    h.removeEffect = [this](const std::string& effect) {
+        if (netLogging()) log::line("net: the effect %s ended\n", effect.c_str());
+        removeEffect(effect);
+    };
+    // ClientboundCommandSuggestionsPacket: kept for the chat, which asks again as the text changes and takes the newest answer (the game's ChatScreen does
+    // the same through its pending suggestions).
+    h.commandSuggestions = [this](int id, int start, int length, const std::vector<std::string>& suggestions) {
+        if (id != commandSuggestionId_) return;  // (an answer to text that has already been typed past: the newest question is the one that counts)
+        commandSuggestions_.ready = true;
+        commandSuggestions_.id = id;
+        commandSuggestions_.start = start;
+        commandSuggestions_.length = length;
+        commandSuggestions_.list = suggestions;
+        if (netLogging()) {
+            std::string names;
+            for (const std::string& name : suggestions) names += (names.empty() ? "" : ", ") + name;
+            log::line("net: the server completes %d..%d with %zu: %s\n", start, start + length, suggestions.size(), names.c_str());
+        }
+    };
+    // ClientboundLevelParticlesPacket: the game's Level.addParticle for every particle of the burst, which is ParticleSystem::spawn here. The box the server
+    // gives is the spread of each one and the speed the furthest it may go; the count is how many. The game drops a burst over the option's limit.
+    h.particles = [this](const std::string& particle, double x, double y, double z, double sx, double sy, double sz, double vx, double vy, double vz, int count) {
+        if (count <= 0) return;
+        const int cap = services_.options.particles == ParticleStatus::All ? 16384 : services_.options.particles == ParticleStatus::Decreased ? 1024 : 0;
+        if (cap == 0) return;
+        if (netLogging()) log::line("net: %d particles of %s at %.2f %.2f %.2f\n", count, particle.c_str(), x, y, z);
+        const int n = std::min(count, 1024);  // (a server that asks for more is stopped here, not by the pool: the game's own limiter is in the same spirit)
+        const float spread = static_cast<float>(std::max({sx, sy, sz}));
+        const float speed = static_cast<float>(std::max({vx, vy, vz}));
+        particles_.spawn(particle, x, y, z, 0.0, 0.0, 0.0, n, spread, speed, 1.0f, 0.0f, std::array<float, 3>{1.0f, 1.0f, 1.0f}, false);
+    };
     h.disconnect = [this](const std::string& why) {
         falcon::log::line("left the server: %s\n", why.c_str());
         addChatMessage("\xC2\xA7" "cDisconnected: " + why);

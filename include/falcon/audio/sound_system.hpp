@@ -7,6 +7,7 @@
 #include "falcon/game/game_options.hpp"
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <random>
@@ -32,6 +33,10 @@ public:
     // volume (before the sound entry's own volume). Returns the voice id, 0 if silent/unknown.
     std::uint64_t play(const std::string& event, SoundSource source, float volume = 1.0f,
                        float pitch = 1.0f);
+
+    // /stopsound: stops every voice this system started of that event ("" for any) and of that category ("" for any), and returns how
+    // many it stopped. What is playing is remembered for the last few hundred voices, which is as long as a one-shot sound lasts.
+    int stopWhere(const std::string& event, const std::string& sourceName);
 
     // AbstractWidget.playButtonClickSound: SimpleSoundInstance.forUI(ui.button.click, 1.0F),
     // which has the default UI volume of 0.25.
@@ -75,6 +80,14 @@ private:
 
     std::string musicTrack_;
     float musicEntryVolume_ = 1.0f;
+
+    // What /stopsound may stop (see stopWhere): the voice, the event it plays and its category, oldest first.
+    struct PlayedVoice {
+        std::uint64_t id = 0;
+        std::string event;
+        SoundSource source = SoundSource::Master;
+    };
+    std::deque<PlayedVoice> played_;
 
     std::uint64_t previewId_ = 0;
     SoundSource previewSource_ = SoundSource::Master;
