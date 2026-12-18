@@ -1,7 +1,6 @@
 #include "falcon/game/game_session.hpp"
 #include "falcon/util/log.hpp"
 #include "game_session_internal.hpp"
-
 #include "falcon/game/block_placement.hpp"
 #include "falcon/world/block_outlines.hpp"
 #include "falcon/world/data_packs.hpp"
@@ -12,6 +11,7 @@
 #include "falcon/platform/memory.hpp"
 #include "falcon/platform/sampling_profiler.hpp"
 #include "falcon/util/text_util.hpp"
+#include "falcon/world/light.hpp"
 #include "falcon/world/recipes.hpp"
 #include "falcon/world/water_fog.hpp"
 #include "falcon/worldgen/underground.hpp"
@@ -175,7 +175,7 @@ std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const std::fil
     // After the terrain and its surface: the game's caves and canyons, and the ores (see worldgen/underground.hpp).
     auto underground = std::make_shared<const worldgen::Underground>(registry, info.seed);
     const worldgen::OverworldGenerator* self = generator.get();
-    generator->setChunkStage([underground, self](std::vector<Block>& blocks, int chunkX, int chunkZ) { underground->apply(blocks, chunkX, chunkZ, *self); });
+    generator->setChunkStage([underground, self](std::vector<Block>& blocks, int chunkX, int chunkZ, worldgen::Aquifer& aquifer) { underground->apply(blocks, chunkX, chunkZ, *self, aquifer); });
     return generator;
 }
 
@@ -311,6 +311,11 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 // the mods are told here, from the client, as the game tells its own listeners.
                 host.exploded = [this](double x, double y, double z, float power, int blocks) {
                     if (wasm::ModHost* wasmHost = wasmMods()) wasmHost->exploded(x, y, z, power, blocks);
+                    // A bang is a vibration of the loudest frequency: a sculk sensor eight blocks off hears it.
+                    if (redstone_) {
+                        redstone_->vibrate(static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)), static_cast<int>(std::floor(z)),
+                                           vibration::explode);
+                    }
                 };
                 physics_ = std::make_unique<BlockPhysics>(renderer_.level(), behaviours_, itemEntities_, std::move(host), static_cast<std::uint32_t>(rng_()));
                 Redstone::Host redstone;
@@ -323,21 +328,44 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 redstone.primeTnt = [this](int x, int y, int z) {
                     if (physics_) physics_->primeTnt(x, y, z);
                 };
+                // TrappedChestBlock.ownSignal: a trapped chest gives the number of things that have its window open, and this world's own
+                // windows are the only ones it knows of (a server sends the count with the block entity's data, which is not read here).
+                redstone.containerOpeners = [this](int x, int y, int z) {
+                    if (!openStoragePos_) return 0;
+                    return *openStoragePos_ == std::array<int, 3>{x, y, z} ? 1 : 0;
+                };
                 redstone.dispense = [this](int x, int y, int z) { dispenseFrom(x, y, z); };
                 // CrafterBlock.tick (the four-tick tick a pulse schedules): the grid is crafted and what it makes is thrown out in front.
                 redstone.craft = [this](int x, int y, int z) { craftFrom(x, y, z); };
-                // LecternBlockEntity.getRedstoneSignal: what a comparator behind the lectern reads (the page the book is open at), and
-                // nothing else: a wire or a repeater beside it is not powered, as in the game.
+                // AbstractContainerMenu.getRedstoneSignalFromBlockEntity: what a comparator behind a block entity reads -- a
+                // container's fill (a slot holding anything is worth at least one fifteenth of the signal, all of them full the whole
+                // of it) or a lectern's page -- and nothing else: a wire or a repeater beside a chest is not powered by it.
                 redstone.analogSignal = [this](int x, int y, int z) {
                     const Block block = renderer_.level().block(x, y, z);
-                    if (registry_->type(block).name != "lectern") return 0;
                     const BlockStorage* storage = storages_.find({x, y, z});
-                    if (storage == nullptr || storage->kind != StorageKind::Lectern) return 0;
+                    // CopperBulbBlock.getAnalogOutputSignal: fifteen while the bulb is lit, and it has no block entity of its own.
+                    if (registry_->type(block).name.find("copper_bulb") != std::string::npos) return registry_->get(block, "lit") == "true" ? 15 : 0;
+                    if (storage == nullptr) return 0;
                     // (the items of a storage are only reachable through SimpleContainer's non-const item(): nothing is written here)
-                    SimpleContainer& shelf = const_cast<SimpleContainer&>(storage->items);
-                    const ItemStack& book = shelf.item(0);
-                    if (book.isEmpty()) return 0;
-                    return lecternSignal(storage->lectern.page, lecternPageCount(book.book));
+                    SimpleContainer& items = const_cast<SimpleContainer&>(storage->items);
+                    if (registry_->type(block).name == "lectern" || storage->kind == StorageKind::Lectern) {
+                        // LecternBlockEntity.getRedstoneSignal: the page the book is open at, and only that.
+                        const ItemStack& book = items.item(0);
+                        if (book.isEmpty()) return 0;
+                        return lecternSignal(storage->lectern.page, lecternPageCount(book.book));
+                    }
+                    const int slots = items.size();
+                    if (slots <= 0) return 0;
+                    float fill = 0.0f;
+                    int holding = 0;
+                    for (int i = 0; i < slots; ++i) {
+                        const ItemStack& stack = items.item(i);
+                        if (stack.isEmpty()) continue;
+                        fill += static_cast<float>(stack.count) / static_cast<float>(std::min(64, std::max(1, stack.maxStackSize())));
+                        ++holding;
+                    }
+                    fill /= static_cast<float>(slots);
+                    return static_cast<int>(std::floor(fill * 14.0f)) + (holding > 0 ? 1 : 0);
                 };
                 redstone.entityInside = [this](const Aabb& box, bool items) {
                     if (info_.gameType != 3 && player_.boundingBox().intersects(box)) return true;
@@ -347,6 +375,41 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                         }
                     }
                     return false;
+                };
+                // BasePressurePlateBlock.getEntityCount, for a weighted pressure plate: every entity in the box but a spectator (the client's
+                // own are the player, the mobs and the items lying about; arrows and boats do not count here).
+                redstone.entityCount = [this](const Aabb& box) {
+                    int count = 0;
+                    if (info_.gameType != 3 && player_.boundingBox().intersects(box)) ++count;
+                    for (const ItemEntity& e : itemEntities_.items()) {
+                        if (!e.stack.isEmpty() && e.box().intersects(box)) ++count;
+                    }
+                    if (mobSim_ != nullptr) {
+                        for (const Mob& m : mobSim_->mobs()) {
+                            if (!m.dead() && m.box().intersects(box)) ++count;
+                        }
+                    }
+                    return count;
+                };
+                // DaylightDetectorBlock.updateSignalStrength's two readings: the sky light of the block (Level.getBrightness(SKY, pos)) and
+                // how many of its levels the night has taken away (Level.getSkyDarken, which is 15 less the sky light level of the day), plus
+                // the sun's angle in degrees (EnvironmentAttributes.SUN_ANGLE, 0 at noon, 180 at midnight, turning the way the sun does).
+                redstone.sky = [this](int x, int y, int z) {
+                    Redstone::SkyState out;
+                    if (dimension_ != 0) return out;  // (a dimension with no sky light builds no daylight detector ticker: 0 is never touched)
+                    const Chunk* chunk = renderer_.level().chunk({chunkOf(x), chunkOf(z)});
+                    if (chunk == nullptr || !chunk->light) {
+                        out.light = 0;
+                        return out;
+                    }
+                    out.light = chunk->light->skyAt(x & 15, y, z & 15);
+                    const double ticks = static_cast<double>(dayTime_);
+                    const daycycle::Sky over = timeline_ ? timeline_->sky(ticks) : daycycle::sky(ticks);
+                    out.darken = static_cast<int>(std::lround(over.darkSteps));
+                    double angle = std::atan2(-static_cast<double>(over.sunDir[0]), static_cast<double>(over.sunDir[1]));
+                    if (angle < 0.0) angle += 6.283185307179586;
+                    out.sunAngle = angle * 180.0 / 3.14159265358979323846;
+                    return out;
                 };
                 redstone_ = std::make_unique<Redstone>(renderer_.level(), std::move(redstone), static_cast<std::uint32_t>(rng_()));
                 if (const char* speed = std::getenv("FALCON_RANDOM_TICK_SPEED")) physics_->setRandomTickSpeed(std::atoi(speed));  // (tests: lava starts fires in seconds)
@@ -396,6 +459,13 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
             mobHost.hurtPlayer = [this](float amount, double fromX, double fromZ, float knockback) { mobHitsPlayer(amount, fromX, fromZ, knockback); };
             mobHost.explode = [this](double x, double y, double z, float power) {
                 if (physics_) physics_->explode(x, y, z, power);
+            };
+            // TargetBlock.onProjectileHit: an arrow (or a fireball) of the world's own came to a block, and a target block among them answers
+            // it with the signal its twenty (an arrow) or eight ticks hold.
+            mobHost.projectileHitBlock = [this](int x, int y, int z, int face, double hitX, double hitY, double hitZ, bool arrow) {
+                if (redstone_ && registry_ && registry_->type(renderer_.level().block(x, y, z)).name == "target") {
+                    redstone_->projectileHit(x, y, z, hitX, hitY, hitZ, face, arrow);
+                }
             };
             mobHost.dropItem = [this](ItemStack stack, double x, double y, double z) {
                 if (!gameRuleOn("mob_drops")) return;
@@ -471,6 +541,11 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     lavaFluids_.setFizz([this](int fx, int fy, int fz) { fizzAt(fx, fy, fz); });
     dims_[0].generator = overworld_;
     dims_[0].decorator = renderer_.decoratorPtr();
+    if (dims_[0].decorator) {  // (the window the Overworld's chunks are finished through: see DimensionState::features)
+        dims_[0].features = dims_[0].decorator->featureTable();
+        const std::shared_ptr<const Decorator> decorator = dims_[0].decorator;
+        dims_[0].build = [decorator](Chunk& chunk, int cx, int cz) { decorator->build(chunk, cx, cz); };
+    }
     dims_[0].edits = edits_;
     dims_[0].visited = true;
     if (info_.madeByFalcon) loadSave();
@@ -897,7 +972,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
 
     if (static const bool camLog = std::getenv("FALCON_CAM_LOG") != nullptr; camLog && ready_) {  // (a test aid: where the camera is each frame, and how far into the tick)
         const Camera cam = camera();  // (the camera itself: what the frame is drawn from, interpolation included)
-        falcon::log::line("cam %.5f %.5f %.5f %.3f %.4f\n", cam.x, cam.y, cam.z, partialTick_, dt);
+        falcon::log::line("cam %.5f %.5f %.5f %.3f %.4f fov %.4f\n", cam.x, cam.y, cam.z, partialTick_, dt, fovModifier_);  // (the last: the zoom, 1 is none)
     }
     pumpRemote();  // what a server sent since the last frame
     pumpSkins();
@@ -928,7 +1003,10 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         }
         // The zoom key (Falcon Extras), held: the view narrows to zoomFactor_. A pinned camera takes no ticks, where the
         // FOV would ease in, so there the narrow view is set at once (a test aid, like FALCON_TEST_ZOOM above).
-        zoomKeyHeld_ = !usingSpyglass_ && ready_ && perspective_ == 0 && info_.gameType != 3 && !dead_ && isDown("key.zoom");
+        // `active` is what the client says about the keyboard: it is false the moment any screen is over the world (the
+        // inventory, the chat, a menu), so the zoom key only zooms while the player is looking at the world itself -- the
+        // chat box takes every key it is given, and a name typed into it must not pull the view in behind it.
+        zoomKeyHeld_ = active && !usingSpyglass_ && ready_ && perspective_ == 0 && info_.gameType != 3 && !dead_ && isDown("key.zoom");
         if (pinnedPose_ && zoomKeyHeld_) fovModifier_ = fovModifierO_ = zoomFactor_;
         const bool zoom = (usingSpyglass_ || zoomKeyHeld_) && ready_ && perspective_ == 0 && info_.gameType != 3 && !remote_ && !noZoomChunks;
         const float yaw = static_cast<float>(player_.yaw) * pi / 180.0f;
@@ -1336,6 +1414,10 @@ void GameSession::onScroll(double dy) {
 }
 
 void GameSession::addChatMessage(const std::string& text) {
+    // FALCON_CHAT_LOG=1: every line the chat is given, in the log. A scripted run is captured rather than read, and a command's answer is
+    // in the chat and nowhere else (the same aid FALCON_SOUND_LOG gives the sounds).
+    static const bool logLines = std::getenv("FALCON_CHAT_LOG") != nullptr;
+    if (logLines) falcon::log::line("chat %s\n", text.c_str());
     if (chatFont_ != nullptr) chat_.addMessage(text, *chatFont_, services_.options);
 }
 

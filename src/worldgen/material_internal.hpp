@@ -30,6 +30,20 @@ struct RuleNode {
     Block block = Block::Air;
 };
 
+// The rule tree as one flat program (built by the compiler, run by Impl::run). The game's tree is a sequence of
+// sequences of conditions four or five levels deep and it is walked for every block of every column - 386,000
+// recursive apply() calls a chunk, most of them for a sequence that just goes on to its next child. Inlined into one
+// array the same walk is a loop: a Test that jumps over the block of a rule whose condition does not hold, and a
+// Return where the tree picks a block. The order the conditions are tried in does not change.
+enum class StepKind : std::uint8_t { Test, Return, Bandlands, OreVein };
+struct RuleStep {
+    StepKind kind = StepKind::Test;
+    std::int32_t cond = 0;     // Test: the condition to try
+    std::int32_t target = 0;   // Test: the step to go on at when it does not hold
+    Block block = Block::Air;  // Return: the block the tree picks here
+    std::int32_t ore = 0;      // OreVein: vein index
+};
+
 enum class CondKind : std::uint8_t { Biome, StoneDepth, YAbove, Water, VerticalGradient, NoiseThreshold, Not, Steep, Hole, AbovePreliminarySurface, Temperature };
 struct CondNode {
     CondKind kind = CondKind::Steep;
@@ -111,6 +125,7 @@ struct MaterialSystem::Impl {
     std::vector<OreVein> veins;
     std::vector<VolumeSlot> volumeSlots;  // unique density functions evaluated over (part of) the chunk volume
     std::int32_t rootRule = -1;
+    std::vector<RuleStep> program;        // the rule tree flattened (see RuleStep): what buildSurface runs
 
     // ---- per-column / per-block evaluation context
     struct Ctx {
@@ -219,26 +234,57 @@ struct MaterialSystem::Impl {
         return v.filler;
     }
 
-    [[nodiscard]] Block apply(std::int32_t ri, Ctx& c) const {
-        const RuleNode& r = rules[static_cast<std::size_t>(ri)];
-        switch (r.kind) {
-            case RuleKind::Sequence: {
-                const std::int32_t* kids = &childIndex[static_cast<std::size_t>(r.a)];
-                for (std::int32_t i = 0; i < r.b; ++i) {
-                    const Block b = apply(kids[i], c);
-                    if (b != kNone) return b;
+    // One pass over the flattened rule tree for one block: what a recursion over the tree would do, without the recursion.
+    [[nodiscard]] Block run(Ctx& c) const {
+        const RuleStep* const steps = program.data();
+        const std::size_t n = program.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const RuleStep& s = steps[i];
+            switch (s.kind) {
+                case StepKind::Test:
+                    if (!test(s.cond, c)) i = static_cast<std::size_t>(s.target) - 1u;  // (the loop's own ++i lands on target)
+                    break;
+                case StepKind::Return: return s.block;
+                case StepKind::Bandlands: return bandAt(c.x, c.y, c.z);
+                case StepKind::OreVein: {
+                    const Block b = applyOre(veins[static_cast<std::size_t>(s.ore)], c);
+                    if (b != kNone) return b;  // (an ore vein outside its y range returns kNone: the sequence goes on)
+                    break;
                 }
-                return kNone;
             }
-            case RuleKind::Condition: return test(r.a, c) ? apply(r.b, c) : kNone;
-            case RuleKind::BlockResult: return r.block;
-            case RuleKind::Bandlands: return bandAt(c.x, c.y, c.z);
-            case RuleKind::OreVein: return applyOre(veins[static_cast<std::size_t>(r.a)], c);
         }
         return kNone;
     }
 
     // ---- block access helpers over the dense chunk array
+    // The highest y at which a step of the program can still place a block in a column whose block is below the
+    // preliminary surface. Every rule above that line is either false down here (above_preliminary_surface, and with it
+    // the whole hundred-step surface tree), out of the chunk (a biome condition whose biomes this chunk cannot see), or
+    // above its own y range (a vertical_gradient is false at and above its false_at anchor, and an ore vein only exists
+    // between its two y). Blocks above the answer keep what the noise fill gave them and the walk is skipped for them:
+    // in the Overworld that is every block between the top of the copper vein and the terrain, a quarter of a column.
+    [[nodiscard]] int deepRuleBound(const Workspace::Impl& w) const {
+        constexpr int kUnreachable = std::numeric_limits<int>::min();
+        const std::size_t n = program.size();
+        int bound = kUnreachable;
+        for (std::size_t s = 0; s < n; ++s) {
+            const RuleStep& step = program[s];
+            if (step.kind == StepKind::Test) continue;  // (a test places nothing; it guards what follows it)
+            const int own = step.kind == StepKind::OreVein ? veins[static_cast<std::size_t>(step.ore)].yHi : std::numeric_limits<int>::max();
+            int reach = std::numeric_limits<int>::max();  // the highest y this step can fire at
+            for (std::size_t i = 0; i < s && reach != kUnreachable; ++i) {
+                const RuleStep& guard = program[i];
+                if (guard.kind != StepKind::Test || static_cast<std::size_t>(guard.target) <= s) continue;  // (it jumps over s only when it fails)
+                const CondNode& c = conds[static_cast<std::size_t>(guard.cond)];
+                if (c.kind == CondKind::AbovePreliminarySurface) reach = kUnreachable;                     // (false below the surface: not this walk)
+                else if (c.kind == CondKind::Biome && !w.condPossible[static_cast<std::size_t>(guard.cond)]) reach = kUnreachable;
+                else if (c.kind == CondKind::VerticalGradient) reach = std::min(reach, c.i1 - 1);          // (false at and above false_at_and_above)
+            }
+            if (reach == kUnreachable) continue;
+            bound = std::max(bound, std::min(reach, own));
+        }
+        return bound;
+    }
     [[nodiscard]] bool isAirAt(const SurfaceTarget& t, int lx, int lz, int y) const {
         if (y < minY || y >= minY + height) return true;  // outside the chunk: void air
         return facts->isAir(t.blocks[static_cast<std::size_t>(y - minY) + static_cast<std::size_t>(height) * (static_cast<std::size_t>(lx) + 16u * static_cast<std::size_t>(lz))]);

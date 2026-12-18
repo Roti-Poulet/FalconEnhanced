@@ -491,7 +491,7 @@ FakeMojang buildMojang(FakeHttp& http, const std::string& version) {
         for (const std::string& name : GameFiles::dataTableFiles()) tables.emplace_back(name, "{\"table\":\"" + name + "\"}");
         tables.emplace_back("evil.txt", "x");
         m.tablesZip = makeZip(tables);
-        m.tables = {"https://tables.test/falcon-data-26.3.zip", sha256Hex(m.tablesZip), m.tablesZip.size()};
+        m.tables = {"https://tables.test/falcon-data-26.4.zip", sha256Hex(m.tablesZip), m.tablesZip.size()};
         http.on("GET", m.tables.url, {FakeHttp::reply(200, m.tablesZip)});
     }
     http.on("GET", "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json", {FakeHttp::reply(200, m.manifest)});
@@ -504,9 +504,9 @@ FakeMojang buildMojang(FakeHttp& http, const std::string& version) {
 
 void test_game_file_parsing() {
     FakeHttp http;
-    const FakeMojang m = buildMojang(http, "26.3");
-    CHECK(GameFiles::findVersionUrl(m.manifest, "26.3").ok() && *GameFiles::findVersionUrl(m.manifest, "26.3") == "https://piston-meta.mojang.com/v1/packages/version.json");
-    CHECK(GameFiles::findVersionUrl(m.manifest, "9.9").error.code == "no_version" && !GameFiles::findVersionUrl("nonsense", "26.3").ok());
+    const FakeMojang m = buildMojang(http, "26.4");
+    CHECK(GameFiles::findVersionUrl(m.manifest, "26.4").ok() && *GameFiles::findVersionUrl(m.manifest, "26.4") == "https://piston-meta.mojang.com/v1/packages/version.json");
+    CHECK(GameFiles::findVersionUrl(m.manifest, "9.9").error.code == "no_version" && !GameFiles::findVersionUrl("nonsense", "26.4").ok());
     const auto info = GameFiles::parseVersionJson(m.versionJson);
     CHECK(info.ok() && info->clientSha1 == m.jarSha && info->assetIndexId == "30" && info->clientSize == m.jar.size());
     CHECK(!GameFiles::parseVersionJson(R"({"id":"x"})").ok() && !GameFiles::parseVersionJson(R"({"downloads":{"client":{"url":"http://x","sha1":"1"}}})").ok());
@@ -519,7 +519,7 @@ void test_game_file_parsing() {
 
 void test_game_file_install() {
     FakeHttp http;
-    const FakeMojang m = buildMojang(http, "26.3");
+    const FakeMojang m = buildMojang(http, "26.4");
     const fs::path root = freshFolder("install");
     GameFiles files(http, root, m.tables);
     std::atomic<bool> cancel{false};
@@ -529,11 +529,11 @@ void test_game_file_install() {
         std::lock_guard<std::mutex> lock(phasesMutex);
         if (phases.empty() || phases.back() != p.phase) phases.push_back(p.phase);
     };
-    CHECK(!files.isInstalled("26.3"));
-    const auto result = files.install("26.3", progress, cancel);
+    CHECK(!files.isInstalled("26.4"));
+    const auto result = files.install("26.4", progress, cancel);
     CHECK(result.ok());
     if (!result.ok()) std::fprintf(stderr, "  install said: %s\n", result.error.message.c_str());
-    const fs::path dir = files.versionDir("26.3");
+    const fs::path dir = files.versionDir("26.4");
     std::string text;
     CHECK(readFile(dir / "assets/minecraft/textures/block/stone.png", text) && text == "PNGDATA");
     CHECK(readFile(dir / "assets/minecraft/lang/en_us.json", text) && text == "{\"a\":1}");
@@ -549,17 +549,17 @@ void test_game_file_install() {
     CHECK(readFile(dir / "registries.json", text) && text == "{\"table\":\"registries.json\"}" && readFile(dir / "cached-collision.nbt", text) && fs::exists(dir / "commands.json"));
     CHECK(!fs::exists(dir / "evil.txt") && !fs::exists(dir / "data-tables.zip"));
     CHECK(fs::exists(dir / "tables.json"));
-    CHECK(files.hasTables("26.3"));
+    CHECK(files.hasTables("26.4"));
     CHECK(GameFiles::isGameDataDir(dir));
-    CHECK(std::find(phases.begin(), phases.end(), "tables") != phases.end() && files.findGameData("26.3") == std::optional<fs::path>(dir));
+    CHECK(std::find(phases.begin(), phases.end(), "tables") != phases.end() && files.findGameData("26.4") == std::optional<fs::path>(dir));
     // isInstalled wants the sounds.json the client reads first; this fake jar has none: the marker alone is not enough
-    CHECK(!files.isInstalled("26.3"));
+    CHECK(!files.isInstalled("26.4"));
     writeFileAtomic(dir / "assets/minecraft/sounds.json", "{}");
-    CHECK(files.isInstalled("26.3"));
+    CHECK(files.isInstalled("26.4"));
 
     // a second install fetches no jar and no sound again
     const int jarsBefore = http.count("DOWNLOAD", "https://piston-data.mojang.com/v1/objects/client.jar");
-    CHECK(files.install("26.3", progress, cancel).ok());
+    CHECK(files.install("26.4", progress, cancel).ok());
     CHECK(http.count("DOWNLOAD", "https://piston-data.mojang.com/v1/objects/client.jar") == jarsBefore);
     CHECK(http.count("DOWNLOAD", GameFiles::assetObjectUrl(sha1Hex("OGGSOUND"))) == 1);
     CHECK(http.count("DOWNLOAD", m.tables.url) == 1);  // (and the tables are not fetched again)
@@ -569,16 +569,16 @@ void test_game_file_install() {
         DataTablesSource newer = m.tables;
         newer.sha256 = std::string(64, 'a');
         GameFiles other(http, root, newer);
-        CHECK(!other.hasTables("26.3") && !other.isInstalled("26.3"));
+        CHECK(!other.hasTables("26.4") && !other.isInstalled("26.4"));
     }
     // a table zip that does not match its checksum is refused, and nothing of it is unpacked
     {
         FakeHttp tampered;
-        const FakeMojang t = buildMojang(tampered, "26.3");
+        const FakeMojang t = buildMojang(tampered, "26.4");
         tampered.on("GET", t.tables.url, {FakeHttp::reply(200, t.tablesZip + "tampered")});
         GameFiles refused(tampered, freshFolder("tampered"), t.tables);
-        const auto r = refused.install("26.3", nullptr, cancel);
-        CHECK(!r.ok() && r.error.code == "corrupt" && !fs::exists(refused.versionDir("26.3") / "registries.json") && !fs::exists(refused.versionDir("26.3") / "installed.json"));
+        const auto r = refused.install("26.4", nullptr, cancel);
+        CHECK(!r.ok() && r.error.code == "corrupt" && !fs::exists(refused.versionDir("26.4") / "registries.json") && !fs::exists(refused.versionDir("26.4") / "installed.json"));
         // a zip that is the right one but lacks a table is refused too
         std::vector<std::pair<std::string, std::string>> partial;
         for (const std::string& name : GameFiles::dataTableFiles()) {
@@ -586,43 +586,43 @@ void test_game_file_install() {
         }
         const std::string zip = makeZip(partial);
         FakeHttp shortHttp;
-        const FakeMojang u = buildMojang(shortHttp, "26.3");
+        const FakeMojang u = buildMojang(shortHttp, "26.4");
         const DataTablesSource shortTables{u.tables.url, sha256Hex(zip), zip.size()};
         shortHttp.on("GET", u.tables.url, {FakeHttp::reply(200, zip)});
         GameFiles lacking(shortHttp, freshFolder("lacking"), shortTables);
-        CHECK(lacking.install("26.3", nullptr, cancel).error.code == "corrupt" && !lacking.hasTables("26.3"));
+        CHECK(lacking.install("26.4", nullptr, cancel).error.code == "corrupt" && !lacking.hasTables("26.4"));
         // no network for them: the install says so and can be run again
         FakeHttp noTables;
-        const FakeMojang n = buildMojang(noTables, "26.3");
+        const FakeMojang n = buildMojang(noTables, "26.4");
         noTables.on("GET", n.tables.url, {FakeHttp::unreachable()});
         GameFiles offlineTables(noTables, freshFolder("notables"), n.tables);
-        CHECK(offlineTables.install("26.3", nullptr, cancel).error.code == "network" && !offlineTables.isInstalled("26.3"));
+        CHECK(offlineTables.install("26.4", nullptr, cancel).error.code == "network" && !offlineTables.isInstalled("26.4"));
     }
 
     // a damaged download is refused
     FakeHttp bad;
-    const FakeMojang b = buildMojang(bad, "26.3");
+    const FakeMojang b = buildMojang(bad, "26.4");
     bad.on("GET", "https://piston-data.mojang.com/v1/objects/client.jar", {FakeHttp::reply(200, b.jar + "tampered")});
     GameFiles damaged(bad, freshFolder("damaged"), b.tables);
-    CHECK(damaged.install("26.3", nullptr, cancel).error.code == "corrupt");
+    CHECK(damaged.install("26.4", nullptr, cancel).error.code == "corrupt");
     // a sound that does not match its hash fails the install after retries instead of leaving a bad file
     FakeHttp badSound;
-    const FakeMojang s = buildMojang(badSound, "26.3");
+    const FakeMojang s = buildMojang(badSound, "26.4");
     badSound.on("GET", GameFiles::assetObjectUrl(sha1Hex("OGGSOUND")), {FakeHttp::reply(200, "WRONG")});
     GameFiles unlucky(badSound, freshFolder("badsound"), s.tables);
-    const auto failed = unlucky.install("26.3", nullptr, cancel);
-    CHECK(!failed.ok() && !fs::exists(unlucky.versionDir("26.3") / "assets/minecraft/sounds/mob/cow/say1.ogg") && !fs::exists(unlucky.versionDir("26.3") / "installed.json"));
+    const auto failed = unlucky.install("26.4", nullptr, cancel);
+    CHECK(!failed.ok() && !fs::exists(unlucky.versionDir("26.4") / "assets/minecraft/sounds/mob/cow/say1.ogg") && !fs::exists(unlucky.versionDir("26.4") / "installed.json"));
     // no network
     FakeHttp offline;
     offline.on("GET", "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json", {FakeHttp::unreachable()});
     GameFiles nowhere(offline, freshFolder("offline"));
-    CHECK(nowhere.install("26.3", nullptr, cancel).error.code == "network");
+    CHECK(nowhere.install("26.4", nullptr, cancel).error.code == "network");
     // cancelled before it starts
     std::atomic<bool> stop{true};
     FakeHttp quick;
-    const FakeMojang q = buildMojang(quick, "26.3");
+    const FakeMojang q = buildMojang(quick, "26.4");
     GameFiles stopped(quick, freshFolder("cancelled"), q.tables);
-    CHECK(stopped.install("26.3", nullptr, stop).error.code == "cancelled");
+    CHECK(stopped.install("26.4", nullptr, stop).error.code == "cancelled");
 }
 
 // Where the game's data tables are looked for: only in the launcher's own game folder (nothing of another launcher's is used).
@@ -637,11 +637,11 @@ void test_game_data_dir() {
             if (complete || name != "facts.json") writeFileAtomic(dir / name, "{}");
         }
     };
-    CHECK(!files.findGameData("26.3").has_value());  // nothing yet
-    makeSet(files.versionDir("26.3"), false);        // a table missing: not enough
-    CHECK(!GameFiles::isGameDataDir(files.versionDir("26.3")) && !files.findGameData("26.3").has_value());
-    makeSet(files.versionDir("26.3"), true);
-    CHECK(GameFiles::isGameDataDir(files.versionDir("26.3")) && files.findGameData("26.3") == std::optional<fs::path>(files.versionDir("26.3")));
+    CHECK(!files.findGameData("26.4").has_value());  // nothing yet
+    makeSet(files.versionDir("26.4"), false);        // a table missing: not enough
+    CHECK(!GameFiles::isGameDataDir(files.versionDir("26.4")) && !files.findGameData("26.4").has_value());
+    makeSet(files.versionDir("26.4"), true);
+    CHECK(GameFiles::isGameDataDir(files.versionDir("26.4")) && files.findGameData("26.4") == std::optional<fs::path>(files.versionDir("26.4")));
     CHECK(!files.findGameData("27.0").has_value());  // another game version is another folder
     // a set that some other launcher left somewhere else is not looked for any more
     makeSet(root / "elsewhere" / "AnotherLauncher" / "versions" / "x" / ".local" / "client" / "27.0", true);
@@ -954,7 +954,7 @@ void test_real_flow() {
     http.on("POST", kTokenUrl, {FakeHttp::reply(200, R"({"access_token":"ms-access","refresh_token":"ms-refresh-SECRET","expires_in":3600})")});
     http.on("GET", "https://textures.minecraft.net/texture/abc123", {FakeHttp::reply(200, flatSkinPng())});
     serveXboxChain(http, true, true);
-    const FakeMojang mojang = buildMojang(http, "26.3");
+    const FakeMojang mojang = buildMojang(http, "26.4");
     const std::string exe = "not a program";
     Events events;
     AppOptions options;
@@ -1004,7 +1004,7 @@ void test_real_flow() {
     CHECK(parse(app.handleMessage(R"({"id":3,"method":"launch"})"))["ok"].get<bool>());
     app.waitIdle();
     s = parse(app.stateJson());
-    CHECK(fs::exists(home / "game" / "26.3" / "installed.json") && fs::exists(home / "game" / "26.3" / "assets" / "minecraft" / "sounds" / "mob" / "cow" / "say1.ogg"));
+    CHECK(fs::exists(home / "game" / "26.4" / "installed.json") && fs::exists(home / "game" / "26.4" / "assets" / "minecraft" / "sounds" / "mob" / "cow" / "say1.ogg"));
     CHECK(s["game"]["error"]["code"] == "spawn" && s["game"]["status"] != "working" && s["game"]["status"] != "running");
 
     // the next start, with the saved sign-in: no code, straight to the account
@@ -1058,7 +1058,7 @@ const char* const kSearchReply = R"({"hits":[
   {"project_id":"P7dR8mSH","slug":"fabric-api","title":"Fabric API","description":"The library.","author":"modmuss","icon_url":"https://evil.example/icon.png","downloads":1,"categories":["fabric","library"]}
 ],"offset":0,"limit":20,"total_hits":2})";
 
-std::string versionsReply(const std::string& url, const std::string& sha1, std::size_t size, const std::string& filename = "lumen-fabric-0.5.0+mc26.3.jar") {
+std::string versionsReply(const std::string& url, const std::string& sha1, std::size_t size, const std::string& filename = "lumen-fabric-0.5.0+mc26.4.jar") {
     return json::array({json{{"id", "BETA0001"}, {"version_number", "0.6.0-beta"}, {"version_type", "beta"}, {"loaders", json::array({"fabric"})},
                              {"files", json::array({json{{"filename", "beta.jar"}, {"primary", true}, {"url", "https://cdn.modrinth.com/data/AANobbMI/versions/BETA0001/beta.jar"}, {"size", 5}, {"hashes", {{"sha1", std::string(40, 'a')}}}}})}},
                         json{{"id", "REL00001"}, {"version_number", "0.5.0"}, {"version_type", "release"}, {"loaders", json::array({"fabric"})},
@@ -1081,7 +1081,7 @@ void test_mods_parts() {
     CHECK(Modrinth::isProjectId("AANobbMI") && Modrinth::isProjectId("fabric-api") && Modrinth::isProjectId("a_b"));
     CHECK(!Modrinth::isProjectId("") && !Modrinth::isProjectId("../x") && !Modrinth::isProjectId("a/b") && !Modrinth::isProjectId("a b") && !Modrinth::isProjectId(std::string(65, 'a')));
 
-    CHECK(Modrinth::safeFileName("lumen-fabric-0.5.0+mc26.3.jar") == "lumen-fabric-0.5.0+mc26.3.jar");
+    CHECK(Modrinth::safeFileName("lumen-fabric-0.5.0+mc26.4.jar") == "lumen-fabric-0.5.0+mc26.4.jar");
     CHECK(Modrinth::safeFileName("../../Windows/evil.jar") == "evil.jar");
     CHECK(Modrinth::safeFileName("C:\\Users\\x\\evil.JAR") == "evil.JAR");
     CHECK(Modrinth::safeFileName("not a jar.zip").empty());
@@ -1104,22 +1104,22 @@ void test_mods_parts() {
     Modrinth api(http, "https://api.modrinth.com/");
     ModQuery q;
     q.text = "lumen & co";
-    q.gameVersion = "26.3";
+    q.gameVersion = "26.4";
     q.loader = "fabric";
     q.offset = 40;
     const std::string url = api.searchUrl(q);
     CHECK(url.rfind("https://api.modrinth.com/v2/search?", 0) == 0);  // (the slash at the end of the base is dropped)
     CHECK(url.find("query=lumen%20%26%20co") != std::string::npos || url.find("query=lumen+%26+co") != std::string::npos);
-    CHECK(url.find("project_type%3Amod") != std::string::npos && url.find("versions%3A26.3") != std::string::npos && url.find("categories%3Afabric") != std::string::npos);
+    CHECK(url.find("project_type%3Amod") != std::string::npos && url.find("versions%3A26.4") != std::string::npos && url.find("categories%3Afabric") != std::string::npos);
     CHECK(url.find("offset=40") != std::string::npos && url.find("index=relevance") != std::string::npos);
     ModQuery empty;
-    empty.gameVersion = "26.3";
+    empty.gameVersion = "26.4";
     CHECK(api.searchUrl(empty).find("index=downloads") != std::string::npos);
     ModQuery odd;
-    odd.gameVersion = "26.3\"],[\"x";  // not a game version: it is left out rather than put in the facets
+    odd.gameVersion = "26.4\"],[\"x";  // not a game version: it is left out rather than put in the facets
     odd.loader = "pirate";
     CHECK(api.searchUrl(odd).find("versions") == std::string::npos && api.searchUrl(odd).find("pirate") == std::string::npos);
-    CHECK(api.versionsUrl("AANobbMI", "26.3", "").find("/v2/project/AANobbMI/version?game_versions=") != std::string::npos);
+    CHECK(api.versionsUrl("AANobbMI", "26.4", "").find("/v2/project/AANobbMI/version?game_versions=") != std::string::npos);
 
     // the search answer: a hit without a usable id is skipped, the fields are what they were
     const auto page = Modrinth::parseSearch(kSearchReply);
@@ -1133,7 +1133,7 @@ void test_mods_parts() {
     // the file to take: the newest RELEASE (not the beta that is listed first), its primary .jar (not the sources)
     const std::string good = "https://cdn.modrinth.com/data/AANobbMI/versions/REL00001/lumen.jar";
     const auto file = Modrinth::pickFile(versionsReply(good, std::string(40, 'c'), 123), "AANobbMI");
-    CHECK(file.ok() && file->versionNumber == "0.5.0" && file->filename == "lumen-fabric-0.5.0+mc26.3.jar" && file->url == good && file->size == 123 && file->loader == "fabric");
+    CHECK(file.ok() && file->versionNumber == "0.5.0" && file->filename == "lumen-fabric-0.5.0+mc26.4.jar" && file->url == good && file->size == 123 && file->loader == "fabric");
     // a version whose only file is from another host or has no checksum is skipped, and with nothing left there is no file
     CHECK(Modrinth::pickFile(versionsReply("https://evil.example/x.jar", std::string(40, 'c'), 1), "AANobbMI")->versionNumber == "0.6.0-beta");  // (the beta's file is fine)
     CHECK(Modrinth::pickFile(R"([{"version_type":"release","files":[{"filename":"a.jar","url":"https://evil.example/a.jar","hashes":{"sha1":"0000000000000000000000000000000000000000"}}]}])", "x").error.code == "no_file");
@@ -1149,7 +1149,7 @@ void test_mods_network() {
     Modrinth api(http);
 
     ModQuery q;
-    q.gameVersion = "26.3";
+    q.gameVersion = "26.4";
     http.on("GET", api.searchUrl(q), {FakeHttp::reply(200, kSearchReply)});
     const auto page = api.search(q);
     CHECK(page.ok() && page->hits.size() == 2);
@@ -1174,15 +1174,15 @@ void test_mods_network() {
     CHECK(http.count("GET", "https://cdn.modrinth.com/data/AANobbMI/icon.png") == 1);
 
     // installing: the right version is chosen, the file is checked, and it lands in the mods folder
-    http.on("GET", api.versionsUrl("AANobbMI", "26.3", ""), {FakeHttp::reply(200, versionsReply(jarUrl, sha1Hex(jar), jar.size()))});
+    http.on("GET", api.versionsUrl("AANobbMI", "26.4", ""), {FakeHttp::reply(200, versionsReply(jarUrl, sha1Hex(jar), jar.size()))});
     http.on("GET", jarUrl, {FakeHttp::reply(200, jar)});
-    const auto chosen = api.chooseFile("AANobbMI", "26.3", "");
+    const auto chosen = api.chooseFile("AANobbMI", "26.4", "");
     CHECK(chosen.ok());
     std::atomic<bool> cancel{false};
     const auto done = api.install(*chosen, "Lumen", dir / "mods", cancel);
-    CHECK(done.ok() && done->file == "lumen-fabric-0.5.0+mc26.3.jar" && done->versionNumber == "0.5.0");
+    CHECK(done.ok() && done->file == "lumen-fabric-0.5.0+mc26.4.jar" && done->versionNumber == "0.5.0");
     std::string written;
-    CHECK(readFile(dir / "mods" / "lumen-fabric-0.5.0+mc26.3.jar", written) && written == jar);
+    CHECK(readFile(dir / "mods" / "lumen-fabric-0.5.0+mc26.4.jar", written) && written == jar);
     int leftovers = 0;
     for (const auto& entry : fs::directory_iterator(dir / "mods")) leftovers += entry.path().extension() == ".part" ? 1 : 0;
     CHECK(leftovers == 0);
@@ -1266,10 +1266,10 @@ void test_mods_messages() {
         FakeHttp http;
         Modrinth api(http);
         ModQuery q;
-        q.gameVersion = "26.3";
+        q.gameVersion = "26.4";
         http.on("GET", api.searchUrl(q), {FakeHttp::reply(200, kSearchReply)});
         http.on("GET", "https://cdn.modrinth.com/data/AANobbMI/icon.png", {FakeHttp::reply(200, std::string("\x89PNG\r\n\x1a\n and some more", 20))});
-        http.on("GET", api.versionsUrl("AANobbMI", "26.3", ""), {FakeHttp::reply(200, versionsReply(jarUrl, sha1Hex(jar), jar.size()))});
+        http.on("GET", api.versionsUrl("AANobbMI", "26.4", ""), {FakeHttp::reply(200, versionsReply(jarUrl, sha1Hex(jar), jar.size()))});
         http.on("GET", jarUrl, {FakeHttp::reply(200, jar)});
         http.on("GET", "https://api.modrinth.com/v2/project/AANobbMI", {FakeHttp::reply(200, R"({"id":"AANobbMI","slug":"lumen","title":"Lumen","categories":["fabric","utility"]})")});
         http.on("GET", "https://api.modrinth.com/v2/project/P7dR8mSH", {FakeHttp::reply(200, R"({"id":"P7dR8mSH","slug":"fabric-api","title":"Fabric API","categories":["fabric","library"]})")});
@@ -1287,9 +1287,9 @@ void test_mods_messages() {
         // installing: the file is in the mods folder, noted in mods.json, and still noted after a restart of the launcher
         (void)app.handleMessage(R"({"id":22,"method":"installMod","params":{"projectId":"AANobbMI","title":"Lumen","loader":""}})");
         const json done = answerOf(events, 22);
-        CHECK(done["ok"].get<bool>() && done["result"]["file"] == "lumen-fabric-0.5.0+mc26.3.jar");
+        CHECK(done["ok"].get<bool>() && done["result"]["file"] == "lumen-fabric-0.5.0+mc26.4.jar");
         app.waitIdle();
-        CHECK(fs::exists(home / "mods" / "lumen-fabric-0.5.0+mc26.3.jar"));
+        CHECK(fs::exists(home / "mods" / "lumen-fabric-0.5.0+mc26.4.jar"));
         CHECK(parse(app.stateJson())["mods"]["installed"]["AANobbMI"]["version"] == "0.5.0");
         {  // (a search also looks at the mods folder, which is the truth: so a restarted launcher knows what is installed, and a mod deleted by hand stops showing)
             Events again;
@@ -1298,14 +1298,14 @@ void test_mods_messages() {
             CHECK(answerOf(again, 30)["ok"].get<bool>());
             restarted.waitIdle();
             CHECK(parse(restarted.stateJson())["mods"]["installed"].contains("AANobbMI"));
-            fs::remove(home / "mods" / "lumen-fabric-0.5.0+mc26.3.jar");
+            fs::remove(home / "mods" / "lumen-fabric-0.5.0+mc26.4.jar");
             (void)restarted.handleMessage(R"({"id":31,"method":"searchMods","params":{"query":""}})");
             CHECK(answerOf(again, 31)["ok"].get<bool>());
             restarted.waitIdle();
             CHECK(!parse(restarted.stateJson())["mods"]["installed"].contains("AANobbMI"));
         }
         // a mod whose version list has no file for this game version: said plainly, nothing installed
-        http.on("GET", api.versionsUrl("P7dR8mSH", "26.3", ""), {FakeHttp::reply(200, "[]")});
+        http.on("GET", api.versionsUrl("P7dR8mSH", "26.4", ""), {FakeHttp::reply(200, "[]")});
         (void)app.handleMessage(R"({"id":23,"method":"installMod","params":{"projectId":"P7dR8mSH","title":"Fabric API"}})");
         const json none = answerOf(events, 23);
         CHECK(!none["ok"].get<bool>() && none["error"]["code"] == "no_file");
@@ -1426,7 +1426,7 @@ void test_mods_blocker() {
     FakeHttp appHttp;
     Modrinth appApi(appHttp);
     ModQuery q;
-    q.gameVersion = "26.3";
+    q.gameVersion = "26.4";
     appHttp.on("GET", appApi.searchUrl(q), {FakeHttp::reply(200, reply)});
     appHttp.on("GET", "https://api.modrinth.com/v2/project/AANobbMI", {FakeHttp::reply(200, R"({"id":"AANobbMI","slug":"sodium","title":"Sodium","categories":["fabric"]})")});
     fs::create_directories(home / "mods");

@@ -18,6 +18,22 @@ namespace falcon {
 
 using namespace session;
 
+namespace {
+
+// The face of the block at (bx, by, bz) that a projectile at (x, y, z) lies against: whichever axis it is furthest out on, in the Face order
+// world/redstone.cpp uses (east, west, up, down, south, north).
+int faceToward(int bx, int by, int bz, double x, double y, double z) {
+    const double dx = x - (static_cast<double>(bx) + 0.5);
+    const double dy = y - (static_cast<double>(by) + 0.5);
+    const double dz = z - (static_cast<double>(bz) + 0.5);
+    const double ax = std::fabs(dx), ay = std::fabs(dy), az = std::fabs(dz);
+    if (ax >= ay && ax >= az) return dx < 0.0 ? 1 : 0;  // (west of it is its west face)
+    if (ay >= az) return dy < 0.0 ? 3 : 2;
+    return dz < 0.0 ? 5 : 4;
+}
+
+}  // namespace
+
 // ItemStack.getEnchantments over the data of this world: what the bow or crossbow in the hand adds to its shot. It is the one place the
 // enchantment side has to be filled in: power is the bow's `minecraft:damage` effect (EnchantmentDef::damage, added to the arrow's own
 // damage: 1 point, and half again a level), punch is `minecraft:knockback` (the game's half a block a level), and flame, infinity,
@@ -290,6 +306,7 @@ void GameSession::tickPlayerTridents() {
             continue;
         }
         bool hitBlock = false;
+        int hitBlockX = 0, hitBlockY = 0, hitBlockZ = 0;
         for (int step = 0; step < 2 && !hitBlock; ++step) {
             t.x += t.vx / 2.0;
             t.y += t.vy / 2.0;
@@ -305,6 +322,9 @@ void GameSession::tickPlayerTridents() {
                 }
             }
             if (hitBlock) {
+                hitBlockX = bx;
+                hitBlockY = by;
+                hitBlockZ = bz;
                 t.x -= t.vx / 2.0;
                 t.y -= t.vy / 2.0;
                 t.z -= t.vz / 2.0;
@@ -328,7 +348,14 @@ void GameSession::tickPlayerTridents() {
             }
         }
         if (hitBlock || hitMob) {
-            if (hitBlock) playWorldSound("item.trident.hit_ground", SoundSource::Players, 1.0f, 1.0f);
+            if (hitBlock) {
+                playWorldSound("item.trident.hit_ground", SoundSource::Players, 1.0f, 1.0f);
+                // TargetBlock.onProjectileHit: a trident is not an arrow, so it lights the block up for eight ticks.
+                if (redstone_ != nullptr && registry_->type(world.block(hitBlockX, hitBlockY, hitBlockZ)).name == "target") {
+                    redstone_->projectileHit(hitBlockX, hitBlockY, hitBlockZ, t.x, t.y, t.z,
+                                             faceToward(hitBlockX, hitBlockY, hitBlockZ, t.x, t.y, t.z), /*arrow=*/false);
+                }
+            }
             // minecraft:post_attack's channeling: a bolt comes down where the trident struck, if a storm is over the place (the game
             // asks it of both what it hit and the block it stuck in).
             if (weatherState().thundering && !t.stack.enchantments.empty() && enchantmentLevel(t.stack, "minecraft:channeling") > 0) {

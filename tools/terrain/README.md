@@ -99,6 +99,9 @@ falcon_terrain_compare ... --rect -149,29,-141,37 --probe granite,-145,'*'      
 has, how many Falcon has and how many they share, plus both bounding boxes and centres; `<cz>` as `*` prints one summary line per compared chunk instead. It compares by block
 name, not by state, so leaves and logs (which carry a distance and an axis) are not counted as nothing.
 
+`--at <x>,<y>,<z>` prints one column (y +-2) as the game has it next to what each of Falcon's stages left there, then the ring of eight blocks
+around the position on both sides. It is the first look at one contested block: which stage wrote Falcon's block, and what stands over and under it.
+
 `--caves <cx>,<cz>` is the same question for the caves the game has and Falcon fills with rock. It splits the missing blocks into water/lava and stone (our aquifer against our
 cave), prints what each of Falcon's stages leaves as air under the ground (the fill is the noise caves, the carved stage adds the carvers'), groups the missing blocks into
 connected pieces with their boxes, and draws a slice through the biggest: a carver's tunnel is long and thin, a noise cave is a rounded room. Measured with it on seed 12345: in a
@@ -106,12 +109,20 @@ plains chunk most of the deficit is water where the game has air (aquifers) whil
 data's `cave_cheese` noise to a constant in a scratch copy of the data drops that chunk's Falcon cave count from 2604 to 519, and doing the same to `cave_layer` raises it to 6487,
 so both cave terms are alive and the difference is in their values, not their presence.
 
+That "water where the game has air" was not the aquifer after all: a block a carver cuts is what the aquifer says for it at a **density of 0**, and "stone" there means the carver
+leaves the block alone (`NoiseBasedChunkGenerator.lambda$applyCarvingMask$0`). `falcon_aquifer_probe --data <data> --chunk cx,cz --cells` prints the aquifer's cells — grid
+position, centre, level, type and the floodedness read at that centre — and `--column x,z` prints, per block of one column, the four cells that block is decided from, so a fluid
+difference can be read as cells rather than blocks.
+
 Two switches on the *client's* side help the same way while a feature is being tracked down, both read from the environment:
 
 * `FALCON_FEATURE_INDEX=<part of a placed feature's id>=<n>` places that feature as if its position in its step's sorted list were `n`. That position is what
   `WorldgenRandom.setFeatureSeed` mixes into the feature's seed, and it is the one thing about `FeatureSorter` that cannot be read out of the data: sweep `n` and the game's own
   chunk says which one it used. (`--probe` and this together are how the ore veins were shown to be misplaced rather than wrongly sized.)
 * `FALCON_ORE_TRACE=1` prints every ore vein's origin and angle as it is placed; `FALCON_FEATURE_BIOME_TRACE=1` prints the biomes each chunk decorates with.
+* `FALCON_BLOCK_TRACE=x,y,z` prints every write to one position with the decoration pass that made it and the block it replaced; `FALCON_LITTER_TRACE=x,y,z` prints every
+  `place_on_ground` (leaf litter) try over one column with the three checks the game makes. Together they answer "who wrote this block, in which pass" — the question a
+  difference caused by two passes writing the same cell starts from.
 
 `gen_reference.ps1 -Seed 1,2,3 -OutDir <dir> -Radius 5 -Target overworld:minecraft:swamp,nether:minecraft:basalt_deltas ...` generates a smaller set of places.
 `node tools\terrain\region_status.mjs <region folder> [x1 z1 x2 z2] --list` says how many chunks of a square are fully generated and lists the ones that are not (a structure

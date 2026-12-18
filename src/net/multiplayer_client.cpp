@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 
 namespace falcon::net {
 
@@ -566,14 +567,25 @@ void MultiplayerClient::handleConfiguration(const Packet& p, RemoteHandler& h) {
             joinStage_.since = std::chrono::steady_clock::now();  // (the server is still making progress: the stage's clock starts again)
             const bool paintings = registry == "minecraft:painting_variant", enchantments = registry == "minecraft:enchantment";
             const bool biomes = registry == "minecraft:worldgen/biome";
+            const bool clocks = registry == "minecraft:world_clock";
             if (paintings) paintingVariants_.clear();
             if (enchantments) enchantments_.clear();
             if (biomes) biomeIds_.clear();
+            if (clocks) {
+                worldClockNames_.clear();
+                overworldClock_ = -1;
+            }
             for (int i = 0; i < n && r.ok; ++i) {
                 const std::string entryName = r.string();
                 if (enchantments) enchantments_.push_back(entryName);
                 // A biome's number is where it stands in this list: the chunk palettes name biomes by it.
                 if (biomes) biomeIds_.push_back(biomeResolver_ ? biomeResolver_(entryName) : 0);
+                // 26.3's set_time gives every world clock the server has; the day this world draws is the overworld clock's, found here by its name.
+                if (clocks) {
+                    if (entryName == "minecraft:overworld") overworldClock_ = i;
+                    worldClockNames_.push_back(entryName);
+                    if (netLogging()) falcon::log::line("net: the server's world clock %d is %s\n", i, entryName.c_str());
+                }
                 NbtTag data;
                 const bool hasData = r.boolean();
                 if (hasData) data = readNetworkNbt(r);
@@ -739,15 +751,16 @@ void MultiplayerClient::collectServerPacks(RemoteHandler& h) {
     }
 }
 
-// ServerboundResourcePackPacket: the pack's id and what became of it. It exists in the configuration phase only.
+// ServerboundResourcePackPacket: the pack's id and what became of it. It exists in the configuration phase (6) and in the play phase (50), where 26.3 lets
+// a server push a pack at any time.
 void MultiplayerClient::sendResourcePackStatus(const Uuid& id, ResourcePackStatus status) {
-    if (phase_ != Phase::Configuration) {
+    if (phase_ != Phase::Configuration && phase_ != Phase::Play) {
         falcon::log::line("the server is no longer waiting for an answer about a resource pack (status %d was not sent)\n", static_cast<int>(status));
         return;
     }
     Writer w;
     writeResourcePackStatus(w, id, status);
-    connection_.send(6, w.data);
+    connection_.send(phase_ == Phase::Play ? 50 : 6, w.data);
 }
 
 const TeamInfo* MultiplayerClient::teamOfPlayer(const std::string& name) const {
@@ -1489,10 +1502,149 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             if (r.ok && h.experience) h.experience(progress, level);
             break;
         }
-        case 39: {  // game_event: 3 changes the game mode
+        case 39: {  // game_event: 3 changes the game mode, 1 and 2 start and stop the rain, 7 and 8 give how hard it rains and thunders
             const int event = r.u8();
             const float value = r.f32();
             if (event == 3 && h.gameMode) h.gameMode(static_cast<int>(value));
+            // (a client keeps the rain levels itself and eases them; the values of 7 and 8 are the server's own, so they go straight in)
+            if ((event == 1 || event == 2 || event == 7 || event == 8) && h.weatherEvent && r.ok) h.weatherEvent(event, value);
+            break;
+        }
+        // ClientboundSetTimePacket: 26.3's world clocks. The packet carries the game time and, for every clock the server has, its own count: the map of
+        // ClockNetworkState (a long, how far the clock has run, the part of a tick since, and the rate it runs at). The day this world draws is the
+        // overworld clock's; a clock is named by its plain number in the registry (WorldClock.STREAM_CODEC is ByteBufCodecs.holderRegistry, which writes
+        // the id as it stands -- no inline form and no +1, unlike the sound events). A packet with no clocks at all is the server saying nothing about the
+        // time: the day is then where the last one put it, advanced by the rate that packet gave.
+        case 115: {
+            const long long gameTime = r.i64();
+            const int clocks = r.varint();
+            bool delivered = false;
+            for (int i = 0; i < clocks && r.ok; ++i) {
+                const int clock = r.varint();
+                const long long ticks = r.varlong();
+                r.f32();  // the part of a tick the clock is into
+                const float rate = r.f32();
+                const bool wanted = overworldClock_ >= 0 ? clock == overworldClock_ : clock == 0;
+                if (netLogging()) falcon::log::line("net: set_time: clock %d of %d, day time %lld, rate %.2f%s\n", clock, clocks, ticks, static_cast<double>(rate),
+                                                   wanted ? " (the overworld's)" : "");
+                if (wanted && !delivered) {
+                    if (h.time) h.time(gameTime, ticks, rate);
+                    delivered = true;
+                }
+            }
+            break;
+        }
+        // ClientboundUpdateMobEffectPacket: one effect of an entity (the number of the effect in the registry, its amplifier, how long it lasts, and the
+        // flags byte: 1 ambient, 2 shows particles, 4 shows its icon). On a server the effects are the server's, so they come in here rather than from a
+        // bottle or a beacon. (MobEffect.STREAM_CODEC is ByteBufCodecs.holderRegistry: the effect's plain id, unlike the sound events.)
+        case 135: {
+            const int entity = r.varint();
+            const int effect = r.varint();
+            if (entity != selfEntity_ && entity != -1) break;  // (only the player's own are shown)
+            const int amplifier = r.varint();
+            const int duration = r.varint();
+            const int flags = r.u8();
+            if (!r.ok) break;
+            const std::size_t index = static_cast<std::size_t>(effect);
+            if (netLogging()) falcon::log::line("net: update_mob_effect of entity %d (the player is %d): effect %d, amplifier %d, %d ticks, flags %d\n", entity, selfEntity_,
+                                               effect, amplifier, duration, flags);
+            if (index >= effectNames_.size() || h.effect == nullptr) break;
+            h.effect(effectNames_[index], duration, amplifier, (flags & 1) != 0, (flags & 4) != 0);
+            break;
+        }
+        case 79: {  // remove_mob_effect: the effect of an entity runs out or is taken away
+            const int entity = r.varint();
+            const int effect = r.varint();
+            if (!r.ok || entity != selfEntity_) break;
+            const std::size_t index = static_cast<std::size_t>(effect);
+            if (index < effectNames_.size() && h.removeEffect) h.removeEffect(effectNames_[index]);
+            break;
+        }
+        // ClientboundLevelParticlesPacket: a burst at a place. The type (its number in the registry, and whatever data the type carries), two flags of the
+        // game's particle limiter and its "always show", the place, the box it is spread over, how fast each particle may go per axis, how many, and the
+        // way the game scatters them (DEFAULT, ALTERNATIVE, ALTERNATIVE_WITH_SPEED).
+        case 48: {
+            const int type = r.varint();
+            const auto kind = particleKinds_.find(type);
+            const bool readable = skipParticleData(kind == particleKinds_.end() ? ParticleData::None : kind->second, r, componentIds_);
+            const bool overrideLimiter = r.boolean();
+            const bool alwaysShow = r.boolean();
+            (void)overrideLimiter;
+            (void)alwaysShow;
+            const double x = r.f64(), y = r.f64(), z = r.f64();
+            const double sx = r.f32(), sy = r.f32(), sz = r.f32();
+            const double vx = r.f32(), vy = r.f32(), vz = r.f32();
+            const int count = r.varint();
+            r.varint();  // the way they are scattered
+            const auto name = particleNames_.find(type);
+            if (readable && r.ok && name != particleNames_.end() && h.particles) h.particles(name->second, x, y, z, sx, sy, sz, vx, vy, vz, count);
+            break;
+        }
+        // ClientboundCommandSuggestionsPacket: the number of the question, the range of the command text being replaced (in the text after the slash), and
+        // the suggestions: a text each, with an optional tooltip (a component) that the game shows beside it.
+        case 15: {
+            const int id = r.varint();
+            const int start = r.varint();
+            const int length = r.varint();
+            const int count = r.varint();
+            if (count < 0 || count > 4096) break;
+            std::vector<std::string> suggestions;
+            suggestions.reserve(static_cast<std::size_t>(count));
+            for (int i = 0; i < count && r.ok; ++i) {
+                suggestions.push_back(r.string());
+                if (r.boolean()) (void)readNetworkNbt(r);  // the tooltip
+            }
+            if (r.ok && h.commandSuggestions) h.commandSuggestions(id, start, length, suggestions);
+            break;
+        }
+        // ClientboundSoundEntityPacket: a sound at wherever an entity is (its feet, as the game takes the position before the packet is read).
+        case 118: {
+            const int holder = r.varint();
+            std::string name;
+            if (holder == 0) {
+                name = r.string();
+                if (r.boolean()) r.f32();
+                if (name.compare(0, 10, "minecraft:") == 0) name.erase(0, 10);
+            } else if (static_cast<std::size_t>(holder - 1) < soundNames_.size()) {
+                name = soundNames_[static_cast<std::size_t>(holder - 1)];
+            }
+            const int source = r.varint();
+            const int entity = r.varint();
+            const float volume = r.f32(), pitch = r.f32();
+            r.i64();  // the seed
+            double x = 0.0, y = 0.0, z = 0.0;
+            bool known = false;
+            if (const auto it = players_.find(entity); it != players_.end()) {
+                x = it->second.x;
+                y = it->second.y;
+                z = it->second.z;
+                known = true;
+            } else if (const auto item = items_.find(entity); item != items_.end()) {
+                x = item->second.x;
+                y = item->second.y;
+                z = item->second.z;
+                known = true;
+            }
+            if (r.ok && known && !name.empty() && h.sound) h.sound(name, source, x, y, z, volume, pitch);
+            break;
+        }
+        // A server's resource packs, in the play phase (26.3 lets a server push and take back a pack at any time, not only while a client is joining).
+        case 82: addServerResourcePack(r, h); break;  // resource_pack_push (ClientboundResourcePackPushPacket, the play phase's number)
+        case 81: {  // resource_pack_pop (ClientboundResourcePackPopPacket): the one it names, or with none every pack the server sent
+            ServerResourcePackPop pop;
+            if (!readServerResourcePackPop(r, pop)) break;
+            if (pop.all) {
+                falcon::log::line("the server took back every resource pack it had sent\n");
+                falcon::ServerPackStore::instance().clear();
+                serverPackHashes_.clear();
+                break;
+            }
+            const auto known = serverPackHashes_.find(pop.id);
+            if (known != serverPackHashes_.end()) {
+                falcon::log::line("the server took back the resource pack %s\n", known->second.c_str());
+                falcon::ServerPackStore::instance().remove(known->second);
+                serverPackHashes_.erase(known);
+            }
             break;
         }
         case 65: {  // player_abilities
@@ -1979,7 +2131,11 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             }
             break;
         }
-        default: break;
+        default: {  // a packet this build does nothing with: said once per number, so that a handler that is missing shows in the log
+            static std::set<int> said;
+            if (said.insert(p.id).second) falcon::log::line("net: packet %d of the play phase is not handled by this build (%zu bytes)\n", p.id, p.body.size());
+            break;
+        }
     }
 }
 
@@ -2180,6 +2336,17 @@ void MultiplayerClient::sendCommand(const std::string& text) {
     Writer w;
     w.string(text);
     connection_.send(7, w.data);
+}
+
+// ServerboundCommandSuggestionPacket (15): the number the answer will carry, and the command text being typed (with no slash in front of it). The server
+// answers with clientbound command_suggestions (15), which is what a real server knows and this client cannot: the names of the players online, the
+// entities a selector may pick, the values a plugin's argument accepts.
+void MultiplayerClient::sendCommandSuggestion(int id, const std::string& text) {
+    if (phase_ != Phase::Play) return;
+    Writer w;
+    w.varint(id);
+    w.string(text);
+    connection_.send(15, w.data);
 }
 
 void MultiplayerClient::sendRespawn() {

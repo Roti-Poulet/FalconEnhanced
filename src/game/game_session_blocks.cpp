@@ -197,9 +197,17 @@ void GameSession::damageHeldTool(int amount) {
 
 void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
     const Block broken = renderer_.level().block(x, y, z);
+    // Block.playerWillDestroy, which ServerPlayerGameMode.destroyBlock calls just before the block goes (the creative instant break goes through the
+    // same call): a piece of string cut with shears in the main hand is left disarmed, which is what lets a tripwire line be taken apart without letting
+    // it off. It has to run while the string is still there. (On a server the break is the server's: it disarms the line and this client is told.)
+    if (redstone_ && !remote_ && !registry_->isAir(broken)) {
+        redstone_->playerWillDestroy(x, y, z, inventory_.selectedItem().type().name == "shears");
+    }
     setBlock(x, y, z, Block::Air);
     swingArm();
     if (registry_->isAir(broken)) return;
+    // A sculk sensor within eight blocks hears the block come apart (VibrationSystem: BLOCK_DESTROY).
+    if (redstone_) redstone_->vibrate(x, y, z, vibration::blockDestroy);
     // Falcon's own mods hear of it (kEventBlockBroken), by the name the game gives the block ("minecraft:stone").
     if (wasm::ModHost* wasmHost = wasmMods()) {
         const std::string& id = registry_->type(broken).name;
@@ -1032,6 +1040,8 @@ void GameSession::interact(double dt, bool active) {
             }
             if (bed) renderer_.setBlock(bedHead[0], bedHead[1], bedHead[2], registry_->with(placed, "part", "head"));  // (before the foot, so it finds it)
             setBlock(place[0], place[1], place[2], placed);
+            // A sculk sensor within eight blocks hears the block go down (VibrationSystem: BLOCK_PLACE).
+            if (redstone_) redstone_->vibrate(place[0], place[1], place[2], vibration::blockPlace);
             if (!remote_) connectChest(place[0], place[1], place[2]);  // a chest next to a single chest makes a double one
             swingArm(offhand);
             {  // the place sound of the new block

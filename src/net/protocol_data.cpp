@@ -783,7 +783,11 @@ ParticleData particleDataOf(const std::string& rawName) {
 bool skipParticle(Reader& r, const std::unordered_map<int, ParticleData>& kinds, const ComponentIds& ids) {
     const int type = r.varint();
     const auto it = kinds.find(type);
-    switch (it == kinds.end() ? ParticleData::None : it->second) {
+    return skipParticleData(it == kinds.end() ? ParticleData::None : it->second, r, ids);
+}
+
+bool skipParticleData(ParticleData kind, Reader& r, const ComponentIds& ids) {
+    switch (kind) {
         case ParticleData::None: break;
         case ParticleData::BlockState:
         case ParticleData::VarInt: r.varint(); break;

@@ -76,11 +76,11 @@ jobs:
         run: |
           dist-launcher/FalconLauncher --selftest-install "$RUNNER_TEMP/game" || true
           cat "$RUNNER_TEMP/game/selftest-install.txt"
-          ls "$RUNNER_TEMP/game/26.3" | head -30
+          ls "$RUNNER_TEMP/game/26.4" | head -30
 
       - name: Tests on the game's own data
         env:
-          FALCON_ASSETS_DIR: ${{ runner.temp }}/game/26.3/assets
+          FALCON_ASSETS_DIR: ${{ runner.temp }}/game/26.4/assets
         run: xvfb-run -a ctest --test-dir build --output-on-failure -V -R "falcon_(tests|worldgen_tests|worldgen_chunk_tests|item_tests|world_tests|net_tests|logic_tests)" | grep -E "skipped|Test +#|tests passed|tests failed|CHECK failed" || true
 
       - name: The game, in a hidden window, in a world
@@ -92,7 +92,7 @@ jobs:
           cmake --build build --target falcon_make_world -j 4
           build/tests/falcon_make_world "$RUNNER_TEMP/scratch/saves" "New World" 12345 creative
           # (a hard limit on the game: a window that never comes up must not hold the run)
-          timeout 240 xvfb-run -a -s "-screen 0 1280x800x24" build/Falcon --assets "$RUNNER_TEMP/game/26.3/assets" --data "$RUNNER_TEMP/game/26.3" --game-dir "$RUNNER_TEMP/scratch" \
+          timeout 240 xvfb-run -a -s "-screen 0 1280x800x24" build/Falcon --assets "$RUNNER_TEMP/game/26.4/assets" --data "$RUNNER_TEMP/game/26.4" --game-dir "$RUNNER_TEMP/scratch" \
             --play "New World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720 --capture shots/world.png --capture-after 12 2>&1 | tail -40
           echo "game exit code ${PIPESTATUS[0]}"
           ls -l shots

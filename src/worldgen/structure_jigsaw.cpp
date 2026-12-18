@@ -1,6 +1,7 @@
 #include "falcon/worldgen/structure_jigsaw.hpp"
 
 #include "falcon/util/log.hpp"
+#include "falcon/world/chunk.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -87,6 +88,15 @@ Block rotateState(const BlockRegistry& registry, Block state, int rotation) {
     if (const std::string_view turn = registry.get(out, "rotation"); !turn.empty()) {  // signs and banners: 0..15
         const int value = std::atoi(std::string(turn).c_str());
         if (value >= 0 && value < 16) out = registry.with(out, "rotation", std::to_string((value + 4 * quarter) & 15));
+    }
+    // A stair's corner turns with its piece (StairBlock.rotate: a quarter turn swaps left and right; a half turn does not).
+    if ((quarter & 1) != 0) {
+        if (const std::string_view shape = registry.get(out, "shape"); !shape.empty()) {
+            if (shape == "inner_left") out = registry.with(out, "shape", "inner_right");
+            else if (shape == "inner_right") out = registry.with(out, "shape", "inner_left");
+            else if (shape == "outer_left") out = registry.with(out, "shape", "outer_right");
+            else if (shape == "outer_right") out = registry.with(out, "shape", "outer_left");
+        }
     }
     std::array<std::string, 4> sides;
     bool connectors = true;
@@ -563,6 +573,68 @@ std::optional<JigsawSpec> readJigsawSpec(const std::string& dataRoot, const std:
     spec.maxDistanceFromCenter = doc->value("max_distance_from_center", 80);
     spec.expansionHack = doc->value("use_expansion_hack", false);
     spec.projectStartToHeightmap = doc->value("project_start_to_heightmap", std::string{});
+    spec.startJigsawName = doc->value("start_jigsaw_name", std::string{});
+    spec.ignoreWaterlogging = doc->value("liquid_settings", std::string{}) == "ignore_waterlogging";
+    {
+        const std::string adaptation = doc->value("terrain_adaptation", std::string("none"));
+        spec.terrainAdjustment = adaptation == "bury" ? TerrainAdjustment::Bury
+                                 : adaptation == "beard_thin" ? TerrainAdjustment::BeardThin
+                                 : adaptation == "beard_box" ? TerrainAdjustment::BeardBox
+                                 : adaptation == "encapsulate" ? TerrainAdjustment::Encapsulate
+                                 : TerrainAdjustment::None;
+    }
+    // dimension_padding: an int for both ends, or {bottom, top}.
+    if (const auto padding = doc->find("dimension_padding"); padding != doc->end()) {
+        if (padding->is_number()) spec.dimensionPadding = padding->get<int>();
+        else if (padding->is_object()) spec.dimensionPadding = std::max(padding->value("bottom", 0), padding->value("top", 0));
+    }
+    // start_height: a VerticalAnchor (constant) or a uniform one; the anchors resolved against the Overworld's extent.
+    const auto resolveAnchor = [](const json& anchor) {
+        if (anchor.is_object()) {
+            if (anchor.contains("absolute")) return anchor.value("absolute", 0);
+            if (anchor.contains("above_bottom")) return falcon::kMinY + anchor.value("above_bottom", 0);
+            if (anchor.contains("below_top")) return falcon::kMinY + falcon::kWorldHeight - 1 - anchor.value("below_top", 0);
+        }
+        return 0;
+    };
+    if (const auto height = doc->find("start_height"); height != doc->end()) {
+        if (height->is_object() && height->value("type", std::string("")) == "minecraft:uniform") {
+            spec.startHeight.kind = JigsawSpec::StartHeight::Kind::Uniform;
+            spec.startHeight.min = resolveAnchor((*height)["min_inclusive"]);
+            spec.startHeight.max = resolveAnchor((*height)["max_inclusive"]);
+        } else {
+            spec.startHeight.kind = JigsawSpec::StartHeight::Kind::Constant;
+            spec.startHeight.min = spec.startHeight.max = resolveAnchor(*height);
+        }
+    }
+    // pool_aliases: the pools this structure renames for itself.
+    for (const json& binding : doc->value("pool_aliases", json::array())) {
+        const std::string type = pathOf(binding.value("type", std::string{}));
+        JigsawSpec::AliasBinding alias;
+        alias.alias = pathOf(binding.value("alias", std::string{}));
+        if (type == "direct") {
+            alias.kind = JigsawSpec::AliasBinding::Kind::Direct;
+            alias.targets.push_back({pathOf(binding.value("alias", std::string{})), pathOf(binding.value("target", std::string{})), 1});
+        } else if (type == "random") {
+            alias.kind = JigsawSpec::AliasBinding::Kind::Random;
+            for (const json& target : binding.value("targets", json::array())) {
+                alias.targets.push_back({alias.alias, pathOf(target.value("data", std::string{})), target.value("weight", 1)});
+            }
+        } else if (type == "random_group") {
+            alias.kind = JigsawSpec::AliasBinding::Kind::RandomGroup;
+            for (const json& group : binding.value("groups", json::array())) {
+                std::vector<JigsawSpec::AliasBinding::Pair> pairs;
+                for (const json& pair : group.value("data", json::array())) {
+                    pairs.push_back({pathOf(pair.value("alias", std::string{})), pathOf(pair.value("target", std::string{})), 1});
+                }
+                alias.groups.push_back(std::move(pairs));
+                alias.groupWeights.push_back(group.value("weight", 1));
+            }
+        } else {
+            continue;
+        }
+        spec.poolAliases.push_back(std::move(alias));
+    }
     if (spec.startPool.empty()) return std::nullopt;
     return spec;
 }

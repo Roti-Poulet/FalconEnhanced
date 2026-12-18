@@ -1,5 +1,6 @@
 #include "falcon/worldgen/underground.hpp"
 
+#include "falcon/worldgen/aquifer.hpp"
 #include "falcon/worldgen/java_math.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/worldgen/random.hpp"
@@ -7,27 +8,45 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <unordered_map>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace falcon::worldgen {
 
 namespace {
 
 constexpr float kPi = 3.14159265358979f;
-constexpr int kSeaLevel = 63;
-constexpr int kLavaLevel = -56;  // the carvers' lava_level: 8 above the bottom of the world
-constexpr int kMaxY = 319;
-constexpr int kTunnelRange = (4 * 2 - 1) * 16;  // CaveWorldCarver: the longest tunnel, 112 blocks
+constexpr int kTunnelRange = (4 * 2 - 1) * 16;  // (Cave/CanyonWorldCarver.carve) SectionPos.sectionToBlockCoord(getRange() * 2 - 1): the longest tunnel, 112 blocks
 
-bool endsWith(const std::string& s, const char* suffix) {
-    const std::size_t n = std::char_traits<char>::length(suffix);
-    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+// The game's carving mask is a bitset of the whole chunk: CarvingMask.getMinY() + 1 to (getMaxY() - 7) - the carvers never
+// touch the bottom block or the seven at the top, and carveEllipsoid clamps to what the mask can hold.
+constexpr int kMaskMinY = Underground::kMinY + 1;                              // -63
+constexpr int kMaskMaxY = Underground::kMinY + Underground::kHeight - 8;       // 312 (topY 319 minus the seven blocks no carver may cut)
+constexpr int kMaskHeight = kMaskMaxY - kMaskMinY + 1;
+
+// Mth.sin / Mth.cos: the game's 65536-entry table (SIN[i] = (float)Math.sin(i / 10430.378350470453)), not libm - the
+// tunnel walks add these up step by step, and the positions the mask holds are the ones the table's values gave.
+const std::array<float, 65536>& sineTable() {
+    static const std::array<float, 65536> table = [] {
+        std::array<float, 65536> values{};
+        for (std::size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(std::sin(static_cast<double>(i) / 10430.378350470453));
+        // The game's table is Math.sin, and MinGW's libm rounds the one entry at pi differently (0x1.1a6264p-53 in the game,
+        // 0x1.1a6000p-53 here): keep the game's bits, so every angle that lands on that index gives the game's sine.
+        const std::uint32_t pi = 0x250D3132u;
+        std::memcpy(&values[32768], &pi, sizeof pi);
+        return values;
+    }();
+    return table;
 }
+float mthSin(double d) { return sineTable()[static_cast<std::uint32_t>(static_cast<std::int64_t>(d * 10430.378350470453)) & 65535u]; }
+float mthCos(double d) { return sineTable()[static_cast<std::uint32_t>(static_cast<std::int64_t>(d * 10430.378350470453 + 16384.0)) & 65535u]; }
 
 // WorldgenRandom.setLargeFeatureSeed.
 void setLargeFeatureSeed(LegacyRandomSource& random, std::int64_t seed, int chunkX, int chunkZ) {
@@ -48,14 +67,28 @@ float wobble(RandomSource& r, float scale) {
     return (a - b) * c * scale;
 }
 
-// (the vein generator this file used to carry is gone: the ores are the game's own placed features now, world/features.cpp)
-
 }  // namespace
+
+// The bits the carvers of every source chunk that reaches this chunk would set: CarvingMask, one bit per block of the
+// 16 x 16 x 376 volume the game's mask covers.
+class CarveMask {
+public:
+    void set(int lx, int y, int lz) {
+        bits_[static_cast<std::size_t>(y - kMaskMinY) + static_cast<std::size_t>(kMaskHeight) * static_cast<std::size_t>(lx + 16 * lz)] = 1;
+    }
+    [[nodiscard]] bool test(int lx, int y, int lz) const {
+        return bits_[static_cast<std::size_t>(y - kMaskMinY) + static_cast<std::size_t>(kMaskHeight) * static_cast<std::size_t>(lx + 16 * lz)] != 0;
+    }
+
+private:
+    std::vector<std::uint8_t> bits_ = std::vector<std::uint8_t>(static_cast<std::size_t>(16) * 16 * static_cast<std::size_t>(kMaskHeight), 0);
+};
 
 struct Underground::Context {
     std::vector<Block>& blocks;
-    int minX, minZ;                       // the chunk's corner
-    std::array<std::uint8_t, 256> ocean;  // the column has water as its top block
+    Aquifer& aquifer;    // the fill's aquifer for this chunk: what a block a carver cuts becomes
+    int minX, minZ;      // the chunk's corner
+    CarveMask mask;      // what the carvers reach into this chunk (applied in one pass, as the game does)
     [[nodiscard]] static std::size_t index(int lx, int y, int lz) { return static_cast<std::size_t>(y - kMinY) + static_cast<std::size_t>(kHeight) * static_cast<std::size_t>(lx + 16 * lz); }
 };
 
@@ -148,12 +181,12 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
         const bool steep = r.nextInt(6) == 0;
         float f = 0.0f, g = 0.0f;
         for (int j = step; j < distance; ++j) {
-            const double d = 1.5 + static_cast<double>(std::sin(static_cast<float>(j) * kPi / static_cast<float>(distance)) * thickness);
-            const double e = d;  // (the game's y scale is 1 for every tunnel here)
-            const float h = std::cos(pitch);
-            x += static_cast<double>(std::cos(yaw) * h);
-            y += static_cast<double>(std::sin(pitch));
-            z += static_cast<double>(std::sin(yaw) * h);
+            const double d = 1.5 + static_cast<double>(mthSin(static_cast<float>(j) * kPi / static_cast<float>(distance)) * thickness);
+            const double e = d;  // (cave.json has no start_vertical_radius_multiplier: the game's y scale is 1 for every tunnel here)
+            const float h = mthCos(pitch);
+            x += static_cast<double>(mthCos(yaw) * h);
+            y += static_cast<double>(mthSin(pitch));
+            z += static_cast<double>(mthSin(yaw) * h);
             pitch *= steep ? 0.92f : 0.7f;
             pitch += g * 0.1f;
             yaw += f * 0.1f;
@@ -162,7 +195,7 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
             g += wobble(r, 2.0f);
             f += wobble(r, 4.0f);
             if (j == splitAt && thickness > 1.0f) {
-                // The branches have generators of their own, so both can be drawn for now; they are walked after this tunnel's steps, as in the game.
+                // The game makes both branches here, before this tunnel takes another step, so they are walked after this tunnel's steps (carve).
                 const std::int64_t seedA = r.nextLong();
                 const float thicknessA = r.nextFloat() * 0.5f + 0.5f;
                 const std::int64_t seedB = r.nextLong();
@@ -200,7 +233,7 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
             if (random.nextInt(4) == 0) {  // a round room first, then a few more tunnels
                 const double roomVertical = uniformFloat(random, 0.1f, 0.9f);
                 const float roomRadius = 1.0f + random.nextFloat() * 6.0f;
-                const double d = 1.5 + static_cast<double>(std::sin(1.5707963705062866f) * roomRadius);
+                const double d = 1.5 + static_cast<double>(mthSin(1.5707963705062866) * roomRadius);
                 cave.hasRoom = true;
                 cave.room = {x + 1.0, y, z, d, d * roomVertical};
                 tunnels += random.nextInt(4);
@@ -254,17 +287,17 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
         float f = 0.0f, g = 0.0f, pitch = pitch0, yawNow = yaw;
         double px = x, py = y, pz = z;
         for (int step = 0; step < distance; ++step) {
-            double hr = 1.5 + static_cast<double>(std::sin(static_cast<float>(step) * kPi / static_cast<float>(distance)) * thickness);
-            double vr = hr * 3.0;  // y_scale 3
+            double hr = 1.5 + static_cast<double>(mthSin(static_cast<float>(step) * kPi / static_cast<float>(distance)) * thickness);
+            double vr = hr * 3.0;  // shape.y_scale
             hr *= static_cast<double>(uniformFloat(r, 0.75f, 1.0f));
-            // updateVerticalRadius: widest in the middle of the canyon
+            // updateVerticalRadius: widest in the middle of the canyon (y_scale 3, center factor 0, default factor 1)
             const float mid = 1.0f - std::abs(0.5f - static_cast<float>(step) / static_cast<float>(distance)) * 2.0f;
             vr = static_cast<double>(1.0f + 0.0f * mid) * vr * static_cast<double>(uniformFloat(r, 0.75f, 1.0f));
-            const float h = std::cos(pitch);
-            const float p = std::sin(pitch);
-            px += static_cast<double>(std::cos(yawNow) * h);
+            const float h = mthCos(pitch);
+            const float p = mthSin(pitch);
+            px += static_cast<double>(mthCos(yawNow) * h);
             py += static_cast<double>(p);
-            pz += static_cast<double>(std::sin(yawNow) * h);
+            pz += static_cast<double>(mthSin(yawNow) * h);
             pitch *= 0.7f;
             pitch += g * 0.05f;
             yawNow += f * 0.05f;
@@ -279,36 +312,23 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
     return plan;
 }
 
-// WorldCarver.carveEllipsoid, with the game's carveBlock for each cell it keeps. `skip(dx, dy, dz, y)` says which cells of the ellipsoid are left alone.
+// WorldCarver.carveEllipsoid: every cell of the ellipsoid that is not skipped becomes a bit of the mask (the game's carveBlock).
 template <class Skip>
 void Underground::carveEllipsoid(Context& c, double x, double y, double z, double hr, double vr, const Skip& skip) const {
     const int midX = c.minX + 8, midZ = c.minZ + 8;
     if (std::abs(x - midX) > 16.0 + hr * 2.0 || std::abs(z - midZ) > 16.0 + hr * 2.0) return;
     const int x0 = std::max(javaFloor(x - hr) - c.minX - 1, 0), x1 = std::min(javaFloor(x + hr) - c.minX, 15);
-    const int y0 = std::max(javaFloor(y - vr) - 1, kMinY), y1 = std::min(javaFloor(y + vr) + 1, kMaxY);
+    const int y0 = std::max(javaFloor(y - vr) - 1, kMaskMinY), y1 = std::min(javaFloor(y + vr) + 1, kMaskMaxY);
     const int z0 = std::max(javaFloor(z - hr) - c.minZ - 1, 0), z1 = std::min(javaFloor(z + hr) - c.minZ, 15);
     for (int lx = x0; lx <= x1; ++lx) {
         const double dx = (c.minX + lx + 0.5 - x) / hr;
         for (int lz = z0; lz <= z1; ++lz) {
             const double dz = (c.minZ + lz + 0.5 - z) / hr;
             if (dx * dx + dz * dz >= 1.0) continue;
-            bool surfaceReached = false;
-            Block top = Block::Air;
             for (int wy = y1; wy > y0; --wy) {
                 const double dy = (wy - 0.5 - y) / vr;
                 if (skip(dx, dy, dz, wy)) continue;
-                Block& cell = c.blocks[Context::index(lx, wy, lz)];
-                const std::size_t block = registry_.state(cell).block;
-                if (surfaceKind_[block] != 0) {  // the top of the world is being cut: the soil below must show as the top again
-                    surfaceReached = true;
-                    top = surfaceKind_[block] == 1 ? b_.grass : b_.mycelium;
-                }
-                if (carvable_[block] == 0) continue;
-                cell = wy <= kLavaLevel ? b_.lava : (wy < kSeaLevel && c.ocean[static_cast<std::size_t>(lx + 16 * lz)] != 0 ? b_.water : Block::Air);
-                if (surfaceReached && wy - 1 >= kMinY) {
-                    Block& below = c.blocks[Context::index(lx, wy - 1, lz)];
-                    if (below == b_.dirt) below = top;
-                }
+                c.mask.set(lx, wy, lz);
             }
         }
     }
@@ -329,7 +349,8 @@ void Underground::carve(Context& c, int sourceX, int sourceZ) const {
         const double floorLevel = cave.floorLevel;
         const auto skip = [floorLevel](double dx, double dy, double dz, int) { return dy <= floorLevel || dx * dx + dy * dy + dz * dz >= 1.0; };
         if (cave.hasRoom) carveEllipsoid(c, cave.room.x, cave.room.y, cave.room.z, cave.room.hr, cave.room.vr, skip);
-        // A tunnel that stops reaching the chunk ends there, and its branches (if it has any) are never made.
+        // A step that cannot reach this chunk ends its tunnel before the split (the split is where the branches start, so the
+        // branches of a tunnel that never got there do not exist); a tunnel that did reach it keeps them.
         std::function<void(const SourcePlan::Tunnel&)> run;
         run = [&](const SourcePlan::Tunnel& tunnel) {
             for (const SourcePlan::Step& s : tunnel.steps) {
@@ -360,37 +381,58 @@ Underground::Underground(const BlockRegistry& registry, std::int64_t seed) : reg
     b_.grass = named("grass_block");
     b_.mycelium = named("mycelium");
     b_.dirt = named("dirt");
+    b_.bedrock = named("bedrock");
 
-    // The blocks the carvers cut (#minecraft:overworld_carver_replaceables): the stones, dirt, sand, terracotta, the ores, and a few more. By block (not state).
-    carvable_.assign(registry.blocks().size(), 0);
+    // #minecraft:uncarvable is bedrock and nothing else, and it is the only test the game's applyCarvingMask makes before
+    // it asks the aquifer: every other block in the chunk - stone, deepslate, dirt, sand, water, anything - can be cut.
+    bedrock_.assign(registry.blocks().size(), 0);
     surfaceKind_.assign(registry.blocks().size(), 0);
-    static const char* const kNames[] = {"stone", "granite",   "diorite",   "andesite",   "tuff",   "deepslate", "calcite",   "dirt",     "coarse_dirt", "podzol",    "grass_block", "mycelium", "rooted_dirt",
-                                         "sand",  "red_sand",  "gravel",    "sandstone",  "red_sandstone", "terracotta", "clay", "snow_block", "powder_snow", "packed_ice", "snow",  "moss_block"};
     for (std::size_t i = 0; i < registry.blocks().size(); ++i) {
         const std::string& n = registry.blocks()[i].name;
-        bool yes = endsWith(n, "_ore") || endsWith(n, "_terracotta");
-        for (const char* k : kNames) yes = yes || n == k;
-        carvable_[i] = yes ? 1 : 0;
+        bedrock_[i] = n == "bedrock" ? 1 : 0;
         surfaceKind_[i] = n == "grass_block" ? 1 : n == "mycelium" ? 2 : 0;
     }
 }
 
-void Underground::apply(std::vector<Block>& blocks, int chunkX, int chunkZ, const OverworldGenerator& generator) const {
-    (void)generator;  // (the ores that used to read the biome here are the game's placed features now)
-    Context c{blocks, chunkX * 16, chunkZ * 16, {}};
+// NoiseBasedChunkGenerator.applyCarvingMask, after the mask of all 17 x 17 sources is complete: per column of the chunk, top
+// down, every masked block is what the aquifer says for it at a density of 0 (a cave is empty, not rock), and a block the
+// aquifer calls stone is left alone. A column that loses its grass or mycelium to a cave keeps a top of that kind on the
+// dirt underneath.
+void Underground::applyMask(Context& c) const {
     for (int lx = 0; lx < 16; ++lx) {
         for (int lz = 0; lz < 16; ++lz) {
-            for (int y = kMaxY; y >= kMinY; --y) {
-                const Block b = blocks[Context::index(lx, y, lz)];
-                if (registry_.isAir(b)) continue;
-                c.ocean[static_cast<std::size_t>(lx + 16 * lz)] = registry_.state(b).has(kStateWater) ? 1 : 0;
-                break;
+            bool surfaceReached = false;
+            Block top = b_.grass;
+            for (int wy = kMaskMaxY; wy >= kMaskMinY; --wy) {
+                if (!c.mask.test(lx, wy, lz)) {
+                    surfaceReached = false;  // (the game visits each run of set bits of a column separately, and this is where a run ends)
+                    continue;
+                }
+                Block& cell = c.blocks[Context::index(lx, wy, lz)];
+                const std::size_t block = registry_.state(cell).block;
+                if (surfaceKind_[block] != 0) {  // the game's `state.is(GRASS_BLOCK) || state.is(MYCELIUM)`
+                    surfaceReached = true;
+                    top = surfaceKind_[block] == 1 ? b_.grass : b_.mycelium;
+                }
+                const Aquifer::Substance substance = c.aquifer.computeSubstance(c.minX + lx, wy, c.minZ + lz, 0.0);
+                if (substance == Aquifer::Substance::Default) continue;
+                cell = substance == Aquifer::Substance::Water ? b_.water : substance == Aquifer::Substance::Lava ? b_.lava : Block::Air;
+                if (surfaceReached && wy - 1 >= kMinY) {
+                    Block& below = c.blocks[Context::index(lx, wy - 1, lz)];
+                    if (below == b_.dirt) below = top;
+                }
             }
         }
     }
+}
+
+void Underground::apply(std::vector<Block>& blocks, int chunkX, int chunkZ, const OverworldGenerator& generator, Aquifer& aquifer) const {
+    (void)generator;  // (the ores that used to read the biome here are the game's placed features now)
+    Context c{blocks, aquifer, chunkX * 16, chunkZ * 16, {}};
     for (int dz = -8; dz <= 8; ++dz) {  // the carvers of every chunk within eight, as the game replays them
         for (int dx = -8; dx <= 8; ++dx) carve(c, chunkX + dx, chunkZ + dz);
     }
+    applyMask(c);
 }
 
 }  // namespace falcon::worldgen

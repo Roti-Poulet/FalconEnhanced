@@ -136,6 +136,14 @@ public:
             if (registry.type(b).name == "grass_block") {
                 s.faceLayer = {kGrassSide, kGrassSide, kGrassTop, kGrassBottom, kGrassSide, kGrassSide};
             }
+        } else if (const std::string& name = registry.type(b).name; name.size() > 7 && name.compare(name.size() - 7, 7, "_leaves") == 0) {
+            // (as BlockModels bakes them: a see-through cube whose faces between two of the same block are culled)
+            s.kind = falcon::RenderKind::Cube;
+            s.faceLayer.fill(static_cast<std::uint16_t>(falcon::stateId(b)));
+            s.faceTint.fill(-1);
+            s.type = falcon::RenderType::Cutout;
+            s.cullSame = true;
+            s.leaves = true;
         }
         return cache_.emplace(falcon::stateId(b), std::move(s)).first->second;
     }

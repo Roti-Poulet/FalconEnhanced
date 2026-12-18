@@ -89,7 +89,7 @@ function Footer() {
             <img src="/falcon.png" alt="" width="26" height="26" />
             <span className="brand-name">Falcon</span>
           </a>
-          <p>A Minecraft: Java Edition 26.3 client, rebuilt in C++ and open source.</p>
+          <p>A Minecraft: Java Edition 26.4 client, rebuilt in C++ and open source.</p>
           <p className="footer-meta mono">
             v{VERSION} · {LICENSE}
           </p>

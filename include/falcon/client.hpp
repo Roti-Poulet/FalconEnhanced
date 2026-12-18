@@ -97,6 +97,7 @@ struct ClientOptions {
     std::vector<ScriptedMouse> mouseEvents;            // --press/--release X,Y,BUTTON@S and --move X,Y@S
     bool holdShift = false;                            // --shift: shift counts as held (for a shift-click)
     std::vector<std::string> give;                     // --give ITEM[:COUNT] (repeatable): put items in the inventory
+    std::vector<std::pair<std::string, double>> commands;  // --command TEXT@S (repeatable): run a chat command once the world is open
     std::vector<ScriptedHurt> hurts;                   // --hurt SPECIES:AMOUNT@S (repeatable): damage every mob of that type
     bool cheats = false;                               // --cheats: commands allowed whatever the world says
     std::optional<int> gameType;                       // --gamemode survival|creative: overrides the world's game mode

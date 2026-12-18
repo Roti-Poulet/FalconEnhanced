@@ -70,6 +70,11 @@ struct CommandParse {
 // Parses a command (the text after the "/").
 [[nodiscard]] CommandParse parseCommand(const CommandTree& tree, const CommandContext& context, const std::string& text);
 
+// A range as the game's own arguments read it (minecraft:int_range, minecraft:float_range, and the min/max of a number): "5" (that one value),
+// "1..5", "..5" and "1.." (open at an end). Integer ranges take no fraction. `sv_lo`/`hi` are what the text said; an open end is -inf/inf.
+// The tree uses it to check an argument, and the commands that take a range (/random, /execute if score) use it to read one.
+[[nodiscard]] bool parseCommandRange(const std::string& text, bool integer, double& lo, double& hi);
+
 struct CommandSuggestions {
     std::size_t start = 0;               // where in the text the word being typed begins: what a suggestion replaces
     std::vector<std::string> list;       // sorted

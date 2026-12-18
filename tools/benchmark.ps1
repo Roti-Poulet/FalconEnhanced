@@ -30,8 +30,8 @@ param(
     # A pack in $GameDir\shaderpacks to draw through (see the header); -Vanilla clears the selection.
     [string] $ShaderPack,
     [switch] $Vanilla,
-    # The folders of the game's files: the launcher's own by default, and the newest copy of 26.3 that a launcher has unpacked under %APPDATA% for the data tables.
-    [string] $Assets = "$env:LOCALAPPDATA\Falcon\game\26.3\assets",
+    # The folders of the game's files: the launcher's own by default, and the newest copy of 26.4 that a launcher has unpacked under %APPDATA% for the data tables.
+    [string] $Assets = "$env:LOCALAPPDATA\Falcon\game\26.4\assets",
     [string] $Data,
     # A throw-away game folder holding a world called "New World" (made from -Level when it does not exist). The world's chunks are cached in it.
     [string] $GameDir = "$env:TEMP\falcon-benchmark",
@@ -39,8 +39,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Data) {
-    # (<launcher>\versions\<build>\.local\<client>\26.3: no launcher is named, every launcher installed under %APPDATA% is looked in)
-    $Data = Get-ChildItem (Join-Path $env:APPDATA '*\versions\*\.local\*\26.3') -Directory -ErrorAction SilentlyContinue |
+    # (<launcher>\versions\<build>\.local\<client>\26.4: no launcher is named, every launcher installed under %APPDATA% is looked in)
+    $Data = Get-ChildItem (Join-Path $env:APPDATA '*\versions\*\.local\*\26.4') -Directory -ErrorAction SilentlyContinue |
         Where-Object { Test-Path "$_\registries.json" } | Select-Object -Last 1
 }
 if (-not (Test-Path "$GameDir\saves\New World\level.dat")) {

@@ -1,5 +1,6 @@
 #include "falcon/worldgen/overworld_generator.hpp"
 
+#include "falcon/worldgen/beardifier.hpp"
 #include "falcon/worldgen/java_math.hpp"
 
 #include <algorithm>
@@ -207,11 +208,15 @@ OverworldGenerator::~OverworldGenerator() {
 }
 
 OverworldGenerator::Workspace& OverworldGenerator::workspace() const {
-    thread_local std::vector<std::unique_ptr<Workspace>> spaces;
+    // (a thread_local pointer, and no eviction: MinGW runs a thread_local constructor on one thread only, and a caller
+    // keeps this workspace for the whole chunk, so evicting the oldest freed one still in use -- see density.cpp
+    // threadEvaluator for the same two bugs.)
+    static thread_local std::vector<std::unique_ptr<Workspace>>* spacesPtr = nullptr;
+    if (spacesPtr == nullptr) spacesPtr = new std::vector<std::unique_ptr<Workspace>>();
+    std::vector<std::unique_ptr<Workspace>>& spaces = *spacesPtr;
     for (const auto& w : spaces) {
         if (w->generatorId == id_) return *w;
     }
-    if (spaces.size() >= 3) spaces.erase(spaces.begin());
     spaces.push_back(std::make_unique<Workspace>(*this));
     return *spaces.back();
 }
@@ -323,6 +328,16 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
 
 // ===============================================================================================================
 void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) const {
+    // Beardifier.forStructuresInChunk: the structures near this chunk carve the noise (an ancient city's cavern, the stone
+    // the trial chambers close their caves with). The provider is the buildings' (world/structures.hpp); a generator
+    // without one fills the chunk with the noise alone. The pointer is set on this thread only, for this fill.
+    const std::shared_ptr<const BeardProvider> provider = beardProvider();
+    const std::shared_ptr<const Beardifier> beard = provider && *provider ? (*provider)(cx, cz) : nullptr;
+    struct BeardScope {
+        const Beardifier* previous;
+        explicit BeardScope(const Beardifier* beard) : previous(threadBeardifier()) { setThreadBeardifier(beard); }
+        ~BeardScope() { setThreadBeardifier(previous); }
+    } beardScope(beard.get());
     const NoiseSettings& st = router_->settings();
     const int minY = st.minY, height = st.height;
 
@@ -339,6 +354,11 @@ void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) con
     w.fluidUpdates.clear();
     const bool track = options_.trackFluidUpdates;
     Block* blocks = w.blocks.data();
+    // Above this line computeSubstance can only answer with the fluid picker's own value (the game's own shortcut: the
+    // aquifer is not asked there at all), and nothing of its state is touched, so doFill answers it itself. It is the
+    // top of every column but the ocean's: a fifth of the blocks a chunk fills, and a call for each of them was two
+    // thirds of the aquifer stage.
+    const int skipAbove = w.aquifer.skipSamplingAboveY();
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
             const std::size_t off = static_cast<std::size_t>(height) * (static_cast<std::size_t>(x) + 16u * static_cast<std::size_t>(z));
@@ -347,7 +367,26 @@ void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) con
             const int wx = cx * 16 + x, wz = cz * 16 + z;
             int first = minY;  // first available y of WORLD_SURFACE_WG
             bool seen = false;
-            for (int yi = height - 1; yi >= 0; --yi) {
+            int yi = height - 1;
+            for (; yi >= 0 && minY + yi > skipAbove; --yi) {
+                const float d = dcol[yi];
+                Block b;
+                if (d > 0.0f) {
+                    b = stone_;
+                } else {
+                    switch (w.aquifer.pickerSubstance(minY + yi)) {
+                        case Aquifer::Substance::Water: b = water_; break;
+                        case Aquifer::Substance::Lava: b = lava_; break;
+                        default: b = air_; break;
+                    }
+                }
+                col[yi] = b;
+                if (!seen && b != air_) {
+                    first = minY + yi + 1;
+                    seen = true;
+                }
+            }
+            for (; yi >= 0; --yi) {
                 const int y = minY + yi;
                 const float d = dcol[yi];
                 Block b;
@@ -464,7 +503,7 @@ std::shared_ptr<Chunk> OverworldGenerator::generate(int chunkX, int chunkZ, Chun
     Workspace& w = workspace();
     runStages(w, chunkX, chunkZ, Stage::Surface);
     Lap lap;
-    if (stage_) stage_(w.blocks, chunkX, chunkZ);
+    if (stage_) stage_(w.blocks, chunkX, chunkZ, w.aquifer);
     lap.to(5);
     auto chunk = std::make_shared<Chunk>();
     buildChunk(w, *chunk, &extras);
@@ -476,7 +515,7 @@ std::shared_ptr<Chunk> OverworldGenerator::generate(int chunkX, int chunkZ, Chun
 std::shared_ptr<Chunk> OverworldGenerator::generate(int chunkX, int chunkZ) const {
     Workspace& w = workspace();
     runStages(w, chunkX, chunkZ, Stage::Surface);
-    if (stage_) stage_(w.blocks, chunkX, chunkZ);
+    if (stage_) stage_(w.blocks, chunkX, chunkZ, w.aquifer);
     auto chunk = std::make_shared<Chunk>();
     buildChunk(w, *chunk, nullptr);
     return chunk;

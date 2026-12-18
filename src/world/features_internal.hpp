@@ -128,6 +128,7 @@ struct BlockPredicate {
     Block state = Block::Air;    // would_survive
     std::string tag;             // matching_block_tag
     std::vector<Block> blocks;   // matching_blocks
+    std::vector<std::string> names;  // matching_blocks with a list of block names, until the loader resolves them
     std::vector<BlockPredicate> children;
 };
 
@@ -170,25 +171,38 @@ struct ConfiguredFeature {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// The chunk being decorated: the blocks themselves, with the game's heightmaps kept up to date, so that every feature
-// sees what the features before it did (a flower lands on the ground, not inside a trunk).
+// The window of nine chunks being decorated (Features::Nine): the blocks themselves, with the game's heightmaps kept up
+// to date, so that every feature sees what the features before it did (a flower lands on the ground, not inside a trunk).
 class FeatureWorld {
 public:
     enum HeightmapKind : std::uint8_t { WorldSurface = 0, OceanFloor = 1, MotionBlocking = 2, MotionBlockingNoLeaves = 3 };
 
-    FeatureWorld(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras, const worldgen::OverworldGenerator& generator,
-                 const BlockRegistry& registry);
+    static constexpr int kWidth = 48;           // blocks across the nine chunks (a pass of the game's model)
+    static constexpr int kColumns = kWidth * kWidth;
+
+    FeatureWorld(const Features::Nine& nine, int chunkX, int chunkZ, const worldgen::OverworldGenerator& generator, const BlockRegistry& registry,
+                 const BlockTags& tags, std::vector<Features::Write>* writes);
     // Writes the blocks back into the chunk (one rebuilt section per touched section).
     void writeBack(Chunk& chunk);
 
     [[nodiscard]] int chunkX() const { return chunkX_; }
     [[nodiscard]] int chunkZ() const { return chunkZ_; }
-    [[nodiscard]] bool inside(int x, int z) const;
-    [[nodiscard]] Block get(int x, int y, int z) const;
-    // Out of the world or out of this chunk: dropped (see the comment in features.hpp).
+    // (inside() and get() are here, not in features.cpp: a feature body asks them thousands of times a placement, and a
+    // call it cannot see the body of is a call per block of a tree or a vein.)
+    [[nodiscard]] bool inside(int x, int z) const {
+        if (writes_ == nullptr) return (x >> 4) == chunkX_ && (z >> 4) == chunkZ_;  // (the old path: this chunk only)
+        return x >= originX_ && x < originX_ + width_ && z >= originZ_ && z < originZ_ + width_;
+    }
+    [[nodiscard]] Block get(int x, int y, int z) const {
+        if (y < kMinY || y >= kMaxY) return Block::Air;
+        if (!inside(x, z)) return Block::Air;
+        return blocks_[static_cast<std::size_t>(index(x, y, z))];
+    }
+    // Out of the world or out of the nine chunks: dropped (see the comment in features.hpp).
     void set(int x, int y, int z, Block block);
     // Heightmap.getFirstAvailable (the y of the first free block above the highest that counts), for an x/z anywhere:
-    // the neighbouring columns (which a patch's offset may reach) come from the generator's own surface estimate.
+    // a column of the eight neighbours comes from its own chunk's heightmap, one beyond them from the generator's own
+    // surface estimate.
     [[nodiscard]] int height(int kind, int x, int z) const;
     // The biome the game's BiomeManager answers for a block position (nullptr when no biome data is available).
     [[nodiscard]] worldgen::BiomeId biomeAt(int x, int y, int z) const;
@@ -196,22 +210,45 @@ public:
     [[nodiscard]] int changes() const { return changes_; }
 
 private:
-    [[nodiscard]] int index(int x, int y, int z) const { return (y - kMinY) * 256 + (z << 4) + x; }
+    [[nodiscard]] int index(int x, int y, int z) const { return (y - kMinY) * columns_ + (z - originZ_) * width_ + (x - originX_); }
     [[nodiscard]] bool counts(int kind, Block block, int y) const;
+    // The four heightmaps' answers for one block, as bits (counts() reads them; see the note in features.cpp).
+    [[nodiscard]] std::uint8_t countMask(Block block) const;
     void setHeight(int x, int z, int y);
 
-    std::vector<Block> blocks_;
-    mutable std::array<std::int16_t, 4 * 256> heights_{};
-    mutable std::array<bool, 4 * 256> heightKnown_{};
+    // The heightmap bits of the blocks this pass has asked about, by the block's index in the registry (the two it holds
+    // are the two tag lookups of the game's Heightmap.Types). Bit `kind` is that heightmap's answer; 0xFFFF is an empty
+    // slot, and no block registry has that many blocks.
+    static constexpr std::size_t kCountSlots = 256;
+    struct CountSlot {
+        std::uint16_t block = 0xFFFF;
+        std::uint8_t mask = 0;
+    };
+    mutable std::array<CountSlot, kCountSlots> countSlots_{};
+
+    // The window's blocks, height first (index()): a thread-local buffer of the pass's own thread, reused by the next
+    // pass, because every pass fills all of it from its nine chunks and a fresh 1.7 MB buffer a pass is a cost with
+    // nothing to show for it (see takeArenaBlocks in features.cpp).
+    Block* blocks_ = nullptr;
+    mutable std::array<std::int16_t, 4 * kColumns> heights_{};  // (sized for the nine chunks; the old path uses one of them)
+    mutable std::array<bool, 4 * kColumns> heightKnown_{};
     int chunkX_ = 0, chunkZ_ = 0;
+    // The window's size: the nine chunks around this one (a pass of the game's model), or just this one (the old path, whose
+    // world is one chunk and which keeps only what lands inside it). 48 x 48 blocks against 16 x 16: the nine-chunk window is
+    // nine times the memory for the same columns of one chunk, so the old path keeps the small one.
+    int width_ = 16, columns_ = 256;
+    int originX_ = 0, originZ_ = 0;  // the world x/z of the window's first block (the north-west chunk's corner)
     int changes_ = 0;
     const worldgen::OverworldGenerator& generator_;
     const BlockRegistry& registry_;
-    std::array<bool, kSectionCount> touched_{};
-    // The biomes asked for while this chunk is decorated, by quart position: the game's BiomeManager keeps exactly this
-    // cache (a HashMap from a quart pos), and the biome filter asks for the same quart over and over (every feature of
-    // every step that lands in it), each answer costing the climate noises.
-    mutable std::unordered_map<std::int64_t, worldgen::BiomeId> biomeQuarts_;
+    const BlockTags& tags_;   // the heightmaps of 26.3 are tag-based (see counts())
+    std::vector<Features::Write>* writes_ = nullptr;  // the pass's writes, for the chunk they fall in (features.hpp)
+    std::array<bool, kSectionCount> touched_{};  // (the old path: the sections that changed, for writeBack)
+    // The nine chunks' quart-resolution biome maps (north-west first), for biomeAt: a chunk's map holds
+    // tree_.searchCanonical of every 4x4x4 cell of it, which is exactly what the zoomed lookup asks the R-tree for, so a
+    // position whose fuzzed quart falls in one of the nine is answered from the map instead of from the climate noises.
+    // Null where the caller gave no extras (and for the eight neighbours on the old one-chunk path).
+    std::array<const worldgen::ChunkExtras*, 9> extras_{};
 };
 
 // The table itself. One per world (shared by the threads that decorate chunks; everything here is read-only after
@@ -249,16 +286,23 @@ struct Features::Impl {
     std::shared_ptr<const BlockTags> tags;
     std::filesystem::path dataRoot;
     features::HeightBounds bounds{};   // the dimension's min y and height (NoiseSettings)
+    // The two id -> index tables: a selector names another feature by id at every tree it grows (random_selector is how
+    // the data grows a forest), and looking one up by walking the list is 1 800 string compares a call. The hash takes a
+    // string_view, so the lookup does not build a std::string for the id either.
+    struct StringHash {
+        using is_transparent = void;
+        [[nodiscard]] std::size_t operator()(std::string_view text) const { return std::hash<std::string_view>{}(text); }
+    };
+    std::unordered_map<std::string, std::int32_t, StringHash, std::equal_to<>> configuredId;
+    std::unordered_map<std::string, std::int32_t, StringHash, std::equal_to<>> placedId;
 
     [[nodiscard]] const features::ConfiguredFeature& configuredOf(const features::PlacedFeature& feature) const {
         return configured[static_cast<std::size_t>(feature.configured)];
     }
     // A configured feature by id (an inline placed feature inside a selector names one this way), null when there is none.
     [[nodiscard]] const features::ConfiguredFeature* findConfigured(std::string_view id) const {
-        for (const auto& feature : configured) {
-            if (feature.id == id) return &feature;
-        }
-        return nullptr;
+        const auto it = configuredId.find(id);
+        return it == configuredId.end() ? nullptr : &configured[static_cast<std::size_t>(it->second)];
     }
     [[nodiscard]] bool biomeHas(std::size_t featureIndex, worldgen::BiomeId biome) const {
         return featureIndex < biomeHasFeature.size() && biome < biomeHasFeature[featureIndex].size() && biomeHasFeature[featureIndex][biome] != 0;
@@ -287,12 +331,22 @@ struct Context {
     // The placed feature being placed (the biome filter asks whether the biome there grows it).
     const PlacedFeature* placed = nullptr;
     std::int32_t placedIndex = -1;
-    // A neighbour chunk's features are run by this chunk only for the part that reaches into it: a feature is only called
-    // for a position within this margin of the chunk (the game writes into its neighbours; here each chunk does the
-    // neighbour's part itself, see features.hpp).
+    // Only the old one-chunk-at-a-time path uses these (Features::decorate, for the tools and the tests): it runs a
+    // neighbour's features itself and keeps the part of them that lands in this chunk, so a feature is only worth running
+    // for an origin near the chunk. A pass of the game's own model (Features::decorateOnce) writes into the whole nine-chunk
+    // window and needs no margin: nearOnly stays false and every feature is run.
     bool nearOnly = false;
     int targetX = 0, targetZ = 0;
-    static constexpr int kBorderMargin = 8;
+    // How far outside this chunk a feature's origin may be and still be worth running in a neighbour pass. A feature's
+    // blocks reach further than its origin: an ore vein's box is 2 * (ceil(size / 8) + ceil((size / 16 * 2 + 1) / 2))
+    // wide (13 blocks for a size-64 vein), a tree's crown 3 to 6, a lake's basin more. 8 was too small for the ores:
+    // the granite a vein of the south neighbour leaves at z 608..611 was lost, because its origin sat 9 to 13 blocks
+    // into that neighbour and the feature was never run. 16 is what the ores need and what the old path now pays for: a
+    // border pass runs every feature whose origin is within the margin, so doubling it took the eight neighbour passes of a
+    // chunk from ~38 to ~81 ms (measured: tools/bench_chunks --old-decoration --size 8, 74.9 against 116.7 ms a chunk).
+    // The dimensions that still use this path (the Nether and the End) go through world/proto_window.hpp instead, where the
+    // margin does not exist (a pass writes into the whole nine-chunk window).
+    static constexpr int kBorderMargin = 16;
 
     [[nodiscard]] bool nearTarget(int x, int z) const {
         return !nearOnly || (x >= targetX - kBorderMargin && x < targetX + 16 + kBorderMargin && z >= targetZ - kBorderMargin && z < targetZ + 16 + kBorderMargin);
@@ -302,6 +356,67 @@ struct Context {
 
 // feature_tree.cpp
 [[nodiscard]] bool placeTree(Context& context, const nlohmann::json& config, int x, int y, int z);
+
+// ---------------------------------------------------------------------------------------------------------------
+// What one node of the game's data says, worked out once instead of once per placement.
+//
+// A configured feature's JSON is read from disk once (Features::load) and never changes again, so the same node is asked
+// the same question a thousand times: a tree resolves its trunk and foliage providers at every tree, an ore re-reads its
+// targets at every vein, a patch resolves its plant at every block. Resolving one is a name parse (BlockRegistry::parse:
+// build the state's text, hash it, walk the registry's tables).
+//
+// NodeMemo keeps the answer to one such question, keyed by the node's address, in a small direct-mapped table per thread
+// (a collision only costs the parse again). An address is only stable while its table lives, so every memo also carries
+// the epoch: Features::load bumps it, and a memo made for another table -- the previous world's -- is dropped whole.
+[[nodiscard]] std::uint64_t dataEpoch();
+void bumpDataEpoch();  // (Features::load: the addresses of the last table mean nothing now)
+
+template <typename T, std::size_t kSlots = 512>
+class NodeMemo {
+public:
+    [[nodiscard]] const T* find(const void* node) const {
+        sync();
+        const Slot& slot = slots_[slotOf(node)];
+        return slot.owner == node ? &slot.value : nullptr;
+    }
+    // The slot for `node`, emptied and ready to be filled.
+    T& add(const void* node) {
+        sync();
+        Slot& slot = slots_[slotOf(node)];
+        slot.owner = node;
+        slot.value = T{};
+        return slot.value;
+    }
+
+private:
+    struct Slot {
+        const void* owner = nullptr;
+        T value{};
+    };
+    static std::size_t slotOf(const void* node) { return (reinterpret_cast<std::uintptr_t>(node) >> 4) & (kSlots - 1); }
+    void sync() const {
+        const std::uint64_t now = dataEpoch();
+        if (seen_ == now) return;
+        for (Slot& slot : slots_) slot.owner = nullptr;
+        seen_ = now;
+    }
+    mutable std::uint64_t seen_ = 0;
+    mutable std::array<Slot, kSlots> slots_{};
+};
+
+// A block state provider's answer for one node, when that answer is a fixed block: see stateOf.
+[[nodiscard]] bool plainState(const nlohmann::json& entry, const BlockRegistry& registry, Block& out);
+// The probes of features.hpp, read once at start-up (see features.cpp).
+struct FeatureProbes;
+[[nodiscard]] const FeatureProbes& featureProbes();
+// The three sets a tree decorator reads (TreeDecorator.Context): the logs and the leaves of what was placed, and the
+// positions the decorators themselves wrote (TreeFeature's own fourth set). FallenTreeFeature hands a decorator its
+// stump or its fallen log with no leaves and no roots, so the runner is shared.
+struct TreeDecoratorLists {
+    std::vector<std::array<int, 3>> logs{}, leaves{}, decorated{};
+};
+// TreeDecorator.place over a list of decorators, in the data's order (feature_tree.cpp).
+void runDecorators(Context& context, const nlohmann::json& decorators, TreeDecoratorLists& lists);
 // feature_kinds.cpp
 [[nodiscard]] bool placeConfigured(Context& context, const ConfiguredFeature& feature, int x, int y, int z);
 [[nodiscard]] bool placeConfiguredType(Context& context, std::string_view type, const nlohmann::json& doc, int x, int y, int z);

@@ -152,6 +152,11 @@ target_link_libraries(falcon_dim_probe PRIVATE falcon::core falcon_warnings)
 add_executable(falcon_feature_probe EXCLUDE_FROM_ALL ../tools/feature_probe.cpp)
 target_link_libraries(falcon_feature_probe PRIVATE falcon::core falcon_warnings)
 
+# Where a seed's strongholds are, and (later) what their pieces put down (tools/structure_probe.cpp): the port of
+# ConcentricRingsStructurePlacement checked against a server's own /locate answer.
+add_executable(falcon_structure_probe EXCLUDE_FROM_ALL ../tools/structure_probe.cpp)
+target_link_libraries(falcon_structure_probe PRIVATE falcon::core falcon_warnings)
+
 # The 1:1 terrain comparison: the chunks the real server wrote (tools/terrain/gen_reference.ps1) against Falcon's own, block for
 # block, every difference attributed to the stage of the generator that made it (tools/terrain/compare.cpp).
 add_executable(falcon_terrain_compare EXCLUDE_FROM_ALL ../tools/terrain/compare.cpp)
@@ -163,6 +168,16 @@ target_include_directories(falcon_terrain_compare PRIVATE "${stb_image_SOURCE_DI
 # threshold in the data was calibrated against.
 add_executable(falcon_noise_stats EXCLUDE_FROM_ALL ../tools/terrain/noise_stats.cpp)
 target_link_libraries(falcon_noise_stats PRIVATE falcon::core falcon_warnings)
+
+# One column of the Overworld's density function term by term (tools/terrain/density_probe.cpp): which term decides
+# stone or air at a block, so a "the game has a cave here and we have rock" can be read as a term, not a guess.
+add_executable(falcon_density_probe EXCLUDE_FROM_ALL ../tools/terrain/density_probe.cpp)
+target_link_libraries(falcon_density_probe PRIVATE falcon::core falcon_warnings)
+
+# The aquifer's cells (tools/terrain/aquifer_probe.cpp): centres, levels and the floodedness read at each centre, in the
+# same form as tools/terrain/aquifer_oracle.java, for a "the game has air here and we have water" in a block that is not stone.
+add_executable(falcon_aquifer_probe EXCLUDE_FROM_ALL ../tools/terrain/aquifer_probe.cpp)
+target_link_libraries(falcon_aquifer_probe PRIVATE falcon::core falcon_warnings)
 
 # The resource packs a server sends: the packets that carry them, the SHA-1 a download is checked by, and the pack stack they go on
 # (no network and no graphics card).

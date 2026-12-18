@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -134,6 +135,23 @@ std::uint8_t LodSurface::shadeOf(int top, int north, int south, int west, int ea
     return static_cast<std::uint8_t>(255 - shaded * 22);
 }
 
+void LodSurface::BiomeCache::begin(std::size_t columns) {
+    // Twice the columns (a place is often shared, but a call that reads one column twice must still fit), never below
+    // a tile's own 4096, and grown only when the columns outnumber what the last call left. The cap keeps a test grid
+    // of tens of thousands of columns from holding megabytes a worker; past it the table is simply fuller.
+    constexpr std::size_t kMaxSlots = 1u << 16;
+    std::size_t want = 4096;
+    while (want < columns * 2 && want < kMaxSlots) want *= 2;
+    if (slots.size() < want) {
+        slots.assign(want, Entry{});
+        generation = 0;  // (a fresh table: every stamp is stale)
+    }
+    if (++generation == 0) {
+        for (Entry& e : slots) e.stamp = 0;
+        generation = 1;
+    }
+}
+
 BiomeId LodSurface::BiomeCache::at(const OverworldGenerator& generator, int x, int y, int z, int stride) {
     // The key is the coarse place: the game's own biome noise is sampled every four blocks, so four by four columns and four blocks of height share one
     // answer. (Every column of the finest levels used to ask again, sixteen times over for the same place: a third of the LODs' cost was that one lookup.)
@@ -141,11 +159,27 @@ BiomeId LodSurface::BiomeCache::at(const OverworldGenerator& generator, int x, i
     const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x / quant)) << 42) ^
                               (static_cast<std::uint64_t>(static_cast<std::uint32_t>(y >> 2)) << 21) ^
                               static_cast<std::uint32_t>(z / quant);
-    const auto it = values.find(key);
-    if (it != values.end()) return it->second;
-    const BiomeId biome = generator.biomeAt(x, y, z);
-    values.emplace(key, biome);
-    return biome;
+    const std::uint64_t stored = key + 1u;  // (0 marks a slot this call has not filled)
+    const auto mask = static_cast<std::uint64_t>(slots.size() - 1);
+    // Fibonacci hashing of the key: the places of a tile are spread out over the whole table instead of clustering in it.
+    // (The table is a power of two, so the top bits of the product are the slot.)
+    const auto shift = 64 - std::countr_zero(slots.size());
+    auto slot = static_cast<std::uint64_t>((stored * 0x9E3779B97F4A7C15ull) >> shift) & mask;
+    // (The table is twice the call's columns, so this finds a free slot; the bound is only so that a table that is somehow
+    // fuller cannot hang the game: it gives the answer uncached.)
+    for (std::size_t probe = 0; probe < slots.size(); ++probe) {
+        Entry& e = slots[slot];
+        if (e.stamp != generation) {
+            const BiomeId biome = generator.biomeAt(x, y, z);
+            e.key = stored;
+            e.stamp = generation;
+            e.value = biome;
+            return biome;
+        }
+        if (e.key == stored) return e.value;
+        slot = (slot + 1) & mask;
+    }
+    return generator.biomeAt(x, y, z);
 }
 
 LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, BiomeCache* biomes, int biomeStride) const {
@@ -201,7 +235,11 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                     double u = 0.0;
                     std::uint64_t h = 0;
                     if (fine) {
-                        if (!lodTreeCandidate(seed_, tx, tz, u, h) || u >= density) continue;
+                        // (the density first: it turns down about nine candidates in ten with the one hash the candidate needs
+                        // anyway, before the 24 hashes of its neighbourhood are spent)
+                        u = lodTreeChance(seed_, tx, tz, h);
+                        if (u >= density) continue;
+                        if (!lodTreeUnbeaten(seed_, tx, tz, u)) continue;
                         const std::uint8_t kind = lodTreeKind(h, trees.kinds);
                         if (kind == kLodTreeNone || std::abs(tx - x) > lodTreeCrownRadius(kind) || std::abs(tz - z) > lodTreeCrownRadius(kind)) continue;
                         LodCrownColumn crown[64];
@@ -383,6 +421,25 @@ LodGrid LodSurface::grid(int originX, int originZ, int cell, int cells, LodMode 
     return out;
 }
 
+struct LodSurface::Workspace {
+    std::vector<int> floors;
+    std::vector<int> nodes;               // the sparse grid of the mode: every 4th, 8th or 16th column, and the last
+    std::vector<int> segment;             // which pair of nodes holds a column of the tile
+    std::vector<float> along;             // how far along that pair the column is
+    std::vector<std::uint8_t> isNode;     // a side's flags: is this index one of the sparse grid's nodes
+    std::vector<float> smooth;            // the interpolation of the node heights, at every column (Direct)
+    std::vector<std::vector<float>> rows; // the heights of each node row, made once
+    std::vector<std::uint8_t> rowMade;
+    BiomeCache biomes;
+};
+
+LodSurface::Workspace& LodSurface::workspace() {
+    // (a thread_local pointer: MinGW's emulated TLS runs a thread_local's constructor on one thread only)
+    static thread_local Workspace* w = nullptr;
+    if (w == nullptr) w = new Workspace();
+    return *w;
+}
+
 void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode mode, LodGrid& out, int firstRow, int rows) const {
     const int side = cells + 3;
     const auto count = static_cast<std::size_t>(side) * static_cast<std::size_t>(side);
@@ -394,11 +451,35 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
     rows = std::min(rows, side - firstRow);
     if (rows <= 0) return;
     const int g0 = firstRow, g1 = firstRow + rows - 1;
-    std::vector<int> floors(count);
+    Workspace& ws = workspace();  // (this thread's: the tile allocates nothing)
+    ws.floors.resize(count);
+    std::vector<int>& floors = ws.floors;
+    std::vector<int>& nodes = ws.nodes;
     // A column is read in the middle of its cell (g = i + 1).
     const auto xOf = [&](int g) { return originX + (g - 1) * cell + cell / 2; };
     const auto zOf = [&](int g) { return originZ + (g - 1) * cell + cell / 2; };
     const auto at = [&](int gi, int gj) { return static_cast<std::size_t>(gj * side + gi); };
+    // The sparse grid of a mode: every `stride`-th index and the last one; then which pair of nodes holds each index, and how far
+    // along that pair it is.
+    const auto buildNodes = [&](int stride) {
+        nodes.clear();
+        for (int g = 0; g < side; g += stride) nodes.push_back(g);
+        if (nodes.back() != side - 1) nodes.push_back(side - 1);
+        const auto n = static_cast<int>(nodes.size());
+        ws.segment.resize(static_cast<std::size_t>(side));
+        ws.along.resize(static_cast<std::size_t>(side));
+        ws.isNode.assign(static_cast<std::size_t>(side), 0);
+        for (const int g : nodes) ws.isNode[static_cast<std::size_t>(g)] = 1;
+        for (int g = 0, s = 0; g < side; ++g) {
+            while (s + 2 < n && nodes[static_cast<std::size_t>(s + 1)] <= g) ++s;
+            ws.segment[static_cast<std::size_t>(g)] = s;
+            const float span = static_cast<float>(nodes[static_cast<std::size_t>(s + 1)] - nodes[static_cast<std::size_t>(s)]);
+            ws.along[static_cast<std::size_t>(g)] = static_cast<float>(g - nodes[static_cast<std::size_t>(s)]) / span;
+        }
+        ws.rows.resize(static_cast<std::size_t>(n));
+        ws.rowMade.assign(static_cast<std::size_t>(n), 0);
+        for (auto& row : ws.rows) row.resize(static_cast<std::size_t>(n));
+    };
 
     if (mode == LodMode::Chunk) {
         // The ground of whole chunks, made once each however many of their columns the cells use.
@@ -420,25 +501,14 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
         // The real height of every column, found fast: the full search on a sparse grid (every 4th column and the last), and every other column searched from a guess, the
         // interpolation of the nodes corrected by how wrong it was at the columns just made (terrain errors run in patches), which the search usually confirms in two or three
         // probes. A band probes only the node rows it interpolates between: probing them all for every band would be most of what a band saves.
-        std::vector<int> nodes;
-        for (int g = 0; g < side; g += 4) nodes.push_back(g);
-        if (nodes.back() != side - 1) nodes.push_back(side - 1);
+        buildNodes(4);
         const auto n = static_cast<int>(nodes.size());
-        std::vector<int> segment(static_cast<std::size_t>(side));
-        std::vector<float> along(static_cast<std::size_t>(side));
-        std::vector<bool> isNode(static_cast<std::size_t>(side), false);
-        for (const int g : nodes) isNode[static_cast<std::size_t>(g)] = true;
-        for (int g = 0, s = 0; g < side; ++g) {
-            while (s + 2 < n && nodes[static_cast<std::size_t>(s + 1)] <= g) ++s;
-            segment[static_cast<std::size_t>(g)] = s;
-            along[static_cast<std::size_t>(g)] = static_cast<float>(g - nodes[static_cast<std::size_t>(s)]) /
-                                                 static_cast<float>(nodes[static_cast<std::size_t>(s + 1)] - nodes[static_cast<std::size_t>(s)]);
-        }
-        std::vector<std::vector<float>> nodeRow(static_cast<std::size_t>(n));
+        ws.smooth.resize(count);
+        std::vector<float>& smooth = ws.smooth;  // the interpolation of the nodes, at every column
         const auto nodesAt = [&](int b) -> const std::vector<float>& {  // the heights of node row b, probed once
-            std::vector<float>& row = nodeRow[static_cast<std::size_t>(b)];
-            if (row.empty()) {
-                row.resize(static_cast<std::size_t>(n));
+            std::vector<float>& row = ws.rows[static_cast<std::size_t>(b)];
+            if (ws.rowMade[static_cast<std::size_t>(b)] == 0) {
+                ws.rowMade[static_cast<std::size_t>(b)] = 1;
                 for (int a = 0; a < n; ++a) {
                     row[static_cast<std::size_t>(a)] = static_cast<float>(
                         generator_->surfaceHeightQuickAt(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)])));
@@ -446,19 +516,18 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
             }
             return row;
         };
-        std::vector<float> smooth(count);  // the interpolation of the nodes, at every column
         for (int gj = g0; gj <= g1; ++gj) {
-            const int sj = segment[static_cast<std::size_t>(gj)];
-            const float fj = along[static_cast<std::size_t>(gj)];
+            const int sj = ws.segment[static_cast<std::size_t>(gj)];
+            const float fj = ws.along[static_cast<std::size_t>(gj)];
             const std::vector<float>& lowRow = nodesAt(sj);
             const std::vector<float>& highRow = nodesAt(sj + 1);
             for (int gi = 0; gi < side; ++gi) {
-                const int si = segment[static_cast<std::size_t>(gi)];
-                const float fi = along[static_cast<std::size_t>(gi)];
+                const int si = ws.segment[static_cast<std::size_t>(gi)];
+                const float fi = ws.along[static_cast<std::size_t>(gi)];
                 const float low = lowRow[static_cast<std::size_t>(si)] * (1.0f - fi) + lowRow[static_cast<std::size_t>(si + 1)] * fi;
                 const float high = highRow[static_cast<std::size_t>(si)] * (1.0f - fi) + highRow[static_cast<std::size_t>(si + 1)] * fi;
                 smooth[at(gi, gj)] = low * (1.0f - fj) + high * fj;
-                if (isNode[static_cast<std::size_t>(gi)] && isNode[static_cast<std::size_t>(gj)]) {
+                if (ws.isNode[static_cast<std::size_t>(gi)] != 0 && ws.isNode[static_cast<std::size_t>(gj)] != 0) {
                     floors[at(gi, gj)] = static_cast<int>(smooth[at(gi, gj)]);  // (exact: the node's own height)
                     continue;
                 }
@@ -472,23 +541,12 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
     } else if (mode == LodMode::Approximate) {
         // The stand-in: the preliminary surface on a four-column grid, interpolated between. It is a shape for the gap while the real tile is made (and no longer used for
         // the far end, which now reads real heights too), and it costs a sixteenth of Preliminary's height work; the paint below still gives every column its biome.
-        std::vector<int> nodes;
-        for (int g = 0; g < side; g += 4) nodes.push_back(g);
-        if (nodes.back() != side - 1) nodes.push_back(side - 1);
+        buildNodes(4);
         const auto n = static_cast<int>(nodes.size());
-        std::vector<int> segment(static_cast<std::size_t>(side));
-        std::vector<float> along(static_cast<std::size_t>(side));
-        for (int g = 0, s = 0; g < side; ++g) {
-            while (s + 2 < n && nodes[static_cast<std::size_t>(s + 1)] <= g) ++s;
-            segment[static_cast<std::size_t>(g)] = s;
-            along[static_cast<std::size_t>(g)] = static_cast<float>(g - nodes[static_cast<std::size_t>(s)]) /
-                                                 static_cast<float>(nodes[static_cast<std::size_t>(s + 1)] - nodes[static_cast<std::size_t>(s)]);
-        }
-        std::vector<std::vector<float>> nodeRow(static_cast<std::size_t>(n));
         const auto nodesAt = [&](int b) -> const std::vector<float>& {
-            std::vector<float>& row = nodeRow[static_cast<std::size_t>(b)];
-            if (row.empty()) {
-                row.resize(static_cast<std::size_t>(n));
+            std::vector<float>& row = ws.rows[static_cast<std::size_t>(b)];
+            if (ws.rowMade[static_cast<std::size_t>(b)] == 0) {
+                ws.rowMade[static_cast<std::size_t>(b)] = 1;
                 for (int a = 0; a < n; ++a) {
                     row[static_cast<std::size_t>(a)] = static_cast<float>(
                         generator_->preliminarySurfaceAt(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)])));
@@ -497,13 +555,13 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
             return row;
         };
         for (int gj = g0; gj <= g1; ++gj) {
-            const int sj = segment[static_cast<std::size_t>(gj)];
-            const float fj = along[static_cast<std::size_t>(gj)];
+            const int sj = ws.segment[static_cast<std::size_t>(gj)];
+            const float fj = ws.along[static_cast<std::size_t>(gj)];
             const std::vector<float>& lowRow = nodesAt(sj);
             const std::vector<float>& highRow = nodesAt(sj + 1);
             for (int gi = 0; gi < side; ++gi) {
-                const int si = segment[static_cast<std::size_t>(gi)];
-                const float fi = along[static_cast<std::size_t>(gi)];
+                const int si = ws.segment[static_cast<std::size_t>(gi)];
+                const float fi = ws.along[static_cast<std::size_t>(gi)];
                 const float low = lowRow[static_cast<std::size_t>(si)] * (1.0f - fi) + lowRow[static_cast<std::size_t>(si + 1)] * fi;
                 const float high = highRow[static_cast<std::size_t>(si)] * (1.0f - fi) + highRow[static_cast<std::size_t>(si + 1)] * fi;
                 floors[at(gi, gj)] = static_cast<int>(std::lround(low * (1.0f - fj) + high * fj));
@@ -520,40 +578,28 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
         // over the columns between.
         // (Every fourth column was one exact height in sixteen: four times the exact probes for a correction that is interpolated anyway, and each probe is a gallop
         // through the density, the most expensive thing a column does.)
-        std::vector<int> nodes;
-        for (int g = 0; g < side; g += nodeStride) nodes.push_back(g);
-        if (nodes.back() != side - 1) nodes.push_back(side - 1);
+        buildNodes(nodeStride);
         const auto n = static_cast<int>(nodes.size());
-        std::vector<std::vector<float>> residualRow(static_cast<std::size_t>(n));
-        const auto residualAt = [&](int b) -> const std::vector<float>& {  // (a band holds only its own heights: the node's preliminary surface is read again)
-            std::vector<float>& row = residualRow[static_cast<std::size_t>(b)];
-            if (row.empty()) {
-                row.resize(static_cast<std::size_t>(n));
+        const auto residualAt = [&](int b) -> const std::vector<float>& {
+            std::vector<float>& row = ws.rows[static_cast<std::size_t>(b)];
+            if (ws.rowMade[static_cast<std::size_t>(b)] == 0) {
+                ws.rowMade[static_cast<std::size_t>(b)] = 1;
                 for (int a = 0; a < n; ++a) {
                     const int gi = nodes[static_cast<std::size_t>(a)], gj = nodes[static_cast<std::size_t>(b)];
-                    const int x = xOf(gi), z = zOf(gj);
-                    row[static_cast<std::size_t>(a)] = static_cast<float>(generator_->surfaceHeightQuickAt(x, z) - generator_->preliminarySurfaceAt(x, z));
+                    // (the node's preliminary surface is already in `floors`: asking for it again was one more evaluation of the climate per node)
+                    row[static_cast<std::size_t>(a)] = static_cast<float>(generator_->surfaceHeightQuickAt(xOf(gi), zOf(gj)) - floors[at(gi, gj)]);
                 }
             }
             return row;
         };
-        // Which pair of nodes holds column g, and how far along it is.
-        std::vector<int> segment(static_cast<std::size_t>(side));
-        std::vector<float> along(static_cast<std::size_t>(side));
-        for (int g = 0, s = 0; g < side; ++g) {
-            while (s + 2 < n && nodes[static_cast<std::size_t>(s + 1)] <= g) ++s;
-            segment[static_cast<std::size_t>(g)] = s;
-            const float span = static_cast<float>(nodes[static_cast<std::size_t>(s + 1)] - nodes[static_cast<std::size_t>(s)]);
-            along[static_cast<std::size_t>(g)] = static_cast<float>(g - nodes[static_cast<std::size_t>(s)]) / span;
-        }
         for (int gj = g0; gj <= g1; ++gj) {
-            const int sj = segment[static_cast<std::size_t>(gj)];
-            const float fj = along[static_cast<std::size_t>(gj)];
+            const int sj = ws.segment[static_cast<std::size_t>(gj)];
+            const float fj = ws.along[static_cast<std::size_t>(gj)];
             const std::vector<float>& lowRow = residualAt(sj);
             const std::vector<float>& highRow = residualAt(sj + 1);
             for (int gi = 0; gi < side; ++gi) {
-                const int si = segment[static_cast<std::size_t>(gi)];
-                const float fi = along[static_cast<std::size_t>(gi)];
+                const int si = ws.segment[static_cast<std::size_t>(gi)];
+                const float fi = ws.along[static_cast<std::size_t>(gi)];
                 const float low = lowRow[static_cast<std::size_t>(si)] * (1.0f - fi) + lowRow[static_cast<std::size_t>(si + 1)] * fi;
                 const float high = highRow[static_cast<std::size_t>(si)] * (1.0f - fi) + highRow[static_cast<std::size_t>(si + 1)] * fi;
                 floors[at(gi, gj)] += static_cast<int>(std::lround(low * (1.0f - fj) + high * fj));
@@ -564,9 +610,13 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
     // wider stretch, and a coarse lookup loses nothing at that distance (two cells in the middle,
     // four at the far end).
     const int biomeStride = cell <= 2 ? 1 : (cell <= 8 ? cell * 2 : cell * 4);
-    BiomeCache biomes;
+    // A new tile: the cache takes a generation (so nothing has to be cleared) and is sized for the columns the paint below
+    // reads. (`column()` asks the generator directly: one lookup has nothing to share with.)
+    ws.biomes.begin(count);
     for (int gj = g0; gj <= g1; ++gj) {
-        for (int gi = 0; gi < side; ++gi) out.columns[at(gi, gj)] = paint(xOf(gi), zOf(gj), floors[at(gi, gj)], true, cell, &biomes, biomeStride);
+        for (int gi = 0; gi < side; ++gi) {
+            out.columns[at(gi, gj)] = paint(xOf(gi), zOf(gj), floors[at(gi, gj)], true, cell, &ws.biomes, biomeStride);
+        }
     }
     // (The light of a cell comes from its neighbours, and the mesher has them all: LodRenderer::buildColumns reads them there, so that no band depends on another.)
 }

@@ -202,7 +202,7 @@ std::optional<LevelSummary> readLevelSummary(const fs::path& dir) {
         s.backup = BackupStatus::FileFixingRequired;
     } else if (s.versionId > kCurrentDataVersion) {
         s.backup = BackupStatus::Downgrade;
-    }  // UpgradeToSnapshot only applies to a snapshot client; 26.3 is stable
+    }  // UpgradeToSnapshot only applies to a snapshot client; 26.4 is stable
 
     if (const NbtTag* features = data.get("enabled_features"); features != nullptr && features->type == NbtTag::Type::List) {
         for (const NbtTag& feature : features->items) {

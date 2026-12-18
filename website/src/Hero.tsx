@@ -155,7 +155,7 @@ export function Hero() {
         <div className="hero-head">
           <p className="kicker">
             <span className="kicker-mark" />
-            Minecraft: Java Edition 26.3
+            Minecraft: Java Edition 26.4
           </p>
           <a className="release-chip" href="#releases">
             <span className="dot" />
@@ -203,7 +203,7 @@ export function Hero() {
             <figure className="hero-frame" aria-label="A Falcon singleplayer world">
               <div className="frame-bar">
                 <span className="frame-name">falcon.exe</span>
-                <span className="frame-meta">singleplayer · 26.3</span>
+                <span className="frame-meta">singleplayer · 26.4</span>
               </div>
               <img src="/world.jpg" alt="A snowy hill above a lake, rendered by Falcon" width="1280" height="720" draggable={false} />
             </figure>

@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
     }
     if (dim == "nether" && std::getenv("FALCON_NO_NETHER_CARVER") == nullptr) {  // (the Nether's caves, as the game session adds them)
         auto carver = std::make_shared<const falcon::worldgen::NetherCarver>(*registry, seed);
-        generator->setChunkStage([carver](std::vector<falcon::Block>& blocks, int x, int z) { carver->apply(blocks, x, z); });
+        generator->setChunkStage([carver](std::vector<falcon::Block>& blocks, int x, int z, falcon::worldgen::Aquifer&) { carver->apply(blocks, x, z); });
     }
     std::printf("generator ready in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 

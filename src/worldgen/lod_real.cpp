@@ -56,7 +56,10 @@ std::uint8_t classify(const BlockRegistry& registry, Block b) {
 // registry it was filled from: a different one (the tests install their own) starts it again.
 std::uint8_t blockClass(const BlockRegistry& registry, Block b) {
     static thread_local const BlockRegistry* owner = nullptr;
-    static thread_local std::vector<std::uint8_t> table;  // 0: not looked at yet (a class is held as class + 1)
+    // (a thread_local pointer: MinGW's emulated TLS runs a thread_local's constructor on one thread only)
+    static thread_local std::vector<std::uint8_t>* tablePtr = nullptr;
+    if (tablePtr == nullptr) tablePtr = new std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& table = *tablePtr;  // 0: not looked at yet (a class is held as class + 1)
     if (owner != &registry || table.empty()) {
         table.assign(65536, 0);
         owner = &registry;

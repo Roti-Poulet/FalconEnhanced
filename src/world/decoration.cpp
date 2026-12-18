@@ -1,9 +1,9 @@
 #include "falcon/world/decoration.hpp"
 
 #include "falcon/world/features.hpp"
+#include "falcon/worldgen/beardifier.hpp"
 #include "falcon/util/log.hpp"
 
-#include <cstdlib>
 #include <utility>
 
 namespace falcon {
@@ -12,6 +12,9 @@ namespace falcon {
 // tests come in by, holding the feature table and the buildings that are drawn after it.
 Decorator::Decorator(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::int64_t seed, std::filesystem::path dataRoot)
     : generator_(generator), registry_(registry), seed_(seed), structures_(dataRoot, generator, registry, seed) {
+    // The structures carve the noise they stand in (the ancient city's cavern): the generator asks the buildings for the
+    // beardifier of each chunk before it fills it (worldgen/beardifier.hpp, worldgen/density_build.cpp).
+    beardToken_ = worldgen::setBeardProvider([this](int cx, int cz) { return structures_.beardFor(cx, cz); });
     std::string error;
     features_ = Features::load(generator, registry, dataRoot, error);
     if (!features_) {
@@ -21,6 +24,8 @@ Decorator::Decorator(const worldgen::OverworldGenerator& generator, const BlockR
                   features_->placedFeatureNames().size());
     }
 }
+
+Decorator::~Decorator() { worldgen::clearBeardProvider(beardToken_); }
 
 worldgen::LodTrees Decorator::treeFacts(worldgen::BiomeId biome) const {
     worldgen::LodTrees out;
@@ -40,7 +45,9 @@ worldgen::LodTrees Decorator::treeFacts(worldgen::BiomeId biome) const {
 void Decorator::decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras) const {
     if (features_) features_->decorate(chunk, chunkX, chunkZ, extras);
     // The buildings, last: a pyramid clears the grass and trees where it stands.
-    structures_.decorate(chunk, chunkX, chunkZ);
+    build(chunk, chunkX, chunkZ);
 }
+
+void Decorator::build(Chunk& chunk, int chunkX, int chunkZ) const { structures_.decorate(chunk, chunkX, chunkZ); }
 
 }  // namespace falcon

@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     const bool automated = isAutomatedRun(argc, argv);
     {
         falcon::log::Settings settings;
-        settings.version = "Falcon " FALCON_VERSION_STRING " (Minecraft Java 26.3)";
+        settings.version = "Falcon " FALCON_VERSION_STRING " (Minecraft Java 26.4)";
         settings.commandLine = describeArguments(argc, argv);
         bool help = false;  // (a --help run must not push the log of the last real run out of the way)
         for (int i = 1; i < argc; ++i) help = help || std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0;

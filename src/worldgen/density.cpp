@@ -11,6 +11,7 @@
 //      x-lerp, then y by repeated addition of a step), and the nodes above them combine columns elementwise. A column
 //      is 384 floats, so all the temporaries stay in the L1 cache.
 
+#include "falcon/worldgen/beardifier.hpp"
 #include "falcon/worldgen/java_math.hpp"
 #include "density_internal.hpp"
 
@@ -289,6 +290,10 @@ float DensityEvaluator::compute(const Node& n) {
             setPosition(sx, sy, sz);
             return result;
         }
+        case Op::Beardifier: {
+            const Beardifier* beard = threadBeardifier();
+            return beard != nullptr ? beard->sample(x_, y_, z_) : 0.0f;
+        }
         case Op::Interpolated: {
             const int cxz = n.i0, cy = n.i1;
             const int fx = floorMod(x_, cxz), fy = floorMod(y_, cy), fz = floorMod(z_, cxz);
@@ -340,11 +345,19 @@ namespace {
 
 // One evaluator per (thread, graph), so DensityFunction::compute never allocates after its first call on a thread.
 DensityEvaluator& threadEvaluator(const DensityGraph& graph) {
-    thread_local std::vector<std::unique_ptr<DensityEvaluator>> cache;
+    // Heap-allocated through a thread_local pointer: MinGW emulates thread-local storage and runs a thread_local s
+    // constructor on the first thread that touches it and not on the others, so a plain one there is garbage on every
+    // other thread (the decoration memos hit the same trap). Nothing is ever evicted either: evaluating one graph nests
+    // another s -- an ore vein s volumes are filled inside the surface pass, a LOD probe inside a chunk -- so an outer
+    // call still holds this reference when a deeper one asks for a different graph, and erasing the oldest entry freed an
+    // evaluator that was still in use: a use-after-free that corrupted the heap whenever chunks were made on several
+    // threads (falcon_bench_chunks --threads 11 died about one run in ten).
+    static thread_local std::vector<std::unique_ptr<DensityEvaluator>>* cachePtr = nullptr;
+    if (cachePtr == nullptr) cachePtr = new std::vector<std::unique_ptr<DensityEvaluator>>();
+    std::vector<std::unique_ptr<DensityEvaluator>>& cache = *cachePtr;
     for (const auto& e : cache) {
         if (e->graphId() == graph.id()) return *e;
     }
-    if (cache.size() >= 4) cache.erase(cache.begin());
     cache.push_back(std::make_unique<DensityEvaluator>(graph));
     return *cache.back();
 }
@@ -363,11 +376,15 @@ struct InterpState {
 struct VolumeScratch {
     std::vector<float> arena;
     std::vector<InterpState> interps;
+    // Per plan: which entries of its region depend on y alone (see runVolume).
+    std::vector<std::vector<std::uint8_t>> columnOnly;
 };
 
 VolumeScratch& volumeScratch() {
-    thread_local VolumeScratch s;
-    return s;
+    // (a thread_local pointer for the reason in threadEvaluator: a plain one is constructed on one thread only)
+    static thread_local VolumeScratch* s = nullptr;
+    if (s == nullptr) s = new VolumeScratch();
+    return *s;
 }
 
 // The corner grid of an `interpolated` node over volume v (spec 6.2).
@@ -484,6 +501,49 @@ void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, c
     for (std::size_t q = 0; q < plan.interps.size(); ++q) prepareInterp(ev, g.nodes[static_cast<std::size_t>(plan.interps[q])], v, sc.interps[q]);
     float* const arena = sc.arena.data();
 
+    // The part of the plan that depends on y alone (the ore veins' `y` gradient, most of all) is the same column in every
+    // (x, z) of the volume: worked out once here instead of once per column. `axes` is exact for every op, so a node
+    // without x or z in it can be evaluated anywhere.
+    const std::size_t planIndex = static_cast<std::size_t>(g.planOfNode[static_cast<std::size_t>(plan.root)]);
+    if (sc.columnOnly.size() <= planIndex) sc.columnOnly.resize(planIndex + 1);
+    std::vector<std::uint8_t>& columnOnly = sc.columnOnly[planIndex];
+    if (columnOnly.size() != plan.region.size()) {
+        columnOnly.assign(plan.region.size(), 0);
+        for (std::size_t r = 0; r < plan.region.size(); ++r) {
+            const std::int32_t id = plan.region[r];
+            const Node& n = g.nodes[static_cast<std::size_t>(id)];
+            columnOnly[r] = id != plan.root && (n.axes & (kAxisX | kAxisZ)) == 0 ? 1 : 0;
+        }
+    }
+    // One column of a node that needs no x or z: its value at each y of the volume.
+    const auto fillYColumn = [&](int id, float* o, int bx, int bz) {
+        const Node& nd = g.nodes[static_cast<std::size_t>(id)];
+        if (nd.op == Op::Gradient) {  // (Gradient.compute written out: a ramp, with no evaluator round trip per block)
+            const int axis = nd.i0;
+            for (int j = 0; j < sy; ++j) {
+                const int coord = axis == 0 ? bx : axis == 1 ? v.blockY(j) : bz;
+                const int c = coord < nd.i2 ? nd.i2 : (coord > nd.i3 ? nd.i3 : coord);
+                o[j] = nd.f0 + static_cast<float>(c - nd.i1) * nd.f1;
+            }
+            return;
+        }
+        if ((nd.axes & kAxisY) == 0) {
+            ev.setPosition(bx, v.minY, bz);
+            const float val = EvaluatorAccess::eval(ev, id);
+            std::fill(o, o + sy, val);
+            return;
+        }
+        for (int j = 0; j < sy; ++j) {
+            ev.setPosition(bx, v.blockY(j), bz);
+            o[j] = EvaluatorAccess::eval(ev, id);
+        }
+    };
+    for (std::size_t r = 0; r < plan.region.size(); ++r) {
+        if (!columnOnly[r]) continue;
+        const std::int32_t id = plan.region[r];
+        fillYColumn(id, arena + static_cast<std::size_t>(plan.slotOf[static_cast<std::size_t>(id)]) * static_cast<std::size_t>(sy), v.minX, v.minZ);
+    }
+
     for (int k = 0; k < v.sizeZ; ++k) {
         const int bz = v.blockZ(k);
         for (int i = 0; i < v.sizeX; ++i) {
@@ -496,21 +556,11 @@ void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, c
                 return {slot(id), 1};
             };
             // A subtree without interpolation, evaluated at each block of the column.
-            const auto leaf = [&](int id, float* o) {
-                const Node& nd = g.nodes[static_cast<std::size_t>(id)];
-                if ((nd.axes & kAxisY) == 0) {
-                    ev.setPosition(bx, v.minY, bz);
-                    const float val = EvaluatorAccess::eval(ev, id);
-                    std::fill(o, o + sy, val);
-                } else {
-                    for (int j = 0; j < sy; ++j) {
-                        ev.setPosition(bx, v.blockY(j), bz);
-                        o[j] = EvaluatorAccess::eval(ev, id);
-                    }
-                }
-            };
+            const auto leaf = [&](int id, float* o) { fillYColumn(id, o, bx, bz); };
 
-            for (const std::int32_t id : plan.region) {
+            for (std::size_t r = 0; r < plan.region.size(); ++r) {
+                if (columnOnly[r]) continue;  // (done, once, above)
+                const std::int32_t id = plan.region[r];
                 const Node& n = g.nodes[static_cast<std::size_t>(id)];
                 float* const o = slot(id);
                 if (n.op == Op::Interpolated) {

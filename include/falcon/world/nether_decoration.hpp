@@ -36,7 +36,17 @@ public:
     // `dimension` is 1 for the Nether and 2 for the End; `dataRoot` is the folder that holds the game's `data/` (the
     // features and structures of the dimension are read from it).
     NetherDecorator(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::int64_t seed, int dimension, std::filesystem::path dataRoot = {});
+    // The dimension decorated the old one-chunk way (nine passes into one chunk; world/features.hpp). The client finishes its
+    // chunks through world/proto_window.hpp instead, with the two steps below.
     void decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras) const;
+
+    // The dimension's buildings on a chunk whose features are already in it (the fortress, the end city and its ship): the
+    // last step of finishing a chunk, as Decorator::build is for the Overworld.
+    void build(Chunk& chunk, int chunkX, int chunkZ) const { structures_.decorate(chunk, chunkX, chunkZ); }
+
+    // The feature table the window runs (null when the game's data was not there).
+    [[nodiscard]] const Features* features() const { return features_.get(); }
+    [[nodiscard]] std::shared_ptr<const Features> featureTable() const { return features_; }
 
 private:
     const worldgen::OverworldGenerator& generator_;

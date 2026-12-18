@@ -7,6 +7,14 @@
 // References ("minecraft:overworld/offset") are inlined by sharing one node per file; cache / blend_density are
 // transparent; blend_alpha = 1.0, blend_offset = 0.0 and an absent beardifier = 0.0 (a world without old chunks or
 // structures). Structurally identical nodes are shared, so a function that several others use is computed once.
+//
+// `beardifier` is not a constant: it is the structures' own kernel (worldgen/beardifier.cpp), a function of the block
+// position that the generator points at the chunk's pieces before it fills it. That kernel is what hollows out an ancient
+// city's cavern - a "cave the game has and we do not" under a mountain, 30 blocks tall, y about -51..-14 and a whole chunk
+// wide, that no change to the cave noises can produce. The cave noises themselves are still checked against the game's own
+// class files (falcon_density_probe + tools/terrain/noise_oracle.java on the server jar's NormalNoise): cave_cheese,
+// cave_layer, spaghetti_3d_1/2 and spaghetti_2d_elevation come out of this file bit for bit the same as the game's at the
+// very blocks in question.
 
 #include "falcon/worldgen/java_math.hpp"
 #include "density_internal.hpp"
@@ -336,7 +344,17 @@ int DensityGraphBuilder::Impl::fromObject(const JsonValue& j, std::string_view t
     }
     if (type == "cache" || type == "blend_density") return child(j, "input", w);
     if (type == "blend_alpha") return constant(1.0f);
-    if (type == "blend_offset" || type == "beardifier") return constant(0.0f);
+    if (type == "blend_offset") return constant(0.0f);
+    // The kernel that hollows out a structure's cavern (an ancient city's, a bastion's) is the one thing this cannot
+    // stand in for: it is a sum over the structure's own pieces, so it needs the structures (see the file's header).
+    if (type == "beardifier") {
+        // Beardifier.forStructuresInChunk: a function of the position, evaluated per block from the chunk's structures (the
+        // generator sets them on the thread before a chunk is filled, worldgen/beardifier.hpp).
+        Node n;
+        n.op = Op::Beardifier;
+        n.axes = kAxisX | kAxisY | kAxisZ;
+        return add(n);
+    }
     if (type == "clamp") {
         Node n;
         n.op = Op::Clamp;
