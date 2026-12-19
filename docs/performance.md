@@ -170,3 +170,21 @@ shared by the whole fill is not possible: at 48 chunks out it would be 7,200 pro
 **A capture log's fps line is not a frame time.** A hidden window (`--capture`, `--background`) is paced at 10 frames a second by a `sleep_for(100 ms)` in
 `src/client.cpp`, so a capture of a world that is doing nothing reads "9 fps (110 ms)": 5 to 9 ms of work and 100 ms of sleep. `FALCON_NO_PACING=1` measures the frame
 itself (the same capture, 200 fps / 5.0 ms).
+
+## Culling off the frame thread and CPU-side work (2026-12-19)
+
+* **Entity and particle culling on a worker.** A `CullWorker` (render/async_cull.hpp/.cpp) runs the frustum tests while the frame thread prepares and
+  submits the terrain. Entities (singleplayer mobs and projectiles, and the server's entities in map order) get a conservative bounding sphere centred on
+  the pose the frame draws them at; a sphere wholly outside the view frustum is skipped before its pose, light lookup and model draw. Particles are culled
+  as the game does (`ParticleEngine.extract`): a particle whose quad is outside the view frustum pulled back three blocks gets no vertex, and the whole list
+  is still sorted back to front on the worker so the visible order is the one the frame thread used to build. Pending results leave everything visible, a
+  list changed before it was drawn falls back to culling inline, and `FALCON_NO_ASYNC_CULL`, `FALCON_NO_ENTITY_CULL` and `FALCON_NO_PARTICLE_CULL` switch
+  the worker or the culling off for comparisons.
+* **Mobs tick in simulation distance, not render distance.** `Mobs::tick` now stops a mob's AI and physics at the Simulation Distance option (vanilla's
+  entity-ticking range), so a passive mob far outside it no longer walks and thinks while it is loaded and drawn.
+* **Chunk lookups.** `Level` keeps an eight-slot direct-mapped cache from chunk position to chunk (cleared when the map changes), which block, light and
+  entity lookups hit over and over; and `WorldRenderer::isChunkVisible` now builds a dense bitmap over the chunks in the frame's visible sections instead of
+  an `unordered_set` every frame.
+* **Translucent sprite batch.** All beacon beams of a frame share one SpriteRenderer batch (one buffer upload and one additive draw call instead of one per
+  beam). Terrain translucency was already a single arena and one multi-draw pass per frame on OpenGL 4.3+, Vulkan and Direct3D 11 (the fallback backends
+  still draw one section per call, as they have no indirect multi-draw).

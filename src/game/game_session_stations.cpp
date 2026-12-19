@@ -563,6 +563,13 @@ void GameSession::renderBeaconBeams(const std::array<double, 3>& camPos) {
         }
     }
     if (beaconBeamTexture_.id() == 0) return;
+    // Every beam goes into the sprite batch of one frame: they share the picture, the camera and the fog, so all of them are drawn in
+    // one buffer upload and one additive draw call instead of one each.
+    const Matrix4f viewProj = renderer_.viewProjection();
+    const std::array<float, 3> fogColor = renderer_.fogColor();
+    const std::array<float, 2> fogRange = renderer_.fogRange(static_cast<float>(renderDistance()) * 16.0f);
+    SpriteRenderer& sprites = renderer_.sprites();
+    bool begun = false;
     for (const auto& [pos, storage] : storages_.all()) {
         if (storage->kind != StorageKind::Beacon || storage->beacon.level <= 0) continue;
         if (!renderer_.isChunkVisible(chunkOf(pos[0]), chunkOf(pos[2]))) continue;
@@ -574,11 +581,10 @@ void GameSession::renderBeaconBeams(const std::array<double, 3>& camPos) {
         const double y0 = pos[1] + 1 - camPos[1];
         const double top = std::min<double>(kMaxY, pos[1] + 1 + 384) - camPos[1];
         constexpr double kHalf = 0.3;
-        const Matrix4f viewProj = renderer_.viewProjection();
-        const std::array<float, 3> fogColor = renderer_.fogColor();
-        const std::array<float, 2> fogRange = renderer_.fogRange(static_cast<float>(renderDistance()) * 16.0f);
-        SpriteRenderer& sprites = renderer_.sprites();
-        sprites.begin(viewProj, fogColor, fogRange, beaconBeamTexture_, nullptr, renderer_.lightmapTexture(), /*fullbright=*/true);
+        if (!begun) {
+            sprites.begin(viewProj, fogColor, fogRange, beaconBeamTexture_, nullptr, renderer_.lightmapTexture(), /*fullbright=*/true);
+            begun = true;
+        }
         for (double y = y0; y < top; y += 16.0) {
             const double y1 = std::min(y + 16.0, top);
             // The face seen along x and the face seen along z, so that the beam is there from any side.
@@ -589,8 +595,8 @@ void GameSession::renderBeaconBeams(const std::array<double, 3>& camPos) {
                          {static_cast<float>(bx), static_cast<float>(y1), static_cast<float>(bz + kHalf)}, {static_cast<float>(bx), static_cast<float>(y1), static_cast<float>(bz - kHalf)},
                          0.0f, 0.0f, 1.0f, 1.0f, {r, g, b}, 0.35f);
         }
-        sprites.end(false, SpriteBlend::Additive);
     }
+    if (begun) sprites.end(false, SpriteBlend::Additive);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
