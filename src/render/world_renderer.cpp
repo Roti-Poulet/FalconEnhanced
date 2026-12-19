@@ -1835,12 +1835,31 @@ bool WorldRenderer::isBlockInRenderedChunk(int x, int z) const {
 bool WorldRenderer::isChunkVisible(int chunkX, int chunkZ) const {
     if (!isChunkRendered(chunkX, chunkZ)) return false;
     if (!visibleChunksValid_) {
-        visibleChunks_.clear();
-        visibleChunks_.reserve(visible_.size());
-        for (const VisibleSection& v : visible_) visibleChunks_.insert(ChunkPos{v.chunkX, v.chunkZ});
+        visibleChunkGrid_.clear();
+        visibleChunkW_ = visibleChunkH_ = 0;
+        if (!visible_.empty()) {
+            int minX = visible_.front().chunkX, maxX = minX, minZ = visible_.front().chunkZ, maxZ = minZ;
+            for (const VisibleSection& v : visible_) {
+                if (v.chunkX < minX) minX = v.chunkX;
+                if (v.chunkX > maxX) maxX = v.chunkX;
+                if (v.chunkZ < minZ) minZ = v.chunkZ;
+                if (v.chunkZ > maxZ) maxZ = v.chunkZ;
+            }
+            visibleChunkMinX_ = minX;
+            visibleChunkMinZ_ = minZ;
+            visibleChunkW_ = maxX - minX + 1;
+            visibleChunkH_ = maxZ - minZ + 1;
+            visibleChunkGrid_.assign(static_cast<std::size_t>(visibleChunkW_) * static_cast<std::size_t>(visibleChunkH_), 0);
+            for (const VisibleSection& v : visible_) {
+                visibleChunkGrid_[static_cast<std::size_t>((v.chunkZ - minZ) * visibleChunkW_ + (v.chunkX - minX))] = 1;
+            }
+        }
         visibleChunksValid_ = true;
     }
-    if (visibleChunks_.count(ChunkPos{chunkX, chunkZ}) != 0) return true;
+    if (chunkX >= visibleChunkMinX_ && chunkX < visibleChunkMinX_ + visibleChunkW_ && chunkZ >= visibleChunkMinZ_ && chunkZ < visibleChunkMinZ_ + visibleChunkH_ &&
+        visibleChunkGrid_[static_cast<std::size_t>((chunkZ - visibleChunkMinZ_) * visibleChunkW_ + (chunkX - visibleChunkMinX_))] != 0) {
+        return true;
+    }
     const float ox = static_cast<float>(chunkX * 16 - lastCameraPos_[0]);
     const float oz = static_cast<float>(chunkZ * 16 - lastCameraPos_[2]);
     return lastFrustum_.mayContain({ox, static_cast<float>(kMinY - lastCameraPos_[1]), oz},

@@ -266,6 +266,7 @@ struct MobTick {
     int dimension = 0;               // 0 overworld, 1 the Nether, 2 the End
     bool spawnMobs = true, spawnMonsters = true, mobGriefing = true, daylightBurns = true;
     int renderDistance = 12;
+    int simulationDistance = 0;      // chunks the entities tick in (0: renderDistance); beyond it they stand still, as Entity.tickInChunk does in the game
     const TradeData* trades = nullptr;  // the game's villager offers; null: villagers keep whatever profession they were saved with and make none
     const EnchantmentRegistry* enchantments = nullptr;  // for the offers that come enchanted (may be null: those offers are not made)
     const AnimalFoods* foods = nullptr;  // what each species eats (world/breeding.hpp); null: nothing is food and no animal breeds

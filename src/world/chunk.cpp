@@ -165,15 +165,22 @@ std::size_t Chunk::memoryBytes() const {
     return bytes;
 }
 
-Chunk* Level::chunk(ChunkPos pos) {
+Chunk* Level::lookupChunk(ChunkPos pos) const {
+    const std::size_t slot = static_cast<std::size_t>(((static_cast<std::uint32_t>(pos.x) * 73856093u) ^ (static_cast<std::uint32_t>(pos.z) * 19349663u)) & 7u);
+    ChunkCacheEntry& entry = chunkCache_[slot];
+    if (entry.valid && entry.x == pos.x && entry.z == pos.z) return entry.chunk;
     const auto it = chunks_.find(pos);
-    return it == chunks_.end() ? nullptr : it->second.get();
+    if (it == chunks_.end()) return nullptr;
+    entry.x = pos.x;
+    entry.z = pos.z;
+    entry.valid = true;
+    entry.chunk = it->second.get();
+    return entry.chunk;
 }
 
-const Chunk* Level::chunk(ChunkPos pos) const {
-    const auto it = chunks_.find(pos);
-    return it == chunks_.end() ? nullptr : it->second.get();
-}
+Chunk* Level::chunk(ChunkPos pos) { return lookupChunk(pos); }
+
+const Chunk* Level::chunk(ChunkPos pos) const { return lookupChunk(pos); }
 
 bool Level::isLoaded(int blockX, int blockZ) const { return chunk({chunkOf(blockX), chunkOf(blockZ)}) != nullptr; }
 

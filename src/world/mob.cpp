@@ -1790,8 +1790,11 @@ void Mobs::tick(const MobTick& in) {
         if (in.isChunkRendered && !in.isChunkRendered(mcx, mcz)) continue;
         if (!in.level->isLoaded(fl(m.x), fl(m.z))) continue;  // (frozen where nothing is loaded)
         const double dx = m.x - in.player[0], dz = m.z - in.player[2];
-        const double maxRenderDist = in.renderDistance > 0 ? static_cast<double>(in.renderDistance) * 16.0 : 128.0;
-        if (dx * dx + dz * dz > maxRenderDist * maxRenderDist && m.species->kind != MobKind::Passive) continue;
+        // Entity.tickInChunk: a mob lives in the loaded chunks, but its AI and physics only run within the simulation distance of the
+        // player (the server sends mobs beyond it too, frozen; the game keeps passive animals the same way).
+        const int tickChunks = in.simulationDistance > 0 ? in.simulationDistance : in.renderDistance;
+        const double maxTickDist = tickChunks > 0 ? static_cast<double>(tickChunks) * 16.0 : 128.0;
+        if (dx * dx + dz * dz > maxTickDist * maxTickDist) continue;
         tickMob(m, in);
     }
     finishBirths();  // (Animal.spawnChildFromBreeding's baby: a new mob goes in once every one of them has thought this tick)

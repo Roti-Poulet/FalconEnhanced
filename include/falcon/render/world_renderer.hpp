@@ -649,7 +649,8 @@ private:
     Frustum lastFrustum_{};
     // The chunks the last frame drew, made from visible_ only when isChunkVisible() asks for it (the
     // entity passes and mob spawning), not on every frame whether anything asks or not.
-    mutable std::unordered_set<ChunkPos, ChunkPosHash> visibleChunks_;
+    mutable std::vector<std::uint8_t> visibleChunkGrid_;  // dense bitmap of the chunks in visible_, made on the first isChunkVisible() of a frame
+    mutable int visibleChunkMinX_ = 0, visibleChunkMinZ_ = 0, visibleChunkW_ = 0, visibleChunkH_ = 0;
     mutable bool visibleChunksValid_ = false;
     double gpuMillis_ = 0.0;
     bool gpuTiming_ = false;

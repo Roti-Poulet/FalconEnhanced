@@ -117,8 +117,14 @@ struct ChunkPosHash {
 // The chunks that are loaded. Only the main thread touches it; other threads work on SectionPtr snapshots.
 class Level {
 public:
-    void putChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk) { chunks_[pos] = std::move(chunk); }
-    void removeChunk(ChunkPos pos) { chunks_.erase(pos); }
+    void putChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk) {
+        chunks_[pos] = std::move(chunk);
+        invalidateCache();
+    }
+    void removeChunk(ChunkPos pos) {
+        chunks_.erase(pos);
+        invalidateCache();
+    }
     [[nodiscard]] Chunk* chunk(ChunkPos pos);
     [[nodiscard]] const Chunk* chunk(ChunkPos pos) const;
     [[nodiscard]] bool isLoaded(int blockX, int blockZ) const;
@@ -130,7 +136,19 @@ public:
     [[nodiscard]] std::size_t memoryBytes() const;
 
 private:
+    // The last few chunks looked up (direct-mapped, eight slots): block(), isLoaded() and the entity ticks ask for the same chunk again
+    // and again, and the hash lookup is the cost of every one of them. Filled on a hit, cleared whenever the map changes.
+    struct ChunkCacheEntry {
+        int x = 0, z = 0;
+        bool valid = false;
+        Chunk* chunk = nullptr;
+    };
+    void invalidateCache() const {
+        for (ChunkCacheEntry& entry : chunkCache_) entry.valid = false;
+    }
+    [[nodiscard]] Chunk* lookupChunk(ChunkPos pos) const;
     std::unordered_map<ChunkPos, std::shared_ptr<Chunk>, ChunkPosHash> chunks_;
+    mutable std::array<ChunkCacheEntry, 8> chunkCache_{};
 };
 
 // Floor division by 16 (so -1 is chunk -1, not 0).
