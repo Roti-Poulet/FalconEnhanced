@@ -952,8 +952,8 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         const RenderStats rs = renderer_.stats();
         const LodStats ls = renderer_.lodStats();
         const auto perJob = [](const RenderStats::StageTime& t) { return t.jobs > 0 ? t.milliseconds / static_cast<double>(t.jobs) : 0.0; };
-        falcon::log::info("render", "%.0f fps (%.1f ms); chunks %d, sections %d of %d drawn, %zu of %zu quads, %d draw calls, meshes %.1f MB, block data %.1f MB, textures %.2f MB, process %.0f MB",
-                          fps_, frameMillis_, rs.chunksLoaded, rs.sectionsDrawn, rs.sectionsLoaded, rs.quadsDrawn, rs.quadsTotal, rs.drawCalls, static_cast<double>(rs.meshBytes) / 1048576.0,
+        falcon::log::info("render", "%.0f fps (%.1f ms, world pass %.2f ms); chunks %d, sections %d of %d drawn, %zu of %zu quads, %d draw calls, meshes %.1f MB, block data %.1f MB, textures %.2f MB, process %.0f MB",
+                          fps_, frameMillis_, renderer_.gpuMillis(), rs.chunksLoaded, rs.sectionsDrawn, rs.sectionsLoaded, rs.quadsDrawn, rs.quadsTotal, rs.drawCalls, static_cast<double>(rs.meshBytes) / 1048576.0,
                           static_cast<double>(rs.levelBytes) / 1048576.0, static_cast<double>(rs.textureBytes) / 1048576.0, static_cast<double>(processWorkingSetBytes()) / 1048576.0);
         falcon::log::info("chunks", "%d jobs waiting, %d in flight; per job: terrain %.1f ms, decoration %.1f ms, light %.1f ms, mesh %.1f ms; %zu cached chunks (%.1f MB)", rs.jobsWaiting, rs.jobsInFlight,
                           perJob(rs.terrainTime), perJob(rs.decorateTime), perJob(rs.lightTime), perJob(rs.meshTime), rs.cachedChunks, static_cast<double>(rs.cacheBytes) / 1048576.0);
@@ -987,9 +987,12 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     const int distance = renderDistance();
     renderer_.setBrightness(effectiveGamma());  // (night vision lifts the Brightness option to its maximum, blindness takes it away)
     renderer_.setEffectLight(hasEffect("night_vision") ? 1.0f : 0.0f, effectLightScale());
-    renderer_.setGpuTiming(showDebug_ || benchmark_.running);
+    // (FALCON_GPU_LOG: measure the world pass even without the debug screen, so a test can read the GPU time per frame)
+    static const bool gpuLog = std::getenv("FALCON_GPU_LOG") != nullptr;
+    renderer_.setGpuTiming(showDebug_ || benchmark_.running || gpuLog);
     renderer_.setSmoothLighting(services_.options.ambientOcclusion);
     renderer_.setCutoutLeaves(services_.options.cutoutLeaves);
+    renderer_.setGraphicsApi(services_.graphicsApi);  // (which shader variants exist: the Vulkan twins are precompiled)
     renderer_.setLods({services_.options.lodsEnabled, services_.options.lodChunkRadius, services_.options.lodDetail, services_.options.lodRealRadius});
     {   // A spyglass, or the zoom key of Falcon Extras, looks far, and what is far is a LOD: the chunks it looks at are made and
         // drawn as real chunks while it is up (out to 10 times the render distance, at most 56 chunks), in a cone as wide as

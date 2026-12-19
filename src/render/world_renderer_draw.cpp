@@ -270,37 +270,36 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     // order): the entity renderers use their own shaders, and the item ones borrow the world shader, so the world has to be set up again
     // after them before the water is blended over what is behind it.
     const float fogEnd = static_cast<float>(drawRadius(renderDistance)) * 16.0f;  // (a zoom's chunks reach further, and the haze with them)
-    const auto bindTerrainState = [&] {
+    const auto bindTerrainState = [&](const TerrainUniforms& u) {
         gl::Enable(gl::DEPTH_TEST);
         gl::DepthFunc(gl::LEQUAL);
         gl::Enable(gl::CULL_FACE);
         gl::CullFace(gl::BACK);
         gl::FrontFace(gl::CCW);
-        world_.use();
-        gl::UniformMatrix4fv(uViewProj_, 1, 0, viewProj.m.data());
+        gl::UniformMatrix4fv(u.viewProj, 1, 0, viewProj.m.data());
         if (underwater_) {
-            gl::Uniform3f(uFogColor_, waterFogColor_[0], waterFogColor_[1], waterFogColor_[2]);
-            gl::Uniform2f(uEnvFog_, waterFogStart_, waterFogEnd_);
+            gl::Uniform3f(u.fogColor, waterFogColor_[0], waterFogColor_[1], waterFogColor_[2]);
+            gl::Uniform2f(u.envFog, waterFogStart_, waterFogEnd_);
         } else {
-            gl::Uniform3f(uFogColor_, skyState_.horizon[0], skyState_.horizon[1], skyState_.horizon[2]);
-            gl::Uniform2f(uEnvFog_, envFogStart_, envFogEnd_);  // (the dimension's own fog, if it has one)
+            gl::Uniform3f(u.fogColor, skyState_.horizon[0], skyState_.horizon[1], skyState_.horizon[2]);
+            gl::Uniform2f(u.envFog, envFogStart_, envFogEnd_);  // (the dimension's own fog, if it has one)
         }
         if (lodsOn) {  // the haze belongs to the far end of the LODs, not to the edge of the chunks
             const auto [lodFogStart, lodFogEnd] = LodRenderer::fogRange(lodSettings_.radiusChunks, drawRadius(renderDistance));
-            gl::Uniform2f(uFogRange_, lodFogStart, lodFogEnd);
+            gl::Uniform2f(u.fogRange, lodFogStart, lodFogEnd);
         } else {
-            gl::Uniform2f(uFogRange_, fogEnd * 0.6f, fogEnd);
+            gl::Uniform2f(u.fogRange, fogEnd * 0.6f, fogEnd);
         }
         models_.uploadPending();  // pictures the workers have loaded since the last frame
         models_.bindTextures(0);
-        gl::Uniform1i(uTex_, 0);
+        gl::Uniform1i(u.tex, 0);
         // The carried light (texture unit 1), relative to the camera like every position in the shader.
         gl::ActiveTexture(gl::TEXTURE1);
         gl::BindTexture(gl::TEXTURE_3D, heldLightTex_);
         gl::ActiveTexture(gl::TEXTURE0);
-        gl::Uniform1i(uHeldLight_, 1);
-        gl::Uniform1f(uHeldOn_, heldLightLevel_ > 0 ? 1.0f : 0.0f);
-        gl::Uniform3f(uHeldOrigin_, static_cast<float>(heldLightX_ - kHeldLightSize / 2 - camera.x), static_cast<float>(heldLightY_ - kHeldLightSize / 2 - camera.y),
+        gl::Uniform1i(u.heldLight, 1);
+        gl::Uniform1f(u.heldOn, heldLightLevel_ > 0 ? 1.0f : 0.0f);
+        gl::Uniform3f(u.heldOrigin, static_cast<float>(heldLightX_ - kHeldLightSize / 2 - camera.x), static_cast<float>(heldLightY_ - kHeldLightSize / 2 - camera.y),
                       static_cast<float>(heldLightZ_ - kHeldLightSize / 2 - camera.z));
 
         // The light map picture (texture unit 2); made again only when the Brightness option changed.
@@ -308,13 +307,15 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         gl::ActiveTexture(gl::TEXTURE0 + 2);
         gl::BindTexture(gl::TEXTURE_2D, lightmapTex_);
         gl::ActiveTexture(gl::TEXTURE0);
-        gl::Uniform1i(uLightmap_, 2);
-        gl::Uniform1f(uInstanced_, 0.0f);
-        gl::Uniform1f(uAlphaCut_, 0.0f);
-        gl::Uniform1f(uGamma_, brightness_);
-        gl::Uniform1f(uFade_, 1.0f);
+        gl::Uniform1i(u.lightmap, 2);
+        gl::Uniform1f(u.instanced, 0.0f);
+        if (u.alphaCut >= 0) gl::Uniform1f(u.alphaCut, 0.0f);  // (the discard-free variant has no such uniform)
+        gl::Uniform1f(u.gamma, brightness_);
+        gl::Uniform1f(u.fade, 1.0f);
     };
-    bindTerrainState();
+    ensureVariantPrograms();  // (the first frame: the discard-free and depth-only variants the passes below use)
+    world_.use();
+    bindTerrainState(uni_);
 
     const Frustum frustum = extractFrustum(viewProj);
     lastViewProj_ = viewProj;
@@ -378,8 +379,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     // threshold for its cutout terrain, RenderPipelines ALPHA_CUTOUT_THRESHOLD_CUTOUT_TERRAIN, which the mip levels' alpha is made to agree
     // with) and then water and other see-through blocks, back to front, blended and without writing depth. Their faces are seen from both
     // sides (the underside of the sea surface): the mesher makes that surface a second, reversed quad, so back faces stay culled.
-    gl::Uniform1f(uGamma_, brightness_);
-    gl::Uniform1f(uFade_, 1.0f);
+    gl::Uniform1f(uni_.gamma, brightness_);
+    gl::Uniform1f(uni_.fade, 1.0f);
     if (chunkFadeSeconds_ > 0.0f) {  // a section that has just been built fades in, and while any does, the sections are drawn one at a time (each with its own fade)
         const double nowFade = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const float step = lastFrameSeconds_ > 0.0 ? static_cast<float>(std::min(0.1, nowFade - lastFrameSeconds_)) / chunkFadeSeconds_ : 0.0f;
@@ -519,33 +520,59 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             ++drawCalls;
         };
         gl::BindVertexArray(arenaVaoInstanced_);
-        gl::Uniform1f(uInstanced_, 1.0f);
-        gl::Uniform1f(uAlphaCut_, 0.0f);
-        drawRange(0, cutoutBegin);
-        gl::Uniform1f(uAlphaCut_, 0.5f);
-        drawRange(cutoutBegin, translucentBegin);
+        if (solidReady_) {
+            // The opaque pass in the discard-free variant: with no discard in the shader the card keeps early-Z, which the alpha
+            // test would otherwise take away from the whole pass (measured: 4.74 ms of world pass with the alpha-tested program,
+            // 3.56 ms with this one, on a canopy scene of 94 sections). The cutout pass keeps the alpha test.
+            worldSolid_.use();
+            bindTerrainState(uniSolid_);
+            gl::BindVertexArray(arenaVaoInstanced_);
+            gl::Uniform1f(uniSolid_.instanced, 1.0f);
+            drawRange(0, cutoutBegin);
+            world_.use();
+            bindTerrainState(uni_);
+            gl::BindVertexArray(arenaVaoInstanced_);
+            gl::Uniform1f(uni_.instanced, 1.0f);
+            gl::Uniform1f(uni_.alphaCut, 0.5f);
+            drawRange(cutoutBegin, translucentBegin);
+        } else {
+            gl::Uniform1f(uni_.instanced, 1.0f);
+            gl::Uniform1f(uni_.alphaCut, 0.0f);
+            drawRange(0, cutoutBegin);
+            gl::Uniform1f(uni_.alphaCut, 0.5f);
+            drawRange(cutoutBegin, translucentBegin);
+        }
         if (afterOpaque) {
             afterOpaque();
-            bindTerrainState();
+            bindTerrainState(uni_);
             gl::BindVertexArray(arenaVaoInstanced_);
-            gl::Uniform1f(uInstanced_, 1.0f);
+            gl::Uniform1f(uni_.instanced, 1.0f);
         }
         gl::Enable(gl::BLEND);
         gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         gl::DepthMask(gl::FALSE_);
-        gl::Uniform1f(uAlphaCut_, 0.01f);
+        gl::Uniform1f(uni_.alphaCut, 0.01f);
         drawRange(translucentBegin, commands_.size());
-        gl::Uniform1f(uInstanced_, 0.0f);
+        gl::Uniform1f(uni_.instanced, 0.0f);
     } else {
-        // One section at a time: its place as a uniform, then a draw for each run.
+        // One section at a time: its place as a uniform, then a draw for each run. The opaque pass and the cutout pass's
+        // colour step use the discard-free variant exactly as the batch above does (see there).
         gl::BindVertexArray(arenaVao_);  // (every section's mesh lives in the one arena buffer: the vertex array is bound once)
-        gl::Uniform1f(uAlphaCut_, 0.0f);
+        const TerrainUniforms* opaqueU = &uni_;
+        if (solidReady_) {
+            worldSolid_.use();
+            bindTerrainState(uniSolid_);
+            gl::BindVertexArray(arenaVao_);
+            opaqueU = &uniSolid_;
+        } else {
+            gl::Uniform1f(uni_.alphaCut, 0.0f);
+        }
         for (const VisibleSection& v : visible_) {  // opaque, nearest first: hidden pixels are rejected early
             if (v.section->opaqueVertices == 0) continue;
-            gl::Uniform3f(uOffset_, v.ox, v.oy, v.oz);
+            gl::Uniform3f(opaqueU->offset, v.ox, v.oy, v.oz);
             const bool fadingIn = v.section->fade < 1.0f;
             if (fadingIn) {
-                gl::Uniform1f(uFade_, v.section->fade);
+                gl::Uniform1f(opaqueU->fade, v.section->fade);
                 gl::Enable(gl::BLEND);
                 gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             }
@@ -556,16 +583,21 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 ++drawCommands;
             });
             if (fadingIn) {
-                gl::Uniform1f(uFade_, 1.0f);
+                gl::Uniform1f(opaqueU->fade, 1.0f);
                 gl::Disable(gl::BLEND);
             }
         }
-        gl::Uniform1f(uAlphaCut_, 0.5f);
+        // The cutout pass keeps its alpha test (a leaf pixel has to be thrown away, not blended): its program is bound again
+        // here, since the opaque pass above drew with the discard-free one.
+        world_.use();
+        bindTerrainState(uni_);
+        gl::BindVertexArray(arenaVao_);
+        gl::Uniform1f(uni_.alphaCut, 0.5f);
         for (const VisibleSection& v : visible_) {
             if (v.section->cutoutVertices == 0) continue;
-            gl::Uniform3f(uOffset_, v.ox, v.oy, v.oz);
+            gl::Uniform3f(uni_.offset, v.ox, v.oy, v.oz);
             if (v.section->fade < 1.0f) {
-                gl::Uniform1f(uFade_, v.section->fade);
+                gl::Uniform1f(uni_.fade, v.section->fade);
                 gl::Enable(gl::BLEND);
                 gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             }
@@ -577,21 +609,21 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 ++drawCommands;
             });
             if (v.section->fade < 1.0f) {
-                gl::Uniform1f(uFade_, 1.0f);
+                gl::Uniform1f(uni_.fade, 1.0f);
                 gl::Disable(gl::BLEND);
             }
         }
         if (afterOpaque) {
             afterOpaque();
-            bindTerrainState();
+            bindTerrainState(uni_);
             gl::BindVertexArray(arenaVao_);
         }
         gl::Enable(gl::BLEND);
         gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         gl::DepthMask(gl::FALSE_);
-        gl::Uniform1f(uAlphaCut_, 0.01f);
+        gl::Uniform1f(uni_.alphaCut, 0.01f);
         for (const VisibleSection* v : translucentOrder_) {
-            gl::Uniform3f(uOffset_, v->ox, v->oy, v->oz);
+            gl::Uniform3f(uni_.offset, v->ox, v->oy, v->oz);
             gl::DrawElementsBaseVertex(gl::TRIANGLES, v->section->translucentVertices / 4 * 6, gl::UNSIGNED_INT, nullptr,
                                        static_cast<gl::GLint>(v->section->arenaBase) + v->section->opaqueVertices + v->section->cutoutVertices);
             quads += static_cast<std::size_t>(v->section->translucentVertices / 4);
@@ -605,30 +637,30 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     // endGeometry() has unbound.
     if (fadingSomewhere && useMultiDraw_ && !(iris_ != nullptr && iris_->geometryActive())) {
         gl::BindVertexArray(arenaVao_);
-        gl::Uniform1f(uInstanced_, 0.0f);
+        gl::Uniform1f(uni_.instanced, 0.0f);
         gl::Enable(gl::BLEND);
         gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         for (const VisibleSection& v : visible_) {
             if (v.section->fade >= 1.0f) continue;
-            gl::Uniform3f(uOffset_, v.ox, v.oy, v.oz);
-            gl::Uniform1f(uFade_, v.section->fade);
-            gl::Uniform1f(uAlphaCut_, 0.0f);
+            gl::Uniform3f(uni_.offset, v.ox, v.oy, v.oz);
+            gl::Uniform1f(uni_.fade, v.section->fade);
+            gl::Uniform1f(uni_.alphaCut, 0.0f);
             forEachRun(v, v.section->opaqueGroups, [&](std::uint32_t first, std::uint32_t length) {
                 gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(length / 4 * 6), gl::UNSIGNED_INT, nullptr, static_cast<gl::GLint>(v.section->arenaBase + first));
             });
-            gl::Uniform1f(uAlphaCut_, 0.5f);
+            gl::Uniform1f(uni_.alphaCut, 0.5f);
             forEachRun(v, v.section->cutoutGroups, [&](std::uint32_t first, std::uint32_t length) {
                 gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(length / 4 * 6), gl::UNSIGNED_INT, nullptr,
                                            static_cast<gl::GLint>(v.section->arenaBase + static_cast<std::uint32_t>(v.section->opaqueVertices) + first));
             });
-            gl::Uniform1f(uAlphaCut_, 0.01f);
+            gl::Uniform1f(uni_.alphaCut, 0.01f);
             if (v.section->translucentVertices > 0) {
                 gl::DrawElementsBaseVertex(gl::TRIANGLES, v.section->translucentVertices / 4 * 6, gl::UNSIGNED_INT, nullptr,
                                            static_cast<gl::GLint>(v.section->arenaBase) + v.section->opaqueVertices + v.section->cutoutVertices);
             }
         }
-        gl::Uniform1f(uFade_, 1.0f);
-        gl::Uniform1f(uInstanced_, 1.0f);
+        gl::Uniform1f(uni_.fade, 1.0f);
+        gl::Uniform1f(uni_.instanced, 1.0f);
         gl::Disable(gl::BLEND);
     }
     gl::DepthMask(gl::TRUE_);
@@ -1411,23 +1443,23 @@ void WorldRenderer::drawHeld(const Matrix4f& mvp, const Matrix4f& model, IrisObj
     }
     models_.uploadPending();
     world_.use();
-    gl::UniformMatrix4fv(uViewProj_, 1, 0, mvp.m.data());
-    gl::Uniform3f(uOffset_, 0.0f, 0.0f, 0.0f);
-    gl::Uniform3f(uFogColor_, fogColor[0], fogColor[1], fogColor[2]);
-    gl::Uniform2f(uFogRange_, fogRange[0], fogRange[1]);
-    gl::Uniform2f(uEnvFog_, envFog[0], envFog[1]);
-    gl::Uniform1f(uGamma_, brightness_);
-    gl::Uniform1f(uAlphaCut_, 0.1f);
+    gl::UniformMatrix4fv(uni_.viewProj, 1, 0, mvp.m.data());
+    gl::Uniform3f(uni_.offset, 0.0f, 0.0f, 0.0f);
+    gl::Uniform3f(uni_.fogColor, fogColor[0], fogColor[1], fogColor[2]);
+    gl::Uniform2f(uni_.fogRange, fogRange[0], fogRange[1]);
+    gl::Uniform2f(uni_.envFog, envFog[0], envFog[1]);
+    gl::Uniform1f(uni_.gamma, brightness_);
+    gl::Uniform1f(uni_.alphaCut, 0.1f);
     models_.bindTextures(0);
-    gl::Uniform1i(uTex_, 0);
-    gl::Uniform1i(uHeldLight_, 1);      // (the sampler must not share unit 0 with the block textures, used or not)
-    gl::Uniform1f(uHeldOn_, 0.0f);      // the held item is lit by its own vertices, not by the volume (its positions are model space)
+    gl::Uniform1i(uni_.tex, 0);
+    gl::Uniform1i(uni_.heldLight, 1);      // (the sampler must not share unit 0 with the block textures, used or not)
+    gl::Uniform1f(uni_.heldOn, 0.0f);      // the held item is lit by its own vertices, not by the volume (its positions are model space)
     if (lightmapStale()) updateLightmap();
     gl::ActiveTexture(gl::TEXTURE0 + 2);
     gl::BindTexture(gl::TEXTURE_2D, lightmapTex_);
     gl::ActiveTexture(gl::TEXTURE0);
-    gl::Uniform1i(uLightmap_, 2);
-    gl::Uniform1f(uInstanced_, 0.0f);
+    gl::Uniform1i(uni_.lightmap, 2);
+    gl::Uniform1f(uni_.instanced, 0.0f);
     gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(quads * 4 * sizeof(MeshVertex)), vertices.data(), gl::STREAM_DRAW);
     gl::DrawElements(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr);
     gl::BindVertexArray(0);

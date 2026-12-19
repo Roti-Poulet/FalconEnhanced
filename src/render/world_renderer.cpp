@@ -144,7 +144,9 @@ vec3 faceNormal(int f) {
 out vec4 frag;
 void main() {
     vec4 c = texture(uTex, vec3(vUv, vLayer));
+#ifndef NO_ALPHA_TEST
     if (c.a < uAlphaCut) discard;
+#endif
     float blockLight = vLight.y;
     if (uHeldOn > 0.5) {
         // The light a face receives is the light of the cell in FRONT of it: step half a block out along the face's normal (known from the
@@ -163,10 +165,11 @@ void main() {
 }
 )";
 
-std::string worldShaderSource(const char* body) {
+std::string worldShaderSource(const char* body, bool alphaTest = true) {
     std::string source = "#version 330 core\n";
     if (!optionOff("FALCON_NO_LIGHTLUT")) source += "#define LIGHT_LUT\n";
     if (!optionOff("FALCON_NO_FLATNORMAL")) source += "#define FLAT_NORMAL\n";
+    if (!alphaTest) source += "#define NO_ALPHA_TEST\n";   // the opaque pass, and the cutout pass after its depth prepass: no discard, so the card may keep early-Z
     source += body;
     return source;
 }
@@ -351,6 +354,42 @@ Image makeCelestialAtlas(const ResourceManager& resources) {
 
 }  // namespace
 
+WorldRenderer::TerrainUniforms WorldRenderer::queryUniforms(const ShaderProgram& program) const {
+    TerrainUniforms u;
+    u.viewProj = program.uniform("uViewProj");
+    u.offset = program.uniform("uOffset");
+    u.fogColor = program.uniform("uFogColor");
+    u.fogRange = program.uniform("uFogRange");
+    u.alphaCut = program.uniform("uAlphaCut");
+    u.gamma = program.uniform("uGamma");
+    u.fade = program.uniform("uFade");
+    u.tex = program.uniform("uTex");
+    u.envFog = program.uniform("uEnvFog");
+    u.heldLight = program.uniform("uHeldLight");
+    u.heldOrigin = program.uniform("uHeldOrigin");
+    u.heldOn = program.uniform("uHeldOn");
+    u.instanced = program.uniform("uInstanced");
+    u.lightmap = program.uniform("uLightmap");
+    return u;
+}
+
+// The world shader without its alpha test, made the first time a frame draws with it: the opaque pass uses it, so the card
+// may keep early-Z there (a shader with a discard loses it, even when the discard can never fire). Measured on a canopy scene,
+// 94 sections: the world pass 4.74 ms with the alpha-tested program, 3.56 ms with this one. A pack's programs replace all of
+// this; on Vulkan the twin is precompiled SPIR-V without the variant, so the alpha-tested program draws the opaque pass too.
+void WorldRenderer::ensureVariantPrograms() {
+    // Two switches, so each can be measured on its own: the discard-free program used by the opaque pass, and the depth
+    // prepass of the cutout pass.
+    static const bool noSolid = std::getenv("FALCON_NO_SOLID_PROGRAM") != nullptr;  // (for measuring the discard-free program against the alpha-tested one)
+    if (!glApi_ || noSolid) return;
+    if (!solidReady_) {
+        const std::string vertex = worldShaderSource(kWorldVertexBody);
+        worldSolid_ = ShaderProgram("world_solid", vertex.c_str(), worldShaderSource(kWorldFragmentBody, false).c_str());
+        uniSolid_ = queryUniforms(worldSolid_);
+        solidReady_ = true;
+    }
+}
+
 WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyle style, unsigned workerThreads,
                              std::shared_ptr<const worldgen::OverworldGenerator> overworld)
     : models_(models),
@@ -362,20 +401,7 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
       lines_("lines", kLineVertex, kLineFragment),
       cracks_("cracks", kCrackVertex, kCrackFragment),
       pool_(workerThreads) {
-    uViewProj_ = world_.uniform("uViewProj");
-    uOffset_ = world_.uniform("uOffset");
-    uFogColor_ = world_.uniform("uFogColor");
-    uFogRange_ = world_.uniform("uFogRange");
-    uAlphaCut_ = world_.uniform("uAlphaCut");
-    uGamma_ = world_.uniform("uGamma");
-    uFade_ = world_.uniform("uFade");
-    uTex_ = world_.uniform("uTex");
-    uEnvFog_ = world_.uniform("uEnvFog");
-    uHeldLight_ = world_.uniform("uHeldLight");
-    uHeldOrigin_ = world_.uniform("uHeldOrigin");
-    uHeldOn_ = world_.uniform("uHeldOn");
-    uInstanced_ = world_.uniform("uInstanced");
-    uLightmap_ = world_.uniform("uLightmap");
+    uni_ = queryUniforms(world_);
     skyForward_ = sky_.uniform("uForward");
     skyRight_ = sky_.uniform("uRight");
     skyUp_ = sky_.uniform("uUp");

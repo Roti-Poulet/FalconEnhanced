@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/gfx/graphics_api.hpp"
 #include "falcon/gfx/iris_pipeline.hpp"
 #include "falcon/gfx/shader.hpp"
 #include "falcon/gfx/texture.hpp"
@@ -245,6 +246,9 @@ public:
     void reloadChunks() { remeshAll(); }  // F3 + A: every section is built again
     // The Leaves video option: true draws leaves see-through (Cutout), false solid (Opaque). Re-meshes the world on a change.
     void setCutoutLeaves(bool on);
+    // Which graphics API this renderer draws with: the discard-free and depth-only variants of the world shader (the opaque
+    // and cutout passes' early-Z work) exist on OpenGL only, since Vulkan's twins are precompiled without them.
+    void setGraphicsApi(GraphicsApi api) { glApi_ = api == GraphicsApi::OpenGL; }
     // The world's edits: every block changed through setBlock() is recorded in them, and every chunk made (again) has its edits put back before it is
     // used. Set once, before the first update().
     void setEdits(std::shared_ptr<WorldEdits> edits) { edits_ = std::move(edits); }
@@ -458,6 +462,12 @@ private:
     std::atomic<bool> lodRealWanted_{false};  // true while LODs are on: the chunk workers make summaries
 
     ShaderProgram world_;
+    // The same shader without its alpha test (no discard, so the card keeps early-Z): the opaque pass draws with it. It exists
+    // on OpenGL only - the Vulkan twin is precompiled SPIR-V without the variant, so Vulkan draws the opaque pass with the
+    // alpha-tested program as it always did.
+    ShaderProgram worldSolid_;
+    bool solidReady_ = false;
+    bool glApi_ = true;  // the graphics API this renderer draws with (setGraphicsApi): the variants above need OpenGL
     ShaderProgram sky_;
     ShaderProgram lines_;
     ShaderProgram cracks_;
@@ -468,8 +478,15 @@ private:
     bool skyVisible_ = true, skyStarsOn_ = true;
     gl::GLint crackViewProj_ = -1, crackTex_ = -1;
     gl::GLuint crackVao_ = 0, crackVbo_ = 0;
-    gl::GLint uViewProj_ = -1, uOffset_ = -1, uFogColor_ = -1, uFogRange_ = -1, uAlphaCut_ = -1, uTex_ = -1, uGamma_ = -1, uFade_ = -1;
-    gl::GLint uHeldLight_ = -1, uHeldOrigin_ = -1, uHeldOn_ = -1, uEnvFog_ = -1;
+    // The uniforms of the world program, in one set per program: the variants above are compiled from the same text, but a
+    // location belongs to its program, so every switch of program carries the whole set with it.
+    struct TerrainUniforms {
+        gl::GLint viewProj = -1, offset = -1, fogColor = -1, fogRange = -1, alphaCut = -1, tex = -1, gamma = -1, fade = -1;
+        gl::GLint envFog = -1, heldLight = -1, heldOrigin = -1, heldOn = -1, instanced = -1, lightmap = -1;
+    };
+    TerrainUniforms uni_, uniSolid_;
+    TerrainUniforms queryUniforms(const ShaderProgram& program) const;
+    void ensureVariantPrograms();  // the discard-free and depth-only world programs, made on the first frame they are needed (OpenGL only)
     bool underwater_ = false;
     std::array<float, 3> waterFogColor_{};
     float waterFogStart_ = 0.0f, waterFogEnd_ = 0.0f;
