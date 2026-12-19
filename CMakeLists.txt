@@ -138,6 +138,12 @@ else()
     set(_falcon_vulkan_default ON)
 endif()
 option(FALCON_VULKAN "Build the Vulkan renderer (the Graphics API setting's second choice)" ${_falcon_vulkan_default})
+if(WIN32)
+    set(_falcon_d3d11_default ON)
+else()
+    set(_falcon_d3d11_default OFF)
+endif()
+option(FALCON_HAS_D3D11 "Build the Direct3D 11 renderer (Windows)" ${_falcon_d3d11_default})
 option(FALCON_STRIP "Strip the symbols from the Release exes (OFF for a build that tools/resolve_samples.mjs can read the profiler's samples of)" ON)
 # A fixed PE timestamp (and the header versions every Windows program normally carries), so the same sources and the same compiler give the same
 # bytes: a hash published with a release then means one file, not "another build of the same code".
@@ -339,6 +345,21 @@ if(FALCON_VULKAN)
     target_compile_definitions(falcon_base PUBLIC FALCON_HAS_VULKAN=1)
     target_compile_definitions(falcon_base PRIVATE VK_NO_PROTOTYPES)
     target_link_libraries(falcon_base PRIVATE Vulkan::Headers)
+endif()
+if(FALCON_HAS_D3D11 AND WIN32)
+    # The Direct3D 11 renderer (src/d3d11/): the OpenGL call table implemented on D3D11 with HLSL twins of the shaders. d3dcompiler is loaded by hand
+    # (d3dcompiler_47.dll, 43 as a fallback), so nothing is linked against a specific compiler DLL.
+    target_sources(falcon_base PRIVATE
+        src/d3d11/d3d11_backend.cpp
+        src/d3d11/d3d11_core.cpp
+        src/d3d11/d3d11_buffers.cpp
+        src/d3d11/d3d11_textures.cpp
+        src/d3d11/d3d11_programs.cpp
+        src/d3d11/d3d11_draw.cpp
+        src/d3d11/d3d11_shaders.cpp
+    )
+    target_compile_definitions(falcon_base PUBLIC FALCON_HAS_D3D11=1)
+    target_link_libraries(falcon_base PRIVATE d3d11 dxgi dxguid)
 endif()
 target_include_directories(falcon_base PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

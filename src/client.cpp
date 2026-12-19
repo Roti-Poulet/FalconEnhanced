@@ -317,22 +317,93 @@ int Client::run() {
         return options_.keepJavaEdition ? std::nullopt : buildCppEditionBadge(resources);
     });
 
+    // ---- --record: a video of the world ------------------------------------------------------
+    // A recorded run is on a clock of its own (see --record): every frame lives exactly 1/--record-fps, so the frames put
+    // together at that rate are the world at real speed, and the same command makes the same frames again.
+    CameraPath cameraPath;
+    if (options_.cameraPath) {
+        std::string why;
+        if (!cameraPath.load(*options_.cameraPath, why)) {
+            std::fprintf(stderr, "[falcon] fatal: --cam-path: %s\n", why.c_str());
+            return 2;
+        }
+        falcon::log::line("camera path: %zu keyframes from %s\n", cameraPath.size(), options_.cameraPath->generic_string().c_str());
+    }
+    if (options_.recordPath) {
+        std::error_code makeError;
+        std::filesystem::create_directories(*options_.recordPath, makeError);
+        if (makeError) {
+            std::fprintf(stderr, "[falcon] fatal: --record: cannot make %s: %s\n", options_.recordPath->generic_string().c_str(), makeError.message().c_str());
+            return 2;
+        }
+    }
+
     // ---- window and GL (declared first, so it is destroyed last) --------------------------
     // Captures are automated runs: keep their window hidden and unfocused so they never appear over
     // whatever the person is doing. --background does the same for any other run. A normal run starts
     // hidden too and is shown with its first finished frame, so nothing blank is ever on screen.
-    const bool background = options_.background || options_.capturePath.has_value();
+    const bool background = options_.background || options_.capturePath.has_value() || options_.recordPath.has_value();
     Window window(options_.width, options_.height, "Falcon", background, /*startHidden=*/true, options_.borderless, options_.graphicsApi.value_or(gameOptions.graphicsApi));
     memStage("window + GL context");
     window.setIconFromExecutable();  // the Falcon icon linked into the exe
     memStage("window icon");
-    // The Graphics API setting: what was chosen, and what the game really draws with (only OpenGL can draw it so far).
+    // The Graphics API setting: what was chosen, and what the game really draws with (the backend registry says which APIs this build has).
     {
         const std::string& apiNote = window.graphicsApiNote();
         falcon::log::line("graphics API: %s%s%s\n", std::string(graphicsApiId(window.graphicsApi())).c_str(), apiNote.empty() ? "" : " - ", apiNote.c_str());
     }
-    falcon::log::line("%s%s on %s\n", window.graphicsApi() == GraphicsApi::Vulkan ? "" : "OpenGL ", reinterpret_cast<const char*>(gl::GetString(gl::VERSION)),
-                reinterpret_cast<const char*>(gl::GetString(gl::RENDERER)));
+    {
+        // (the prefix names the OpenGL path only: Vulkan and Direct3D draw through their own backends)
+        const GraphicsApi api = window.graphicsApi();
+        const bool glPath = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31;
+        falcon::log::line("%s%s on %s\n", glPath ? "OpenGL " : "", reinterpret_cast<const char*>(gl::GetString(gl::VERSION)),
+                    reinterpret_cast<const char*>(gl::GetString(gl::RENDERER)));
+    }
+
+    // ---- the picture --record draws into ------------------------------------------------------
+    // A window cannot be larger than the screen, and the OS clamps it: a 9:16 video at 1080x1920 (twice the height of a 1080p
+    // display) came out 1080x1061 that way. The frames are therefore drawn into a framebuffer of the size asked for and read
+    // from that, so the window's size stops mattering. OpenGL only: the Vulkan emulation's framebuffers carry no depth buffer.
+    unsigned recordFbo = 0;
+    unsigned recordColor = 0;
+    unsigned recordDepth = 0;
+    int recordWidth = 0;
+    int recordHeight = 0;
+    if (options_.recordPath) {
+        constexpr gl::GLenum kDepthStencilAttachment = 0x821A;  // GL_DEPTH_STENCIL_ATTACHMENT
+        constexpr gl::GLenum kDepthStencil = 0x84F9;            // GL_DEPTH_STENCIL
+        constexpr gl::GLenum kDepth24Stencil8 = 0x88F0;         // GL_DEPTH24_STENCIL8
+        constexpr gl::GLenum kUnsignedInt248 = 0x84FA;          // GL_UNSIGNED_INT_24_8
+        if (!gfxCaps().offscreenTargets) {
+            falcon::log::warn("record", "--record draws its frames off screen, and this graphics API has no offscreen target with a depth buffer: this run writes the window's %dx%d instead (--graphics-api opengl makes a full-size video)", options_.width, options_.height);
+        } else {
+            recordWidth = std::clamp(options_.width, 16, 4096);  // (every card this runs on has at least a 4096 texture)
+            recordHeight = std::clamp(options_.height, 16, 4096);
+            gl::GenTextures(1, &recordColor);
+            gl::BindTexture(gl::TEXTURE_2D, recordColor);
+            gl::TexImage2D(gl::TEXTURE_2D, 0, static_cast<gl::GLint>(gl::RGBA8), recordWidth, recordHeight, 0, gl::RGBA, gl::UNSIGNED_BYTE, nullptr);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::NEAREST));
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(gl::NEAREST));
+            gl::GenTextures(1, &recordDepth);
+            gl::BindTexture(gl::TEXTURE_2D, recordDepth);
+            gl::TexImage2D(gl::TEXTURE_2D, 0, static_cast<gl::GLint>(kDepth24Stencil8), recordWidth, recordHeight, 0, kDepthStencil, kUnsignedInt248, nullptr);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::NEAREST));
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(gl::NEAREST));
+            gl::BindTexture(gl::TEXTURE_2D, 0);
+            gl::GenFramebuffers(1, &recordFbo);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, recordFbo);
+            gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, recordColor, 0);
+            gl::FramebufferTexture2D(gl::FRAMEBUFFER, kDepthStencilAttachment, gl::TEXTURE_2D, recordDepth, 0);
+            const unsigned status = gl::CheckFramebufferStatus(gl::FRAMEBUFFER);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+            if (status != gl::FRAMEBUFFER_COMPLETE) {
+                falcon::log::warn("record", "a %dx%d framebuffer to record into is not complete here (%#x): the frames are the window's size", recordWidth, recordHeight, status);
+                recordFbo = 0;
+            } else {
+                falcon::log::line("recording into a %dx%d framebuffer of its own (the window is %dx%d)\n", recordWidth, recordHeight, options_.width, options_.height);
+            }
+        }
+    }
 
     {
         int ww = 0;
