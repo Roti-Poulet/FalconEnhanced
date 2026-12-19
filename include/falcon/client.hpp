@@ -91,6 +91,14 @@ struct ClientOptions {
     int height = 480;
     std::optional<std::filesystem::path> capturePath;  // --capture <png>: save a frame and exit
     double captureAfterSeconds = 4.0;                  // --capture-after <s>
+    // --record <dir>: every frame of the world as a PNG, on a fixed clock (1/--record-fps a frame, the world stepped
+    // exactly, scripted times counted from the first frame), so a run can be turned into a video and a second run
+    // makes the same video. Hidden, unpaced, and it exits when the last frame is written.
+    std::optional<std::filesystem::path> recordPath;
+    double recordSeconds = 10.0;                      // --record-length <s>: how many seconds of the world to record
+    int recordFps = 60;                               // --record-fps <n>
+    double recordAfterSeconds = 3.0;                  // --record-after <s>: real seconds the world gets to finish loading first
+    std::optional<std::filesystem::path> cameraPath;  // --cam-path <file>: keyframes the pinned camera follows (seconds x y z yaw pitch a line)
     std::optional<unsigned> seed;                      // --seed <n>: fixes the splash text
     std::optional<std::pair<double, double>> mouse;    // --mouse X,Y: fake cursor (window pixels)
     std::vector<ScriptedClick> clicks;                 // --click X,Y@S (repeatable), for tests

@@ -73,6 +73,12 @@ std::string usageText() {
            "  --size <W>x<H>          Initial window size (default 854x480)\n"
            "  --capture <file.png>    Save one frame as a PNG and exit\n"
            "  --capture-after <s>     Seconds to run before capturing (default 4)\n"
+           "  --record <dir>          Write every frame of the world as frame_000000.png ... for a video, then exit: a hidden,\n"
+           "                          unpaced run on a fixed clock, so the same run makes the same frames\n"
+           "  --record-length <s>     How much of the world to record (default 10)\n"
+           "  --record-fps <n>        Frames a second to record (default 60)\n"
+           "  --record-after <s>      Real seconds the world gets to finish loading before the first frame (default 3)\n"
+           "  --cam-path <file>       Keyframes the pinned camera follows: a line each, \"seconds x y z yaw pitch\" (# for a comment)\n"
            "  --hold-loading <s>      Keep the \"Loading terrain...\" screen up for at least this many seconds (for screenshots)\n"
            "  --capture-loading       With --play: capture without waiting for the world to be ready (the loading screen)\n"
            "  --audit-lighting        Mesh every block beside stone pillars, report which are not smooth-lit, and exit\n"
@@ -149,6 +155,18 @@ ClientOptions parseOptions(int argc, const char* const* argv) {
             o.capturePath = std::filesystem::path(nextValue(i, argc, argv));
         } else if (arg == "--capture-after") {
             o.captureAfterSeconds = std::stod(nextValue(i, argc, argv));
+        } else if (arg == "--record") {
+            o.recordPath = std::filesystem::path(nextValue(i, argc, argv));
+        } else if (arg == "--record-length") {
+            o.recordSeconds = std::stod(nextValue(i, argc, argv));
+            if (o.recordSeconds <= 0.0) throw std::invalid_argument("--record-length must be positive");
+        } else if (arg == "--record-fps") {
+            o.recordFps = std::stoi(nextValue(i, argc, argv));
+            if (o.recordFps < 1 || o.recordFps > 240) throw std::invalid_argument("--record-fps must be 1..240");
+        } else if (arg == "--record-after") {
+            o.recordAfterSeconds = std::stod(nextValue(i, argc, argv));
+        } else if (arg == "--cam-path") {
+            o.cameraPath = std::filesystem::path(nextValue(i, argc, argv));
         } else if (arg == "--seed") {
             o.seed = static_cast<unsigned>(std::stoul(nextValue(i, argc, argv)));
         } else if (arg == "--mouse") {
@@ -406,6 +424,10 @@ ClientOptions parseOptions(int argc, const char* const* argv) {
             throw std::invalid_argument("unknown option " + arg);
         }
     }
+    if (o.recordPath && o.capturePath) throw std::invalid_argument("--record and --capture are two different runs: pick one");
+    // A recording starts when a world is ready and stops after the last frame; with no world to open it would wait for ever,
+    // in a hidden window nobody can click, and the scripted clicks that could open one do not fire before the recording starts.
+    if (o.recordPath && !o.play && !o.connect) throw std::invalid_argument("--record needs a world to record: give it --play <world> (or --connect <server>)");
     return o;
 }
 

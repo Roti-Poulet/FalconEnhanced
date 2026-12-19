@@ -9,6 +9,7 @@
 #include "falcon/assets/image.hpp"
 #include "falcon/assets/resource_manager.hpp"
 #include "falcon/gfx/gl.hpp"
+#include "falcon/gfx/gfx_backend.hpp"
 #include "falcon/gfx/gui_renderer.hpp"
 #include "falcon/gfx/panorama_renderer.hpp"
 #include "falcon/gfx/shader_pipeline.hpp"
@@ -128,6 +129,103 @@ bool saveFrame(const std::filesystem::path& file, int width, int height) {
     return writePng(file, width, height, pixels.data());
 }
 
+// --cam-path: the keyframes a pinned camera follows, so a recorded run is one continuous move instead of one shot per launch.
+// A line is "seconds x y z yaw pitch" ("#" starts a comment, blank lines are skipped). The pose is sampled along a Catmull-Rom
+// curve, which keeps the speed continuous across a key: straight lines between keys stop and start at every one of them, which
+// reads as a stutter. The times are when the move should be at each key, so a hold is two keys with the same pose, and slowing
+// down into a key is two keys close together in space with more time between them.
+struct CameraKey {
+    double seconds = 0.0;
+    std::array<double, 6> pose{};  // x, y, z, yaw (unwrapped, so a turn through the wrap goes the short way), pitch, and the yaw as written
+};
+
+class CameraPath {
+public:
+    [[nodiscard]] bool empty() const { return keys_.empty(); }
+    [[nodiscard]] std::size_t size() const { return keys_.size(); }
+
+    bool load(const std::filesystem::path& file, std::string& error) {
+        std::ifstream in(file);
+        if (!in) {
+            error = "cannot read " + file.generic_string();
+            return false;
+        }
+        std::string line;
+        int lineNumber = 0;
+        while (std::getline(in, line)) {
+            ++lineNumber;
+            if (const auto hash = line.find('#'); hash != std::string::npos) line.erase(hash);
+            std::istringstream fields(line);
+            CameraKey key;
+            if (!(fields >> key.seconds >> key.pose[0] >> key.pose[1] >> key.pose[2] >> key.pose[5] >> key.pose[4])) {
+                if (fields >> std::ws && !fields.eof()) {  // (some text, but not a keyframe)
+                    error = file.generic_string() + ":" + std::to_string(lineNumber) + ": expected \"seconds x y z yaw pitch\"";
+                    return false;
+                }
+                continue;  // (a blank line)
+            }
+            key.pose[3] = key.pose[5];
+            if (!keys_.empty()) {  // (take the short way round from the key before, so 350 to 10 is a 20 degree turn and not 340)
+                while (key.pose[3] - keys_.back().pose[3] > 180.0) key.pose[3] -= 360.0;
+                while (key.pose[3] - keys_.back().pose[3] < -180.0) key.pose[3] += 360.0;
+                if (key.seconds < keys_.back().seconds) {
+                    error = file.generic_string() + ":" + std::to_string(lineNumber) + ": the keys are out of order (times must not go backwards)";
+                    return false;
+                }
+            }
+            keys_.push_back(key);
+        }
+        if (keys_.empty()) {
+            error = file.generic_string() + ": no keyframes";
+            return false;
+        }
+        return true;
+    }
+
+    // The pose at `seconds`, clamped to the ends (before the first key and after the last one the camera holds still).
+    [[nodiscard]] std::array<double, 5> sample(double seconds) const {
+        const std::size_t n = keys_.size();
+        std::array<double, 5> out{};
+        auto take = [&](const CameraKey& key, double weight) {
+            const std::array<double, 6>& p = key.pose;
+            for (std::size_t k = 0; k < out.size(); ++k) out[k] += p[k] * weight;
+        };
+        if (n == 1 || seconds <= keys_.front().seconds) {
+            take(keys_.front(), 1.0);
+        } else if (seconds >= keys_.back().seconds) {
+            take(keys_.back(), 1.0);
+        } else {
+            std::size_t i = 0;
+            while (i + 2 < n && keys_[i + 1].seconds <= seconds) ++i;
+            const CameraKey& p1 = keys_[i];
+            const CameraKey& p2 = keys_[i + 1];
+            const CameraKey& p0 = keys_[i > 0 ? i - 1 : 0];
+            const CameraKey& p3 = keys_[i + 2 < n ? i + 2 : n - 1];
+            const double span = p2.seconds - p1.seconds;
+            const double u = span > 0.0 ? std::clamp((seconds - p1.seconds) / span, 0.0, 1.0) : 0.0;
+            const double u2 = u * u, u3 = u2 * u;
+            // Catmull-Rom (the game's own camera-curve shape: a cubic through p1 and p2 whose speed comes from their neighbours).
+            const double w0 = 0.5 * (-u + 2.0 * u2 - u3);
+            const double w1 = 0.5 * (2.0 - 5.0 * u2 + 3.0 * u3);
+            const double w2 = 0.5 * (u + 4.0 * u2 - 3.0 * u3);
+            const double w3 = 0.5 * (-u2 + u3);
+            take(p0, w0);
+            take(p1, w1);
+            take(p2, w2);
+            take(p3, w3);
+        }
+        out[4] = std::clamp(out[4], -90.0, 90.0);  // (pitch)
+        // (the yaw was unwrapped for the curve: take it back to the game's -180..180, which is the same heading)
+        out[3] = std::fmod(out[3], 360.0);
+        if (out[3] > 180.0) out[3] -= 360.0;
+        if (out[3] < -180.0) out[3] += 360.0;
+        return out;
+    }
+
+private:
+    std::vector<CameraKey> keys_;
+};
+
 // Screen changes requested by buttons are applied between frames.
 class ClientNavigator final : public ScreenNavigator {
 public:
@@ -192,7 +290,7 @@ int Client::run() {
         message +=
             "\nPass --assets <dir> (or set FALCON_ASSETS_DIR) pointing at an unpacked 'assets' "
             "folder.";
-        if (options_.capturePath || options_.background) {  // scripted runs never open a dialog
+        if (options_.capturePath || options_.recordPath || options_.background) {  // scripted runs never open a dialog
             std::fprintf(stderr, "[falcon] fatal: %s\n", message.c_str());
         } else {
             showErrorDialog("Falcon - assets not found", message);
@@ -262,7 +360,7 @@ int Client::run() {
         return std::make_shared<jvm::ModHost>(modsDir, gameDir);
     });
     const std::filesystem::path optionsPath = gameDir / "falcon_options.txt";
-    const bool persistOptions = !options_.capturePath || options_.gameDir.has_value();
+    const bool persistOptions = (!options_.capturePath && !options_.recordPath) || options_.gameDir.has_value();
     OptionsFile optionsFile = OptionsFile::load(optionsPath);
     GameOptions gameOptions;
     gameOptions.load(optionsFile);
@@ -554,7 +652,7 @@ int Client::run() {
     // Captures are silent by default so automated runs never play through your speakers. The output
     // device is opened on a background thread (the saved device, else the system default), so
     // start-up never waits for the OS audio stack; sounds are no-ops until it is ready.
-    const bool silent = options_.mute || (options_.capturePath && !options_.forceAudio);
+    const bool silent = options_.mute || ((options_.capturePath || options_.recordPath) && !options_.forceAudio);
     AudioEngine audio(silent ? AudioEngine::Mode::Offline : AudioEngine::Mode::Deferred);
     if (silent) {
         falcon::log::line("audio: muted\n");
@@ -615,9 +713,9 @@ int Client::run() {
         }
         // The Vulkan renderer takes only its own ahead-of-time shaders (see src/vulkan/shader_registry.hpp):
         // a pack's GLSL cannot be compiled for it, so none is applied there (the Shaders page says so).
-        if (window.graphicsApi() != GraphicsApi::OpenGL) {
+        if (!gfxCaps().shaderPacks) {
             shaderPipeline.clear();
-            falcon::log::line("shaders: '%s' needs the OpenGL renderer; the Vulkan one cannot run it\n", id.c_str());
+            falcon::log::line("shaders: '%s' needs the OpenGL 3.3 renderer; this graphics API cannot run it\n", id.c_str());
             return;
         }
         const ShaderPackInfo* pack = shaderPacks.find(id);
@@ -899,6 +997,13 @@ int Client::run() {
     // sees it down - the gameplay keys are polled once a tick, and a press and a release inside one frame would be gone before that.
     std::vector<std::pair<int, long long>> tapReleases;  // (the key, the frame its release is due)
     long long frameCount = 0;
+    // --record: the frame clock the run is written on (see --record). The first frame written is time zero of the video, and
+    // everything a script times - --key 87@2 is two seconds in - counts from there.
+    const double recordFrameMillis = 1000.0 / static_cast<double>(std::max(1, options_.recordFps));
+    const long long recordTotal = options_.recordPath ? std::max(1LL, static_cast<long long>(std::llround(options_.recordSeconds * options_.recordFps))) : 0;
+    bool recording = false;
+    long long recordWritten = 0;
+    double recordSettledAt = -1.0;  // (real milliseconds when the world was first ready: --record-after waits from there)
     while (!window.shouldClose()) {
         ++frameCount;
         // The Highest FPS Test counts the frames the game makes, not the frames the display takes, so it stands above everything
@@ -984,11 +1089,30 @@ int Client::run() {
         }
 
         const auto now = Clock::now();
-        const double millis = std::chrono::duration<double, std::milli>(now - start).count();
-        const double frameMillis = std::chrono::duration<double, std::milli>(now - last).count();
+        const double realMillis = std::chrono::duration<double, std::milli>(now - start).count();
+        // --record starts once the world has settled: ready, and --record-after seconds of real time gone by so the chunks around
+        // the camera and their meshes are there (a frame taken on the first ready one shows the terrain still arriving).
+        if (options_.recordPath && !recording && session != nullptr && session->ready() &&
+            dynamic_cast<InGameScreen*>(screens.back().get()) != nullptr) {
+            if (recordSettledAt < 0.0) recordSettledAt = realMillis;
+            if (realMillis - recordSettledAt >= options_.recordAfterSeconds * 1000.0) {
+                recording = true;
+                falcon::log::line("recording %lld frames at %d a second (%.2f s)\n", recordTotal, options_.recordFps,
+                                  static_cast<double>(recordTotal) * recordFrameMillis / 1000.0);
+                if (shaderPipeline.active()) {
+                    falcon::log::warn("record", "a shader pack is on: its last passes draw on the window, so the recorded frames hold the world before the pack (no pack for a video)");
+                }
+            }
+        }
+        // --record puts the run on a fixed clock: every frame it writes lives exactly 1/--record-fps of a second, the world is
+        // stepped by that much, and time is zero on the first frame written. Everything below that is timed from `millis` - the
+        // scripted keys, the camera path, the HUD's animations, the world's own step - is then on the video's clock, not the wall's.
+        const double millis = recording ? static_cast<double>(recordWritten) * recordFrameMillis : realMillis;
+        const double frameMillis = recording ? recordFrameMillis : std::chrono::duration<double, std::milli>(now - last).count();
         // The world is stepped by at most four ticks a frame: a stall (a window dragged about, a machine that stopped the process for a moment) is not
         // replayed as one huge step of movement and physics.
-        const auto deltaTicks = std::clamp(static_cast<float>(frameMillis / 50.0), 0.0f, 4.0f);
+        const auto deltaTicks = recording ? static_cast<float>(frameMillis / 50.0)
+                                          : std::clamp(static_cast<float>(frameMillis / 50.0), 0.0f, 4.0f);
         last = now;
         // A frame that took more than a quarter of a second while a world is open (not one that waited for the window to come back): the log says what the game was doing.
         if (session != nullptr && session->ready() && frameMillis > 250.0 && frameMillis < 5000.0 &&
@@ -1028,6 +1152,12 @@ int Client::run() {
         if (fbW <= 0 || fbH <= 0) {  // minimised
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             continue;
+        }
+        const int windowFbW = fbW;  // (the window's own picture: --record draws into one of its own, which may be larger)
+        const int windowFbH = fbH;
+        if (recordFbo != 0) {  // (the size the game is laid out for, the HUD's scale included: the window's is clamped by the screen)
+            fbW = recordWidth;
+            fbH = recordHeight;
         }
         framebufferNowW = fbW;
         framebufferNowH = fbH;
@@ -1134,7 +1264,7 @@ int Client::run() {
                 try {
                     session = std::make_unique<GameSession>(services, resources, window, *levelInfo);
                     services.session = session.get();
-                    session->setSavingEnabled(!options_.capturePath && !options_.benchmark && !options_.fpsTest);  // (a test run leaves the world as it found it)
+                    session->setSavingEnabled(!options_.capturePath && !options_.recordPath && !options_.benchmark && !options_.fpsTest);  // (a test run leaves the world as it found it)
                     music.setSituation(levelInfo->gameType == 1 ? MusicManager::Situation::Creative : MusicManager::Situation::Survival);
                     if (options_.camera) {
                         const auto& c = *options_.camera;
@@ -1192,16 +1322,19 @@ int Client::run() {
             }
         }
 
+        // Scripted times count on the recorded clock when there is one (--record): --key 87@2 is two seconds into the video, and
+        // nothing fires while the world is still loading for it. The value is negative then, so no scripted time has come yet.
+        const double scriptedMillis = !options_.recordPath || recording ? millis : -1.0;
         // Scripted clicks go through the same handler a real GLFW mouse press does.
         for (ScriptedClick& click : scriptedClicks) {
-            if (click.seconds >= 0.0 && millis >= click.seconds * 1000.0) {
+            if (click.seconds >= 0.0 && scriptedMillis >= click.seconds * 1000.0) {
                 click.seconds = -1.0;  // fired
                 fakeMouse = std::make_pair(click.x, click.y);
                 window.onMouseButton(0, 1);
             }
         }
         for (ScriptedMouse& e : scriptedMouse) {  // --press / --release / --move
-            if (e.seconds >= 0.0 && millis >= e.seconds * 1000.0) {
+            if (e.seconds >= 0.0 && scriptedMillis >= e.seconds * 1000.0) {
                 e.seconds = -1.0;
                 fakeMouse = std::make_pair(e.x, e.y);
                 if (e.button >= 0) {
@@ -1211,20 +1344,20 @@ int Client::run() {
             }
         }
         for (ScriptedScroll& s : scriptedScrolls) {
-            if (s.seconds >= 0.0 && millis >= s.seconds * 1000.0) {
+            if (s.seconds >= 0.0 && scriptedMillis >= s.seconds * 1000.0) {
                 s.seconds = -1.0;
                 fakeMouse = std::make_pair(s.x, s.y);
                 window.onScroll(0.0, s.dy);
             }
         }
         for (ScriptedText& t : scriptedText) {
-            if (t.seconds >= 0.0 && millis >= t.seconds * 1000.0) {
+            if (t.seconds >= 0.0 && scriptedMillis >= t.seconds * 1000.0) {
                 t.seconds = -1.0;
                 for (const char32_t cp : decodeUtf8(t.text)) window.onChar(static_cast<unsigned int>(cp));
             }
         }
         for (ScriptedHurt& h : scriptedHurts) {  // --hurt: damage a kind of mob, the dragon's health being out of a script's reach otherwise
-            if (h.seconds >= 0.0 && millis >= h.seconds * 1000.0) {
+            if (h.seconds >= 0.0 && scriptedMillis >= h.seconds * 1000.0) {
                 h.seconds = -1.0;
                 if (session != nullptr && session->ready() && session->hurtMobsOfType(h.species, h.amount) == 0) {
                     falcon::log::line("--hurt: no %s in the world\n", h.species.c_str());
@@ -1232,7 +1365,7 @@ int Client::run() {
             }
         }
         for (auto& c : scriptedCommands) {  // --command: what a player would type into the chat, run when its time comes (and the world is open: a world that is still loading waits)
-            if (c.second >= 0.0 && millis >= c.second * 1000.0 && session != nullptr && session->ready()) {
+            if (c.second >= 0.0 && scriptedMillis >= c.second * 1000.0 && session != nullptr && session->ready()) {
                 c.second = -1.0;
                 falcon::log::line("--command: /%s\n", c.first.c_str());
                 session->chatInput("/" + c.first);
@@ -1252,7 +1385,7 @@ int Client::run() {
             }
         }
         for (ScriptedKey& k : scriptedKeys) {
-            if (k.seconds >= 0.0 && millis >= k.seconds * 1000.0) {
+            if (k.seconds >= 0.0 && scriptedMillis >= k.seconds * 1000.0) {
                 k.seconds = -1.0;
                 if (k.press) {
                     window.setSimulatedKey(k.key, true);  // (down from here: a held key until its own release, a tap until the next frame)
@@ -1300,6 +1433,17 @@ int Client::run() {
             framePhases[static_cast<std::size_t>(phase)] += std::chrono::duration<double, std::milli>(at - phaseMark).count();
             phaseMark = at;
         };
+        if (session != nullptr && !cameraPath.empty()) {
+            // --cam-path: the pinned camera is put on the path every frame, so the picture is the path's and not a player's. Before
+            // the recording starts it holds the first key (--cam's pose until then is the shot's first frame either way).
+            const std::array<double, 5> pose = cameraPath.sample(recording ? millis / 1000.0 : 0.0);
+            session->teleport(pose[0], pose[1], pose[2], static_cast<float>(pose[3]), static_cast<float>(pose[4]));
+            if (recording && recordWritten % options_.recordFps == 0) {
+                const Player& p = session->player();
+                falcon::log::line("camera path: t %.2f -> %.2f %.2f %.2f %.1f %.1f (player %.2f %.2f %.2f %.1f %.1f)\n", millis / 1000.0, pose[0], pose[1], pose[2],
+                                  pose[3], pose[4], p.x, p.y, p.z, static_cast<double>(p.yaw), static_cast<double>(p.pitch));
+            }
+        }
         if (session != nullptr) {
             // The inventory leaves the world running behind it (singleplayer does not pause for it): only the player cannot steer.
             // A server's world never pauses: the game only pauses a singleplayer world, so the
@@ -1474,9 +1618,20 @@ int Client::run() {
             shaderPipeline.beginScene(fbW, fbH);
         }
         gl::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        if (recordFbo != 0) {
+            // --record: the frame is drawn into its own picture, not the window. The viewport is set here and not only
+            // after the GUI: the last frame put the window's viewport back for its swap, and the world would then be
+            // drawn into that window-sized box of the larger picture (a 1080x1920 frame came out with its top 45% black).
+            gl::BindFramebuffer(gl::FRAMEBUFFER, recordFbo);
+            gl::Viewport(0, 0, fbW, fbH);
+        }
         gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
         if (session != nullptr) session->renderWorld(fbW, fbH);
         if (shaderFrame) shaderPipeline.finishScene(fbW, fbH, static_cast<float>(millis / 1000.0));
+        if (recordFbo != 0) {  // (a pack's finishScene puts its picture on the window: the HUD of the frame has to land in the same picture as the world)
+            gl::BindFramebuffer(gl::FRAMEBUFFER, recordFbo);
+            gl::Viewport(0, 0, fbW, fbH);
+        }
         markPhase(kFrameDraw);
         guiRenderer.begin(fbW, fbH, guiScale);
         graphics.beginFrame(guiWidth, guiHeight, fbW, fbH);
@@ -1497,6 +1652,30 @@ int Client::run() {
         }
         guiRenderer.end();
         markPhase(kFrameGui);
+        if (recording) {  // --record: the frame is complete (world, HUD, menu) and not yet swapped, which is what ReadPixels reads
+            char name[32] = {};
+            std::snprintf(name, sizeof(name), "frame_%06lld.png", recordWritten);
+            const bool saved = saveFrame(*options_.recordPath / name, fbW, fbH);
+            if (recordFbo != 0) {  // (the window gets its own picture back for the swap and the next frame's start)
+                gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+                gl::Viewport(0, 0, windowFbW, windowFbH);
+            }
+            if (!saved) {
+                falcon::log::line("FAILED to save %s\n", name);
+                saveOptions();
+                return 3;
+            }
+            ++recordWritten;
+            if (recordWritten % options_.recordFps == 0 || recordWritten == recordTotal) {
+                falcon::log::line("recording: frame %lld of %lld\n", recordWritten, recordTotal);
+            }
+            if (recordWritten >= recordTotal) {
+                falcon::log::line("recorded %lld frames at %d a second (%dx%d) into %s\n", recordWritten, options_.recordFps, fbW, fbH,
+                                  options_.recordPath->generic_string().c_str());
+                saveOptions();
+                return 0;
+            }
+        }
         if (screenshotRequested) {
             screenshotRequested = false;
             const std::filesystem::path folder = gameDir / "screenshots";
@@ -1596,7 +1775,7 @@ int Client::run() {
         // Inactivity FPS Limit: a window nobody is looking at is not drawn at full speed. Minimized means only a minimized window is held back (to 10 frames a second);
         // AFK also holds one that is merely not focused (to 20), the way the game does when nothing has been touched for a while.
         if (window.background()) {
-            if (!noPacing) {
+            if (!noPacing && !recording) {
                 if (!saidPacing) {
                     saidPacing = true;
                     falcon::log::info("render", "the window is hidden: a frame is paced to 10 a second here (the fps line of this log is that, not the frame's cost; FALCON_NO_PACING=1 measures the frame)");
