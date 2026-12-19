@@ -144,6 +144,14 @@ else()
     set(_falcon_d3d11_default OFF)
 endif()
 option(FALCON_HAS_D3D11 "Build the Direct3D 11 renderer (Windows)" ${_falcon_d3d11_default})
+# The Direct3D 9 renderer (src/d3d9/): Windows only, for old hardware. d3d9.lib is linked; the HLSL twins are compiled at run time by d3dcompiler_47.dll
+# (d3dcompiler_43.dll on Windows 7, which has vs_3_0 / ps_3_0), loaded by hand, so nothing is needed at build time beyond the headers.
+if(WIN32)
+    set(_falcon_d3d9_default ON)
+else()
+    set(_falcon_d3d9_default OFF)
+endif()
+option(FALCON_HAS_D3D9 "Build the Direct3D 9 renderer (the Graphics API setting's d3d9 choice)" ${_falcon_d3d9_default})
 option(FALCON_STRIP "Strip the symbols from the Release exes (OFF for a build that tools/resolve_samples.mjs can read the profiler's samples of)" ON)
 # A fixed PE timestamp (and the header versions every Windows program normally carries), so the same sources and the same compiler give the same
 # bytes: a hash published with a release then means one file, not "another build of the same code".
@@ -360,6 +368,19 @@ if(FALCON_HAS_D3D11 AND WIN32)
     )
     target_compile_definitions(falcon_base PUBLIC FALCON_HAS_D3D11=1)
     target_link_libraries(falcon_base PRIVATE d3d11 dxgi dxguid)
+endif()
+if(WIN32 AND FALCON_HAS_D3D9)
+    target_sources(falcon_base PRIVATE
+        src/d3d9/d3d9_backend.cpp
+        src/d3d9/d3d9_buffers.cpp
+        src/d3d9/d3d9_device.cpp
+        src/d3d9/d3d9_draw.cpp
+        src/d3d9/d3d9_programs.cpp
+        src/d3d9/d3d9_shaders.cpp
+        src/d3d9/d3d9_textures.cpp
+    )
+    target_compile_definitions(falcon_base PUBLIC FALCON_HAS_D3D9=1)
+    target_link_libraries(falcon_base PRIVATE d3d9)
 endif()
 target_include_directories(falcon_base PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
