@@ -23,6 +23,17 @@ void installGlFunctions() {
 #define FALCON_GLEMU_INSTALL(ret, name, args) gl::name = &glemu::name;
     FALCON_GL_FUNCTIONS(FALCON_GLEMU_INSTALL)
 #undef FALCON_GLEMU_INSTALL
+    // The entry points that are optional on OpenGL (3.2+ and compute) but that Vulkan's emulation does have (it emulates a 4.5 context): the
+    // renderers check for null before using the ones a 3.1 driver lacks, so the Vulkan side fills them in after the core list.
+    gl::MultiDrawElementsBaseVertex = &glemu::MultiDrawElementsBaseVertex;
+    gl::GetQueryObjectui64v = &glemu::GetQueryObjectui64v;
+    gl::DrawElementsBaseVertex = &glemu::DrawElementsBaseVertex;
+    gl::VertexAttribDivisor = &glemu::VertexAttribDivisor;
+    gl::FenceSync = &glemu::FenceSync;
+    gl::ClientWaitSync = &glemu::ClientWaitSync;
+    gl::DeleteSync = &glemu::DeleteSync;
+    gl::DispatchCompute = &glemu::DispatchCompute;
+    gl::MemoryBarrier = &glemu::MemoryBarrier;
     const Core& c = core();
     // Drawing many sections with one call needs the device to do indirect draws with a first instance per command.
     gl::MultiDrawElementsIndirect = c.multiDrawIndirect && c.drawIndirectFirstInstance ? &glemu::MultiDrawElementsIndirect : nullptr;
