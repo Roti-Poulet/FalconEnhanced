@@ -120,7 +120,7 @@ void test_mesher() {
         falcon::SectionBuilder kinds;
         kinds.set(0, 0, 0, oak);
         kinds.set(1, 0, 0, birch);
-        CHECK(falcon::quadCount(mesh(around(kinds.build())).cutout.size()) == 12);  // both keep their touching face
+        CHECK(falcon::quadCount(mesh(around(kinds.build())).cutout.size()) == 10);  // the touching pair is hidden, as for two oaks (their pictures differ, so the rest do not merge)
         // A 4x4x4 blob: nothing inside it is drawn, so its six sides - each one merged quad - are all that is left.
         falcon::SectionBuilder blob;
         for (int x = 4; x < 8; ++x) {

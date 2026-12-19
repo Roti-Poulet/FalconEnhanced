@@ -253,6 +253,16 @@ struct Mesher {
 
     [[nodiscard]] bool sameBlock(Block a, Block b) const { return registry.state(a).block == registry.state(b).block; }
 
+    // Whether the block of a padded cell is a leaves block, asked lazily and only for cells a leaf face really meets: two kinds
+    // of leaf (oak next to birch, say) hide each other's faces as two of the same kind do, and a forest of several kinds
+    // would otherwise keep every face between them. (Glass and the rest still cull against their own block only.)
+    std::array<std::int8_t, kPadVolume> leavesCache_{};  // -1 unknown, 0 no, 1 yes
+    [[nodiscard]] bool leavesAt(int x, int y, int z) {
+        std::int8_t& known = leavesCache_[static_cast<std::size_t>(Padded::idx(x, y, z))];
+        if (known < 0) known = models.render(padded.blocks[static_cast<std::size_t>(Padded::idx(x, y, z))]).leaves ? 1 : 0;
+        return known != 0;
+    }
+
     // ---- light ----
     // One corner of a face, as the game's BlockModelLighter.prepareQuadAmbientOcclusion works it out. Around the corner are four
     // cells: `center` (where the face's light is measured), the two beside it (sides a and b, `ax..` and `bx..` away from the centre)
@@ -334,9 +344,13 @@ struct Mesher {
                         if (padded.opaque(nx, ny, nz)) continue;  // hidden by its neighbour
                         // A face between two of the same see-through block is not drawn: the second leaf of a pair (or of a
                         // glass, ice, slime... pair) hides it, and it is the bulk of a forest's geometry - a solid blob of
-                        // leaves is then its outer shell only. (The game draws these interior leaf faces in Fancy graphics;
-                        // culling them is a deliberate saving, and Fast graphics culls them too.)
-                        if (s->cullSame && sameBlock(padded.at(p[0], p[1], p[2]), padded.at(nx, ny, nz))) continue;
+                        // leaves is then its outer shell only. Two different kinds of leaf hide each other's face the same
+                        // way. (The game draws these interior leaf faces in Fancy graphics; culling them is a deliberate
+                        // saving, and Fast graphics culls them too.)
+                        if (s->cullSame) {
+                            const Block here = padded.at(p[0], p[1], p[2]), there = padded.at(nx, ny, nz);
+                            if (sameBlock(here, there) || (s->leaves && leavesAt(nx, ny, nz))) continue;
+                        }
                         std::uint32_t rgb = 0xFFFFFF;
                         if (s->faceTint[static_cast<std::size_t>(face)] >= 0) rgb = tint(*s, p[0], p[2]);
                         // The light at the four corners of the face. Flat ones (all four alike) may merge with their
@@ -491,7 +505,10 @@ struct Mesher {
                 if (quad.cullFace >= 0) {
                     const int* step = kStep[quad.cullFace];
                     if (padded.opaque(x + step[0], y + step[1], z + step[2])) continue;
-                    if (s.cullSame && sameBlock(block, padded.at(x + step[0], y + step[1], z + step[2]))) continue;  // (as above: the face between two of the same see-through block)
+                    if (s.cullSame) {
+                        const Block there = padded.at(x + step[0], y + step[1], z + step[2]);
+                        if (sameBlock(block, there) || (s.leaves && leavesAt(x + step[0], y + step[1], z + step[2]))) continue;  // (as above)
+                    }
                 }
                 const std::uint32_t rgb = quad.tint >= 0 ? tint(s, x, z) : 0xFFFFFF;
                 // BlockModelLighter.getDirectionalBrightness: the override's face if the element has one, else the way the quad faces.
@@ -846,6 +863,7 @@ SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProv
     m.biomes = around.biomes.data();
     m.smooth = smoothLighting;
     m.cutoutLeaves = cutoutLeaves;
+    m.leavesCache_.fill(-1);
     bool anyShape = false;
     for (int i = 0; i < kSectionVolume; ++i) {
         const int x = i & 15, z = (i >> 4) & 15, y = i >> 8;
