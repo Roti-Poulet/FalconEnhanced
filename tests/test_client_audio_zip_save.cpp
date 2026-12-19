@@ -478,7 +478,22 @@ void test_graphics_api_setting() {
     CHECK(falcon::parseGraphicsApi("vulkan") == GraphicsApi::Vulkan && falcon::parseGraphicsApi("opengl", GraphicsApi::Vulkan) == GraphicsApi::OpenGL);
     CHECK(falcon::parseGraphicsApi("default") == GraphicsApi::OpenGL && falcon::parseGraphicsApi("nonsense", GraphicsApi::Vulkan) == GraphicsApi::Vulkan);  // not a choice any more
     CHECK(falcon::graphicsApiTranslationKey(GraphicsApi::OpenGL) == "options.graphicsApi.opengl" && falcon::graphicsApiTranslationKey(GraphicsApi::Vulkan) == "options.graphicsApi.vulkan");
-    CHECK(falcon::kGraphicsApiCount == 2);
+    // The list is one table in gfx/graphics_api.cpp: the two OpenGL flavours, Vulkan and the two Direct3D ones, each with an id, a name and a requirement.
+    CHECK(falcon::kGraphicsApiCount == 5);
+    for (int i = 0; i < falcon::kGraphicsApiCount; ++i) {
+        const auto api = static_cast<falcon::GraphicsApi>(i);
+        CHECK(!falcon::graphicsApiId(api).empty() && !falcon::graphicsApiName(api).empty() && !falcon::graphicsApiRequirement(api).empty());
+        CHECK(falcon::parseGraphicsApi(falcon::graphicsApiId(api)) == api);  // (every id reads back as its own API)
+    }
+    CHECK(falcon::parseGraphicsApi("opengl31") == GraphicsApi::OpenGL31 && falcon::parseGraphicsApi("d3d11") == GraphicsApi::Direct3D11 &&
+          falcon::parseGraphicsApi("d3d9") == GraphicsApi::Direct3D9);
+    // Direct3D is a Windows choice; on other systems it is not offered at all.
+#ifdef _WIN32
+    CHECK(falcon::graphicsApiFitsPlatform(GraphicsApi::Direct3D11) && falcon::graphicsApiFitsPlatform(GraphicsApi::Direct3D9));
+#else
+    CHECK(!falcon::graphicsApiFitsPlatform(GraphicsApi::Direct3D11) && !falcon::graphicsApiFitsPlatform(GraphicsApi::Direct3D9));
+#endif
+    CHECK(falcon::graphicsApiChoices().size() >= 2 && falcon::graphicsApiChoices().front() == GraphicsApi::OpenGL);
     // A build that has the Vulkan renderer can be asked for it (whether this PC can run it is found when the window is made); one without it remembers the choice but draws with OpenGL, and says so.
     std::string note = "stale";
 #ifdef FALCON_HAS_VULKAN

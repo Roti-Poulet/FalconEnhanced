@@ -279,9 +279,20 @@ void buildPages(VideoSettingsModel& m, ScreenServices& services, const std::func
                                false);
         mode.enabled = [last](const GameOptions&) { return last >= 0; };
     }
-    b.cycle(0, 1, tr("options.graphicsApi"),
-            graphicsApiTooltip(GraphicsApi::OpenGL) + "\n" + graphicsApiTooltip(GraphicsApi::Vulkan) + "\n" + tr("options.graphicsApi.restart"), Impact::None,
-            {tr(std::string(graphicsApiTranslationKey(GraphicsApi::OpenGL))), tr(std::string(graphicsApiTranslationKey(GraphicsApi::Vulkan)))}, &GameOptions::graphicsApi, false);
+    // The list and the tooltips come from the one table in gfx/graphics_api.cpp: an API added there appears here without this screen knowing it. The
+    // stored value is the index into that list (GameOptions::graphicsApi is the same enum, so the indices agree).
+    {
+        std::vector<std::string> labels;
+        std::string tip;
+        for (const GraphicsApi api : graphicsApiChoices()) {
+            const std::string key(graphicsApiTranslationKey(api));
+            const std::string translated = tr(key);
+            // (the game's language files name OpenGL and Vulkan only: a newer API shows the name its backend gives it instead of a raw key)
+            labels.push_back(translated == key ? std::string(graphicsApiName(api)) : translated);
+            tip += graphicsApiTooltip(api);
+        }
+        b.cycle(0, 1, tr("options.graphicsApi"), tip + "\n\n" + tr("options.graphicsApi.restart"), Impact::None, std::move(labels), &GameOptions::graphicsApi, false);
+    }
 
     // ---- Graphics: the preset, then what it sets ----
     {

@@ -233,7 +233,8 @@ void GameOptions::load(const OptionsFile& f) {
         graphicsApi = parseGraphicsApi(f.getString("graphicsBackend"), graphicsApi);
     } else if (f.contains("graphicsApi")) {
         // The old number had a "Default" choice: 0 default, 1 OpenGL, 2 Vulkan. Only Vulkan is a choice that changes anything.
-        graphicsApi = f.getInt("graphicsApi", 0) == 2 ? GraphicsApi::Vulkan : GraphicsApi::OpenGL;
+        const int number = f.getInt("graphicsApi", 0);
+        graphicsApi = number == 2 ? GraphicsApi::Vulkan : number == 1 ? GraphicsApi::OpenGL : GraphicsApi::OpenGL;  // (0 was "Default", which is OpenGL)
     }
     graphicsPreset = readEnum(f, "graphicsPreset", graphicsPreset, 4);
     biomeBlendRadius = std::clamp(f.getInt("biomeBlendRadius", biomeBlendRadius), 0, 7);

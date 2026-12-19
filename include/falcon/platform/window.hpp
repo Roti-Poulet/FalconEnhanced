@@ -97,6 +97,7 @@ public:
 private:
     GLFWwindow* handle_ = nullptr;
     GraphicsApi api_ = GraphicsApi::OpenGL;
+    bool backendOwned_ = false;  // the API above draws through a GfxBackend (Vulkan, D3D): the window is not an OpenGL one
     std::string apiNote_;
     bool background_ = false;
     bool borderless_ = false;

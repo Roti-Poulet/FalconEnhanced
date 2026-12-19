@@ -1,41 +1,89 @@
 #include "falcon/gfx/graphics_api.hpp"
 
-#ifdef FALCON_HAS_VULKAN
-#include "falcon/vulkan/vulkan_backend.hpp"
-#endif
+#include "falcon/gfx/gfx_backend.hpp"
+
+#include <vector>
 
 namespace falcon {
 
-std::string_view graphicsApiId(GraphicsApi api) {
-    switch (api) {
-        case GraphicsApi::OpenGL: return "opengl";
-        case GraphicsApi::Vulkan: return "vulkan";
+namespace {
+
+struct ApiRow {
+    GraphicsApi api;
+    std::string_view id;
+    std::string_view translationKey;
+    std::string_view name;
+    std::string_view requirement;
+    bool windowsOnly;
+    std::string_view tooltip;
+};
+
+// The one table. The order is the order the Graphics API setting cycles through.
+constexpr ApiRow kApis[] = {
+    {GraphicsApi::OpenGL, "opengl", "options.graphicsApi.opengl", "Prefer OpenGL", "OpenGL 3.3 core or newer", false,
+     "\n\nThe default, and the only renderer that runs shader packs (their GLSL is compiled while the game runs)."},
+    {GraphicsApi::OpenGL31, "opengl31", "options.graphicsApi.opengl31", "Prefer OpenGL 3.1", "OpenGL 3.1 core", false,
+     "\n\nFor very old drivers that stop at OpenGL 3.1: no multi-draw (sections are drawn one by one), so slower than OpenGL on a modern driver."},
+    {GraphicsApi::Vulkan, "vulkan", "options.graphicsApi.vulkan", "Prefer Vulkan (Experimental)", "Vulkan 1.3", false,
+     "\n\nNeeds a graphics card and driver with Vulkan 1.3. When this PC has none, or Vulkan does not start, the game draws with OpenGL instead "
+     "(the log says why)."},
+    {GraphicsApi::Direct3D11, "d3d11", "options.graphicsApi.d3d11", "Prefer Direct3D 11", "Direct3D 11", true,
+     "\n\nThe game's shaders are translated to HLSL when the game starts. When Direct3D 11 cannot start, the game draws with OpenGL instead."},
+    {GraphicsApi::Direct3D9, "d3d9", "options.graphicsApi.d3d9", "Prefer Direct3D 9", "Direct3D 9 (shader model 3.0)", true,
+     "\n\nFor cards of the Windows 7 era that have no Direct3D 11 driver. Shader packs need OpenGL."},
+};
+
+[[nodiscard]] const ApiRow* rowOf(GraphicsApi api) {
+    for (const ApiRow& row : kApis) {
+        if (row.api == api) return &row;
     }
-    return "opengl";
+    return nullptr;
+}
+
+}  // namespace
+
+std::string_view graphicsApiId(GraphicsApi api) {
+    const ApiRow* row = rowOf(api);
+    return row != nullptr ? row->id : "opengl";
 }
 
 GraphicsApi parseGraphicsApi(std::string_view id, GraphicsApi fallback) {
-    if (id == "opengl") return GraphicsApi::OpenGL;
-    if (id == "vulkan") return GraphicsApi::Vulkan;
+    for (const ApiRow& row : kApis) {
+        if (row.id == id) return row.api;
+    }
+    if (id == "default") return fallback;  // (a word the setting used to offer; it is not a choice any more)
     return fallback;
 }
 
 std::string_view graphicsApiTranslationKey(GraphicsApi api) {
-    switch (api) {
-        case GraphicsApi::OpenGL: return "options.graphicsApi.opengl";
-        case GraphicsApi::Vulkan: return "options.graphicsApi.vulkan";
-    }
-    return "options.graphicsApi.opengl";
+    const ApiRow* row = rowOf(api);
+    return row != nullptr ? row->translationKey : "options.graphicsApi.opengl";
 }
 
-bool graphicsApiRenders(GraphicsApi api) {
-    if (api == GraphicsApi::OpenGL) return true;
-#ifdef FALCON_HAS_VULKAN
-    return vulkan::compiledIn();
+std::string_view graphicsApiName(GraphicsApi api) {
+    const ApiRow* row = rowOf(api);
+    return row != nullptr ? row->name : "OpenGL";
+}
+
+std::string_view graphicsApiRequirement(GraphicsApi api) {
+    const ApiRow* row = rowOf(api);
+    return row != nullptr ? row->requirement : std::string_view{};
+}
+
+bool graphicsApiFitsPlatform(GraphicsApi api) {
+    const ApiRow* row = rowOf(api);
+    if (row == nullptr) return false;
+#ifdef _WIN32
+    return true;
 #else
-    return false;
+    return !row->windowsOnly;
 #endif
 }
+
+bool graphicsApiCompiled(GraphicsApi api) { return gfxBackendCompiled(api); }
+
+bool graphicsApiRenders(GraphicsApi api) { return graphicsApiCompiled(api); }
+
 
 GraphicsApi effectiveGraphicsApi(GraphicsApi requested, std::string* note) {
     if (graphicsApiRenders(requested)) {
@@ -50,18 +98,22 @@ GraphicsApi effectiveGraphicsApi(GraphicsApi requested, std::string* note) {
 
 std::string graphicsApiTooltip(GraphicsApi api) {
     std::string text = "Which graphics API to use for rendering. Takes effect the next time the game starts.";
-    switch (api) {
-        case GraphicsApi::OpenGL: break;
-        case GraphicsApi::Vulkan:
-            if (graphicsApiRenders(api)) {
-                text += "\n\nNeeds a graphics card and driver with Vulkan 1.3. When this PC has none, or Vulkan does not start, the game draws with OpenGL instead "
-                        "(the log says why).";
-            } else {
-                text += "\n\nThis build has no Vulkan renderer, so the game draws with OpenGL (your choice is remembered).";
-            }
-            break;
+    const ApiRow* row = rowOf(api);
+    if (row == nullptr) return text;
+    if (!graphicsApiCompiled(api)) {
+        text += "\n\nThis build has no " + std::string(graphicsApiId(api)) + " renderer, so the game draws with OpenGL (your choice is remembered).";
+    } else {
+        text += std::string(row->tooltip) + "\n\nNeeds " + std::string(row->requirement) + ".";
     }
     return text;
+}
+
+std::vector<GraphicsApi> graphicsApiChoices() {
+    std::vector<GraphicsApi> choices;
+    for (const ApiRow& row : kApis) {
+        if (graphicsApiFitsPlatform(row.api)) choices.push_back(row.api);
+    }
+    return choices;
 }
 
 }  // namespace falcon

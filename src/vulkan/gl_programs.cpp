@@ -496,6 +496,10 @@ void DeleteProgram(GLuint program) {
 
 void UseProgram(GLuint program) { gls().program = program; }
 
+// (Vulkan shaders name their inputs and outputs with locations of their own: the GL binding calls are for the OpenGL 3.1 path.)
+void BindAttribLocation(GLuint, GLuint, const GLchar*) {}
+void BindFragDataLocation(GLuint, GLuint, const GLchar*) {}
+
 GLint GetUniformLocation(GLuint program, const GLchar* name) {
     GlProgram* p = programPtr(program);
     if (p == nullptr || !p->linked) return -1;

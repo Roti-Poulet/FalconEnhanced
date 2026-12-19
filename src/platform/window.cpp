@@ -1,10 +1,8 @@
 #include "falcon/platform/window.hpp"
 
 #include "falcon/gfx/gl.hpp"
+#include "falcon/gfx/gfx_backend.hpp"
 #include "falcon/platform/dialog.hpp"
-#ifdef FALCON_HAS_VULKAN
-#include "falcon/vulkan/vulkan_backend.hpp"
-#endif
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -107,57 +105,80 @@ Window::Window(int width, int height, const std::string& title, bool background,
     }
 
     handle_ = nullptr;
-    // Vulkan, when it was chosen and this PC can do it: a window without an OpenGL context, with the Vulkan renderer put in the place of OpenGL (src/vulkan/). Anything that goes
-    // wrong makes an OpenGL window instead, and the reason is kept for the log.
-    if (api == GraphicsApi::Vulkan) {
-#ifdef FALCON_HAS_VULKAN
+    // A backend that takes a window of its own (Vulkan, and the D3D backends where they are built): a window without an OpenGL context, with the backend put in the place of
+    // OpenGL. Anything that goes wrong makes an OpenGL window instead, and the reason is kept for the log. Which backends exist and what each can do is the table in
+    // gfx/gfx_backend.hpp: this file knows none of them by name.
+    const GfxBackend* requested = gfxBackendFor(api);
+    if (requested == nullptr && api != GraphicsApi::OpenGL && api != GraphicsApi::OpenGL31) {
+        // An API this build has no backend for at all: remember the choice, say why, and draw with OpenGL.
         std::string reason;
-        if (!vulkan::usable(&reason)) {
-            apiNote_ = "vulkan cannot be used (" + reason + "): drawing with opengl";
+        gfxBackendUsable(api, &reason);
+        apiNote_ = std::string(graphicsApiId(api)) + " cannot be used (" + reason + "): drawing with opengl";
+    } else if (requested != nullptr && requested->start != nullptr) {
+        std::string reason;
+        if (!gfxBackendUsable(api, &reason)) {
+            apiNote_ = std::string(graphicsApiId(api)) + " cannot be used (" + reason + "): drawing with opengl";
         } else {
             glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
             handle_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
-            if (handle_ != nullptr && vulkan::start(handle_, !background, !background, reason)) {
-                api_ = GraphicsApi::Vulkan;
+            if (handle_ != nullptr && gfxStart(api, handle_, !background, !background, reason)) {
+                api_ = api;
+                backendOwned_ = true;
             } else {
                 if (handle_ != nullptr) glfwDestroyWindow(handle_);
                 handle_ = nullptr;
-                apiNote_ = "vulkan could not be started (" + reason + "): drawing with opengl";
+                apiNote_ = std::string(graphicsApiId(api)) + " could not be started (" + reason + "): drawing with opengl";
             }
         }
-#else
-        apiNote_ = "this build has no vulkan renderer: drawing with opengl";
-#endif
     }
 
     if (handle_ == nullptr) {
         glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-        glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
         // OpenGL 4.5 first: its multi-draw-indirect lets the world be drawn in a few calls instead of thousands. Everything the game uses is
         // part of 3.3 core, so a graphics driver that cannot do 4.5 gets a 3.3 context and the game draws sections one by one (FALCON_GL33
-        // asks for that on purpose, to compare the two).
+        // asks for that on purpose, to compare the two). A driver that cannot do 3.3 gets 3.1: the game adapts its shaders and leaves out
+        // the 3.2+ features (the adapter is gfx/backend_opengl.cpp and shader.cpp). OpenGL 3.1 (the Graphics API setting's own choice) asks
+        // for exactly that context. (GLFW only accepts a core profile and a forward-compatible flag from 3.2 on: a 3.1 attempt leaves both out.)
         static const bool only33 = std::getenv("FALCON_GL33") != nullptr;
-        for (const auto& [major, minor] : {std::pair<int, int>{4, 5}, std::pair<int, int>{3, 3}}) {
-            if (only33 && major != 3) continue;
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, major);
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, minor);
-            handle_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
-            if (handle_ != nullptr) break;
+        const bool want31 = api == GraphicsApi::OpenGL31;
+        // The passes: when 3.1 was asked for and the driver will not make one, every version is tried once more (the note says so); a plain
+        // OpenGL request tries 4.5, then 3.3, then 3.1.
+        for (int pass = 0; pass < 2 && handle_ == nullptr; ++pass) {
+            for (const auto& [major, minor] : {std::pair<int, int>{4, 5}, std::pair<int, int>{3, 3}, std::pair<int, int>{3, 1}}) {
+                if (only33 && (major != 3 || minor != 3)) continue;
+                if (pass == 0 && want31 && (major != 3 || minor != 1)) continue;
+                const bool core = !(major == 3 && minor == 1);
+                glfwWindowHint(GLFW_OPENGL_PROFILE, core ? GLFW_OPENGL_CORE_PROFILE : GLFW_OPENGL_ANY_PROFILE);
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, core ? GLFW_TRUE : GLFW_FALSE);
+                glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, major);
+                glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, minor);
+                handle_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+                if (handle_ != nullptr) {
+                    api_ = (major == 3 && minor == 1) ? GraphicsApi::OpenGL31 : GraphicsApi::OpenGL;
+                    break;
+                }
+            }
+            if (handle_ == nullptr && pass == 0 && want31 && !only33) {
+                apiNote_ = "opengl31 could not be created: drawing with opengl";
+            }
+            if (!want31) break;
         }
         if (handle_ == nullptr) {
             glfwTerminate();
-            throw std::runtime_error("failed to create a window with an OpenGL 3.3 core context");
+            throw std::runtime_error("failed to create a window with an OpenGL 3.1 or newer context");
         }
     }
     useDarkTitleBar(handle_);  // before the window is first shown, so the title bar never flashes light
 #ifdef _WIN32
     if (borderless_) makeBorderless(glfwGetWin32Window(handle_));
 #endif
-    if (api_ == GraphicsApi::OpenGL) {
+    if (!backendOwned_) {
         glfwMakeContextCurrent(handle_);
         glfwSwapInterval(background ? 0 : 1);
+        gl::requestOpenGl31(api_ == GraphicsApi::OpenGL31);
         gl::load();
+        refreshOpenGlCaps();  // (the backend rows: multi-draw, instancing and the timer, as this driver has them)
+        gfxSetActiveApi(api_);
     }
 
     glfwSetWindowUserPointer(handle_, this);
@@ -229,10 +250,8 @@ void Window::setFullscreen(bool fullscreen) {
 #ifdef _WIN32
     if (borderless_) g_dragStrip = !fullscreen;  // (no title bar to grab while the window is fullscreen)
 #endif
-    if (api_ == GraphicsApi::Vulkan) {
-#ifdef FALCON_HAS_VULKAN
-        vulkan::resized();  // (the swapchain is made again for the new window)
-#endif
+    if (backendOwned_) {
+        gfxResized();  // (the swapchain is made again for the new window)
     } else {
         glfwSwapInterval(vsync_ ? 1 : 0);  // a new surface forgets the swap interval
     }
@@ -241,10 +260,8 @@ void Window::setFullscreen(bool fullscreen) {
 void Window::setVsync(bool vsync) {
     vsync_ = vsync;
     if (background_) return;
-    if (api_ == GraphicsApi::Vulkan) {
-#ifdef FALCON_HAS_VULKAN
-        vulkan::setVsync(vsync);
-#endif
+    if (backendOwned_) {  // (a backend's own swapchain)
+        gfxSetVsync(vsync);
     } else {
         glfwSwapInterval(vsync ? 1 : 0);
     }
@@ -269,9 +286,7 @@ Window::~Window() {
     for (GLFWcursor* cursor : cursors_) {
         if (cursor != nullptr) glfwDestroyCursor(cursor);
     }
-#ifdef FALCON_HAS_VULKAN
-    if (api_ == GraphicsApi::Vulkan) vulkan::stop();  // (before the window it shows frames in goes)
-#endif
+    gfxStop();  // (a backend of its own, or the OpenGL row set by gfxSetActiveApi; before the window it shows frames in goes)
     if (handle_ != nullptr) glfwDestroyWindow(handle_);
     glfwTerminate();
 #ifdef _WIN32
@@ -283,10 +298,8 @@ bool Window::shouldClose() const { return glfwWindowShouldClose(handle_) != 0; }
 void Window::requestClose() { glfwSetWindowShouldClose(handle_, GLFW_TRUE); }
 void Window::pollEvents() { glfwPollEvents(); }
 void Window::swapBuffers() {
-    if (api_ == GraphicsApi::Vulkan) {
-#ifdef FALCON_HAS_VULKAN
-        vulkan::present();
-#endif
+    if (backendOwned_) {  // (an API that draws through a backend of its own presents its own frame)
+        gfxPresent();
         return;
     }
     glfwSwapBuffers(handle_);

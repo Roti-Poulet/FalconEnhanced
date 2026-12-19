@@ -181,7 +181,6 @@ inline constexpr GLenum DRAW_BUFFERS = 0x8824;  // For glDrawBuffers
     X(void, BufferData, (GLenum, GLsizeiptr, const void*, GLenum))                            \
     X(void, BufferSubData, (GLenum, GLintptr, GLsizeiptr, const void*))                       \
     X(void, CopyBufferSubData, (GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr))              \
-    X(void, MultiDrawElementsBaseVertex, (GLenum, const GLsizei*, GLenum, const void* const*, GLsizei, const GLint*)) \
     X(void, GenVertexArrays, (GLsizei, GLuint*))                                              \
     X(void, DeleteVertexArrays, (GLsizei, const GLuint*))                                     \
     X(void, BindVertexArray, (GLuint))                                                        \
@@ -197,6 +196,8 @@ inline constexpr GLenum DRAW_BUFFERS = 0x8824;  // For glDrawBuffers
     X(void, GetShaderInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*))                           \
     X(void, DeleteShader, (GLuint))                                                           \
     X(GLuint, CreateProgram, ())                                                              \
+    X(void, BindAttribLocation, (GLuint, GLuint, const GLchar*))                                 \
+    X(void, BindFragDataLocation, (GLuint, GLuint, const GLchar*))                               \
     X(void, AttachShader, (GLuint, GLuint))                                                   \
     X(void, LinkProgram, (GLuint))                                                            \
     X(void, GetProgramiv, (GLuint, GLenum, GLint*))                                           \
@@ -229,15 +230,7 @@ inline constexpr GLenum DRAW_BUFFERS = 0x8824;  // For glDrawBuffers
     X(void, DeleteQueries, (GLsizei, const GLuint*))                                          \
     X(void, BeginQuery, (GLenum, GLuint))                                                     \
     X(void, EndQuery, (GLenum))                                                               \
-    X(void, GetQueryObjectui64v, (GLuint, GLenum, GLuint64*))                                 \
     X(void, GetQueryObjectiv, (GLuint, GLenum, GLint*))                                       \
-    X(void, DrawElementsBaseVertex, (GLenum, GLsizei, GLenum, const void*, GLint))            \
-    X(void, VertexAttribDivisor, (GLuint, GLuint))                                            \
-    X(GLsync, FenceSync, (GLenum, GLbitfield))                                                \
-    X(GLenum, ClientWaitSync, (GLsync, GLbitfield, GLuint64))                                 \
-    X(void, DeleteSync, (GLsync))                                                             \
-    X(void, DispatchCompute, (GLuint, GLuint, GLuint))                                        \
-    X(void, MemoryBarrier, (GLbitfield))                                                      \
     X(void, BindBufferBase, (GLenum, GLuint, GLuint))                                         \
     X(void, DrawBuffers, (GLsizei, const GLenum*))
 
@@ -255,7 +248,16 @@ FALCON_GL_FUNCTIONS(FALCON_GL_DECLARE)
     X(void, ShadingRateImageBarrierNV, (GLboolean)) \
     X(void, ShadingRateImagePaletteNV, (GLuint, GLsizei, const GLenum*)) \
     X(void, ShadingRateSampleOrderNV, (GLenum, GLuint, GLuint)) \
-    X(void, ShadingRateSampleOrderCustomNV, (GLenum, GLuint, const GLuint*))
+    X(void, ShadingRateSampleOrderCustomNV, (GLenum, GLuint, const GLuint*)) \
+    X(void, MultiDrawElementsBaseVertex, (GLenum, const GLsizei*, GLenum, const void* const*, GLsizei, const GLint*)) \
+    X(void, GetQueryObjectui64v, (GLuint, GLenum, GLuint64*)) \
+    X(void, DrawElementsBaseVertex, (GLenum, GLsizei, GLenum, const void*, GLint)) \
+    X(void, VertexAttribDivisor, (GLuint, GLuint)) \
+    X(GLsync, FenceSync, (GLenum, GLbitfield)) \
+    X(GLenum, ClientWaitSync, (GLsync, GLbitfield, GLuint64)) \
+    X(void, DeleteSync, (GLsync)) \
+    X(void, DispatchCompute, (GLuint, GLuint, GLuint)) \
+    X(void, MemoryBarrier, (GLbitfield))
 #define FALCON_GL_DECLARE_OPTIONAL(ret, name, args) \
     using PFN_##name = ret(APIENTRY*) args;         \
     extern PFN_##name name;
@@ -271,6 +273,12 @@ extern int contextMinor;
 [[nodiscard]] bool computeShadersAvailable();
 // Variable Rate Shading (VRS): for reducing shading rate on distant geometry.
 [[nodiscard]] bool vrsAvailable();
+// Asks for the OpenGL 3.1 path (the Graphics API setting): shaders are compiled as GLSL 1.40 (no layout(location = N)) and only 3.1 core entry
+// points are relied on. The window sets it before load().
+void requestOpenGl31(bool on);
+[[nodiscard]] bool openGl31Mode();
+// The GLSL dialect ShaderProgram compiles: 330 on 3.3 and newer, 140 on 3.1.
+[[nodiscard]] int glslVersion();
 
 // Resolves every entry point. Throws std::runtime_error listing any that are missing.
 void load();

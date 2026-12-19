@@ -283,6 +283,8 @@ add_library(falcon_base
     src/gfx/texture_array.cpp
     src/gfx/mipmaps.cpp
     src/gfx/graphics_api.cpp
+    src/gfx/gfx_backend.cpp
+    src/gfx/backend_opengl.cpp
     src/gfx/texture_manager.cpp
     src/gfx/gui_renderer.cpp
     src/gfx/render_target.cpp
