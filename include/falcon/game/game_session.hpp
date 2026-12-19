@@ -273,7 +273,10 @@ public:
     [[nodiscard]] static bool isBeneficialEffect(const std::string& id);
     // Whether the game mode may be changed from here (the world has cheats and the player has the /gamemode permission): the world has cheats
     // on (Create New World: Allow Cheats).
-    [[nodiscard]] bool canSwitchGameMode() const { return ready_ && info_.allowCommands; }
+    [[nodiscard]] bool canSwitchGameMode() const { return ready_ && (info_.allowCommands || permissionLevel_ >= 2); }
+    // The permission level the server gave us (ClientboundEntityEventPacket 24..28: 0 everybody .. 4 owner); 0 in singleplayer, where cheats are the world's.
+    void setPermissionLevel(int level) { permissionLevel_ = level < 0 ? 0 : level > 4 ? 4 : level; }
+    [[nodiscard]] int permissionLevel() const { return permissionLevel_; }
 
     // ---- the pause menu's World Options, Statistics and Advancements screens ----
     [[nodiscard]] int difficulty() const { return difficulty_; }  // 0 peaceful .. 3 hard
@@ -1270,6 +1273,7 @@ private:
     bool debugHeld_ = false;            // F3 is down
     bool debugCombo_ = false;           // a chord (F3 + something) was used while it was down: letting go must not toggle the screen
     bool switcherRequested_ = false;
+    int permissionLevel_ = 0;           // on a server: what the server said our permission level is (opped players get 4, gamemasters 2)
     int previousGameType_ = -1;
     bool hudHidden_ = false;
     ChatComponent chat_;

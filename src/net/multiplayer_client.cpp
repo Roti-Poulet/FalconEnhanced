@@ -2066,9 +2066,13 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             }
             break;
         }
-        case 34: {  // entity_event: 2 and its kin are a hit (the red flash), 3 is a death
+        case 34: {  // entity_event: 2 and its kin are a hit (the red flash), 3 is a death; 24..28 on our own entity is our permission level (0..4)
             const int id = r.i32();
             const int status = static_cast<std::int8_t>(r.u8());
+            if (id == selfEntity_ && status >= 24 && status <= 28 && r.ok) {
+                if (h.permissionLevel) h.permissionLevel(status - 24);
+                break;
+            }
             if (const auto it = players_.find(id); it != players_.end() && r.ok) {
                 if (status == 2 || status == 33 || status == 36 || status == 37 || status == 44) it->second.hurtTime = 10;
                 if (status == 3) {
@@ -2117,7 +2121,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             }
             break;
         }
-        case 2: {  // animate: an arm swing
+        case 2: {  // animate: 0 and 3 are an arm swing; 1 and 2 are a critical / enchanted hit (the particles the game shows round the target: crit / enchanted_hit)
             const int id = r.varint();
             const int action = r.u8();
             const auto it = players_.find(id);
@@ -2128,6 +2132,23 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                     e.swinging = true;
                     e.swingOffHand = action == 3;
                 }
+            }
+            if (r.ok && (action == 1 || action == 2) && h.particles) {
+                double px = 0.0, py = 0.0, pz = 0.0;
+                bool at = false;
+                if (it != players_.end()) {
+                    px = it->second.x;
+                    py = it->second.y;
+                    pz = it->second.z;
+                    at = true;
+                } else if (const auto item = items_.find(id); item != items_.end()) {
+                    px = item->second.x;
+                    py = item->second.y + 0.1;
+                    pz = item->second.z;
+                    at = true;
+                }
+                if (at)  // (LivingEntity shows them about the target's middle: eight stars, each drifting a little)
+                    h.particles(action == 1 ? "crit" : "enchanted_hit", px, py + 0.5, pz, 0.4, 0.4, 0.4, 0.15, 0.15, 0.15, 8);
             }
             break;
         }

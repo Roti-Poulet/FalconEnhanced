@@ -261,6 +261,9 @@ struct RemoteHandler {
     std::function<void(float health, int food, float saturation)> health;
     std::function<void(float progress, int level)> experience;
     std::function<void(int gameType)> gameMode;
+    // ClientboundEntityEventPacket 24..28 on the player's own entity: the permission level (0 everybody, 1 moderators, 2 gamemasters, 3 admins,
+    // 4 owners), sent when the player joins and again whenever they are opped or deopped (PlayerList.sendPlayerPermissionLevel).
+    std::function<void(int level)> permissionLevel;
     std::function<void(bool flying, bool mayFly, bool instabuild, bool invulnerable)> abilities;
     std::function<void(int slot, const ItemStack&)> inventorySlot;  // a slot of the player's own inventory (numbered as Inventory is: 0-8 hotbar, 36-39 boots to helmet, 40 offhand)
     std::function<void(const std::string& event, int source, double x, double y, double z, float volume, float pitch)> sound;  // a sound event ("block.stone.place") at a place

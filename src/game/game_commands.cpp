@@ -1605,7 +1605,7 @@ void CommandRunner::spectateCommand() {
 CommandContext GameSession::commandContext() const {
     CommandContext c;
     c.playerName = services_.playerName;
-    c.cheats = info_.allowCommands;
+    c.cheats = info_.allowCommands || permissionLevel_ >= 2;  // (a server's gamemaster can run the commands that need one, as on a cheats world)
     c.names = [this](const std::string& registry) -> const std::vector<std::string>& {
         auto it = registryNames_.find(registry);
         if (it != registryNames_.end()) return it->second;

@@ -393,6 +393,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     renderer_.setRemote(true);
     net::setComponentTranslator([this](const std::string& key) { return services_.language.get(key); });  // (the server speaks in translation keys)
     net::RemoteHandler& h = remoteHandler_;
+    permissionLevel_ = 0;  // (the server says it again on the login, and whenever the player is opped or deopped)
     h.self = [this] {
         net::MoveState s;
         s.x = player_.x;
@@ -508,6 +509,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         vitals_.level = level;
     };
     h.gameMode = [this](int gameType) { setGameType(gameType); };
+    h.permissionLevel = [this](int level) { setPermissionLevel(level); };
     h.abilities = [this](bool flying, bool mayFly, bool instabuild, bool invulnerable) {
         (void)instabuild;
         (void)invulnerable;
@@ -1239,6 +1241,8 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
             }
             mob.standFlags = p.standFlags;
             mob.standPose = p.standPose;
+            mob.hurt = p.hurtTime > 0 || p.deathTime > 0 ? 1.0f : 0.0f;  // (the red flash of a hit: hurt_animation / entity_event 2, as for the players)
+            mob.mainHand = p.equipment[0].isEmpty() ? std::string() : p.equipment[0].type().name;
             int mobSky = 15, mobBlock = 0;
             renderer_.lightAtWithCarried(static_cast<int>(std::floor(mob.position[0])), static_cast<int>(std::floor(mob.position[1] + 1.0)), static_cast<int>(std::floor(mob.position[2])), mobSky, mobBlock);
             mob.light = entityLightColor(mobSky, mobBlock, static_cast<float>(services_.options.gamma));
@@ -1248,7 +1252,13 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
             const float fogEnd = static_cast<float>(renderDistance()) * 16.0f;
             const std::array<float, 2> fogRange = renderer_.fogRange(fogEnd);
             const std::array<float, 3> fogColor = renderer_.fogColor();
-            mobs_->render(renderer_.viewProjection(), camPos, *type, mob, fogColor, fogRange, envFog);
+            MobHands mobHands;
+            mobs_->render(renderer_.viewProjection(), camPos, *type, mob, fogColor, fogRange, envFog, &mobHands);
+            if (mobHands.valid) {  // what it holds: the main hand's item in its main arm (a skeleton's bow, a zombie's sword), the other in the other
+                const bool leftMain = p.mainArmLeft;
+                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), p.equipment[0], leftMain ? mobHands.left : mobHands.right, leftMain, mobSky, mobBlock);
+                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), p.equipment[1], leftMain ? mobHands.right : mobHands.left, !leftMain, mobSky, mobBlock);
+            }
             continue;
         }
         // Who is not seen: the invisible (the flag of entity data 0) and, unless this player is one too, spectators.

@@ -53,6 +53,16 @@ struct MobPose {
     // game's "minecraft:<model>#helmet" ... in entity-models.json) in the body's pose, with the game's armour pictures
     // (textures/entity/equipment/humanoid/iron). What it holds in its hand is **not** drawn: the mob renderer has no item-model path (docs/GAMEPLAY.md).
     std::array<std::string, 4> armor;
+    // What it holds in its main hand (the item's name, "" for nothing): a skeleton's bow, a zombie's sword, an armored stand's item. The renderer
+    // reports where the main arm is (MobHands) and the caller draws the item there with HandRenderer::renderItemInHand.
+    std::string mainHand;
+};
+
+// Where a mob's arms are this frame (the same 4x4 column-major form BodyHands carries), so a held item can be put in the hand.
+struct MobHands {
+    std::array<double, 16> right{};
+    std::array<double, 16> left{};
+    bool valid = false;
 };
 
 // The mobs of a server, drawn from the game's own models (entity-models.json) and pictures (textures/entity): the mob types in the table of mob_renderer.cpp (about fifty of
@@ -78,7 +88,7 @@ public:
     // Draws a mob into the frame that was just drawn; `viewProj` is that frame's view and projection, `cam` where its camera is. Nothing happens for a type that is not supported
     // or whose files are missing.
     void render(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::string& type, const MobPose& pose,
-                const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog);
+                const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog, MobHands* hands = nullptr);
     // One box of a model a mod supplied (world/mod_entity.hpp's ModModelPart, turned into an EntityPart by modEntityPart): drawn the way a mob's own
     // parts are, at `position` (the feet), turned by `yaw` (degrees, 0 faces south) and sized by `scale`, with its picture and its tint. `light` is
     // the colour where it stands, and `hurt` (0..1) the red of a blow just taken. A model of several boxes is several calls, one per picture and tint;

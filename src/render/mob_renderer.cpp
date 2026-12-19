@@ -366,7 +366,7 @@ MobRenderer::Loaded& MobRenderer::load(const std::string& type, bool baby) {
 }
 
 void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::string& type, const MobPose& pose,
-                         const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog) {
+                         const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog, MobHands* hands) {
     Loaded& loaded = load(type, pose.baby);
     if (!loaded.ok) return;
     EntityPart model = loaded.kind == 'S' && (pose.standFlags & 1) != 0 && loaded.small ? *loaded.small : loaded.model;  // posed on a copy
@@ -458,6 +458,12 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
             if (rightArm != nullptr) rightArm->rotation[0] = std::cos(p + kPi) * 2.0f * s * 0.5f;
             if (leftArm != nullptr) leftArm->rotation[0] = std::cos(p) * 2.0f * s * 0.5f;
         }
+        if (type == "skeleton" || type == "stray" || type == "bogged" || type == "wither_skeleton") {  // AbstractSkeletonModel.holdWeaponHigh / poseRightArm: a bow is held out in front
+            if (pose.mainHand == "bow") {
+                if (rightArm != nullptr) { rightArm->rotation[0] = -kPi / 2.0f; rightArm->rotation[1] = 0.0f; rightArm->rotation[2] = 0.0f; }
+                if (leftArm != nullptr) { leftArm->rotation[0] = -kPi / 2.0f; leftArm->rotation[1] = 0.3f; leftArm->rotation[2] = 0.0f; }
+            }
+        }
         if (type == "spider" || type == "cave_spider") {  // SpiderModel.setupAnim: the legs step as the spider walks
             const char* legs[8] = {"leg1", "leg2", "leg3", "leg4", "leg5", "leg6", "leg7", "leg8"};
             for (int i = 0; i < 8; ++i) {
@@ -498,6 +504,24 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
         entity = mul(rotY((180.0 - static_cast<double>(pose.bodyYaw)) * static_cast<double>(kDegrees)), entity);
     }
     entity = mul(translation({pose.position[0] - cam[0], pose.position[1] - cam[1], pose.position[2] - cam[2]}), entity);
+    if (hands != nullptr) {  // where the arms are, in the same form PlayerBodyRenderer hands its own over: what a held item is placed from
+        const auto column = [](const Xf& f, std::array<double, 16>& out) {
+            for (int c = 0; c < 3; ++c) {
+                for (int r = 0; r < 3; ++r) out[static_cast<std::size_t>(c * 4 + r)] = f.m[r][c];
+                out[static_cast<std::size_t>(c * 4 + 3)] = 0.0;
+            }
+            out[12] = f.t.x;
+            out[13] = f.t.y;
+            out[14] = f.t.z;
+            out[15] = 1.0;
+        };
+        const Xf root = mul(entity, partTransform(model));
+        if (const EntityPart* rightArm = model.find("right_arm")) {
+            column(mul(root, partTransform(*rightArm)), hands->right);
+            hands->valid = true;
+        }
+        if (const EntityPart* leftArm = model.find("left_arm")) column(mul(root, partTransform(*leftArm)), hands->left);
+    }
     const std::array<bool, 7> all = {true, true, true, true, true, true, true};
     std::vector<Vertex> vertices;
     vertices.reserve(1024);

@@ -1211,9 +1211,9 @@ void GameSession::onKey(int key, int mods) {
             debugCombo_ = true;
             if (canSwitchGameMode()) {
                 if (info_.gameType != 3) {
-                    setGameType(3);
+                    requestGameType(3);
                 } else {
-                    setGameType(previousGameType_ >= 0 && previousGameType_ != 3 ? previousGameType_ : 1);
+                    requestGameType(previousGameType_ >= 0 && previousGameType_ != 3 ? previousGameType_ : 1);
                 }
             } else if (ready_) {
                 addChatMessage("§e§l" + services_.language.get("debug.prefix") + "§r " + services_.language.get("debug.creative_spectator.error"));
@@ -1292,7 +1292,15 @@ void GameSession::onKeyReleased(int key) {
 }
 
 void GameSession::requestGameType(int gameType) {
-    if (canSwitchGameMode()) setGameType(gameType);
+    if (!canSwitchGameMode()) return;
+    if (remote_) {
+        // The server owns the game mode: the switcher sends the command the game's GameModeSwitcherScreen sends ("gamemode creative"), and the
+        // mode changes when the server's game_event says so (setGameType from h.gameMode), not before.
+        static constexpr const char* kModeNames[4] = {"survival", "creative", "adventure", "spectator"};
+        chatInput(std::string("/gamemode ") + kModeNames[std::clamp(gameType, 0, 3)]);
+        return;
+    }
+    setGameType(gameType);
 }
 
 // The server's change of game mode as the player sees it: what a mode gives (infinite materials and flight in creative, flight and
