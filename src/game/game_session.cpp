@@ -557,6 +557,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
 }
 
 GameSession::~GameSession() {
+    entityCullWorker_.stop();  // (the worker reads this session's entity lists: nothing may outlive it)
     if (services_.mods && ready_ && !remote_) services_.mods->left();  // (ClientPlayConnectionEvents.DISCONNECT)
     if (services_.wasmMods) services_.wasmMods->setBridge({});  // (nothing of this world may be reached from a mod once it is gone)
     if (remote_) net::setComponentTranslator(nullptr);

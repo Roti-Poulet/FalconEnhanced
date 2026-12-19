@@ -1184,7 +1184,9 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
     };
     const double maxDist = static_cast<double>(renderDistance()) * 16.0;
     const double maxDistSq = maxDist * maxDist;
+    std::size_t cullIndex = entityCullRemoteBegin_;
     for (const auto& [id, p] : remote_->players()) {
+        if (!entityCullAllows(cullIndex++)) continue;
         const int cx = chunkOf(static_cast<int>(std::floor(p.x)));
         const int cz = chunkOf(static_cast<int>(std::floor(p.z)));
         if (!renderer_.isChunkVisible(cx, cz)) continue;

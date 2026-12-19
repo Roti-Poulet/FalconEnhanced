@@ -539,6 +539,7 @@ add_library(falcon_core
     src/render/world_renderer.cpp
     src/render/lod_renderer.cpp
     src/render/sprite_renderer.cpp
+    src/render/async_cull.cpp
     src/render/particle_system.cpp
     src/render/particle_emitters.cpp
     src/render/mod_world_draw.cpp

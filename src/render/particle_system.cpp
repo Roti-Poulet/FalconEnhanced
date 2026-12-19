@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 
 #include <nlohmann/json.hpp>
@@ -45,7 +46,20 @@ std::vector<std::string> parseParticleTextureList(std::string_view json) {
     return textures;
 }
 
-ParticleSystem::~ParticleSystem() = default;
+ParticleSystem::~ParticleSystem() {
+    cullWorker_.stop();  // (the worker reads the particle list; nothing may outlive it)
+}
+
+void ParticleSystem::quiesce() {
+    cullWorker_.wait();
+    cullPending_ = false;
+    ++geometryVersion_;
+}
+
+void ParticleSystem::clear() {
+    quiesce();
+    particles_.clear();
+}
 
 float Particle::lifeFactor(Curve curve, double t) {
     const double u = std::clamp(t, 0.0, 1.0);
@@ -190,6 +204,7 @@ void ParticleSystem::push(Particle particle) {
 }
 
 void ParticleSystem::add(const Particle& particle) {
+    quiesce();
     Particle copy = particle;
     if (copy.px == 0.0 && copy.py == 0.0 && copy.pz == 0.0) {  // (made by hand, without a "where it was": it starts where it is)
         copy.px = copy.x;
@@ -272,6 +287,7 @@ std::size_t ParticleSystem::spawn(std::string_view name, double x, double y, dou
 }
 
 std::size_t ParticleSystem::spawn(const ParticleBurst& burst) {
+    quiesce();
     if (burst.count <= 0) return 0;
     int sheet = -1, frames = 1;
     if (burst.layer < 0 && !resolveSheet(burst.name, sheet, frames)) return 0;
@@ -279,6 +295,7 @@ std::size_t ParticleSystem::spawn(const ParticleBurst& burst) {
 }
 
 std::size_t ParticleSystem::spawnBatch(const ParticleBurst& burst, const ParticlePlace* places, std::size_t placeCount) {
+    quiesce();
     if (burst.count <= 0 || places == nullptr || placeCount == 0) return 0;
     // The sprite set is looked up once for the whole batch: a hundred places with a burst each still costs one lookup (and no host call at all).
     int sheet = -1, frames = 1;
@@ -291,6 +308,7 @@ std::size_t ParticleSystem::spawnBatch(const ParticleBurst& burst, const Particl
 }
 
 std::size_t ParticleSystem::spawnBlockBits(int x, int y, int z, int layer, const std::array<float, 3>& tint, int count) {
+    quiesce();
     if (count <= 0) return 0;
     // A broken block's particles: one for every quarter-block cell of the block's shape (a full cube is 4 x 4 x 4, 64 of them), set off away from the
     // middle by its own offset, made of the block's own "particle" picture - a grass block throws dirt, a log throws its bark (TerrainParticle).
@@ -324,6 +342,7 @@ std::size_t ParticleSystem::spawnBlockBits(int x, int y, int z, int layer, const
 }
 
 void ParticleSystem::tick(const Level* level) {
+    quiesce();
     for (Particle& p : particles_) {
         p.px = p.x;
         p.py = p.y;
@@ -388,28 +407,83 @@ void ParticleSystem::tick(const Level* level) {
     std::erase_if(particles_, [](const Particle& p) { return !p.alive(); });
 }
 
-void ParticleSystem::render(const Matrix4f& viewProj, const std::array<double, 3>& cameraPosition, const std::array<float, 3>& fogColor,
-                            const std::array<float, 2>& fogRange, const TextureArray2D& blockPictures, gl::GLuint lightmap, float partialTick) {
-    if (particles_.empty()) return;
-    const float partial = std::clamp(partialTick, 0.0f, 1.0f);
-    // Back to front: a particle that is nearer is blended over the one behind it, as the game sorts its list before it draws it.
-    order_.resize(particles_.size());
-    distances_.resize(particles_.size());
-    for (std::size_t i = 0; i < order_.size(); ++i) order_[i] = static_cast<std::uint32_t>(i);
-    for (std::size_t i = 0; i < particles_.size(); ++i) {
+void ParticleSystem::beginFrame(const Matrix4f& viewProj, const std::array<double, 3>& cameraPosition, float partialTick) {
+    // The frustum the game uses to put a particle out of the picture: the camera's, pulled back three blocks (ParticleEngine.extract).
+    // The lists of the last frame are finished first; a frame that never called render() leaves nothing running into the next one.
+    if (cullPending_) {
+        cullWorker_.wait();
+        cullPending_ = false;
+    }
+    static const bool async = std::getenv("FALCON_NO_ASYNC_CULL") == nullptr;
+    if (!async || particles_.empty()) return;
+    frameFrustum_ = pushedOutFrustum(extractFrustum(viewProj), 3.0f);
+    frameCamera_ = cameraPosition;
+    framePartial_ = std::clamp(partialTick, 0.0f, 1.0f);
+    cullVersion_ = geometryVersion_;
+    const bool started = cullWorker_.start([this] { buildOrder(frameFrustum_, frameCamera_, framePartial_, pendingAlpha_, pendingAdditive_); });
+    cullPending_ = started;
+}
+
+// Back to front: a particle that is nearer is blended over the one behind it, as the game sorts its list before it draws it. For the
+// same reason the order is the same as it always was (every particle is sorted, then the ones outside the frustum are dropped) so a
+// picture drawn with the worker is the same as one drawn without it.
+void ParticleSystem::buildOrder(const Frustum& frustum, const std::array<double, 3>& cameraPosition, float partialTick, std::vector<std::uint32_t>& alpha,
+                                std::vector<std::uint32_t>& additive) {
+    const std::size_t n = particles_.size();
+    pendingOrder_.resize(n);
+    distances_.resize(n);
+    for (std::size_t i = 0; i < n; ++i) pendingOrder_[i] = static_cast<std::uint32_t>(i);
+    for (std::size_t i = 0; i < n; ++i) {
         const Particle& p = particles_[i];
         const double dx = p.x - cameraPosition[0], dy = p.y - cameraPosition[1], dz = p.z - cameraPosition[2];
         distances_[i] = static_cast<float>(dx * dx + dy * dy + dz * dz);
     }
-    std::sort(order_.begin(), order_.end(), [this](std::uint32_t a, std::uint32_t b) { return distances_[a] > distances_[b]; });
+    std::sort(pendingOrder_.begin(), pendingOrder_.end(), [this](std::uint32_t a, std::uint32_t b) { return distances_[a] > distances_[b]; });
+    static const bool cull = std::getenv("FALCON_NO_PARTICLE_CULL") == nullptr;
+    alpha.clear();
+    additive.clear();
+    alpha.reserve(n);
+    additive.reserve(n);
+    const float partial = std::clamp(partialTick, 0.0f, 1.0f);
+    for (const std::uint32_t index : pendingOrder_) {
+        const Particle& p = particles_[index];
+        if (cull) {
+            // Where it is drawn, relative to the camera, and a sphere round its quad (the billboard corners reach sqrt(2) * size from
+            // its middle; the curves only ever shrink it). Particles whose quad cannot touch the view are not drawn at all.
+            const float cx = static_cast<float>(p.px + (p.x - p.px) * static_cast<double>(partial) - cameraPosition[0]);
+            const float cy = static_cast<float>(p.py + (p.y - p.py) * static_cast<double>(partial) - cameraPosition[1]);
+            const float cz = static_cast<float>(p.pz + (p.z - p.pz) * static_cast<double>(partial) - cameraPosition[2]);
+            const float radius = p.size * 1.5f + 0.5f;
+            if (!frustumContainsSphere(frustum, cx, cy, cz, radius)) continue;
+        }
+        if (p.blend == Particle::Blend::Additive) additive.push_back(index);
+        else alpha.push_back(index);
+    }
+}
+
+void ParticleSystem::render(const Matrix4f& viewProj, const std::array<double, 3>& cameraPosition, const std::array<float, 3>& fogColor,
+                            const std::array<float, 2>& fogRange, const TextureArray2D& blockPictures, gl::GLuint lightmap, float partialTick) {
+    if (particles_.empty()) return;
+    const float partial = std::clamp(partialTick, 0.0f, 1.0f);
+    // Take the lists the culling worker made at the start of the frame, if they still describe this frame's particle list; otherwise do
+    // the culling and sorting here (a render without beginFrame, a particle added since, or FALCON_NO_ASYNC_CULL).
+    if (cullPending_ && cullVersion_ == geometryVersion_) {
+        cullWorker_.wait();
+        alphaOrder_.swap(pendingAlpha_);
+        additiveOrder_.swap(pendingAdditive_);
+        cullPending_ = false;
+    } else {
+        if (cullPending_ || cullWorker_.busy()) cullWorker_.wait();
+        cullPending_ = false;
+        buildOrder(pushedOutFrustum(extractFrustum(viewProj), 3.0f), cameraPosition, partial, alphaOrder_, additiveOrder_);
+    }
     // The camera's right and up in the world: the first row of the view matrix, the same two axes the world renderer billboards its sprites with.
     const std::array<float, 3> right = {viewProj.m[0], viewProj.m[4], viewProj.m[8]};
     const std::array<float, 3> up = {viewProj.m[1], viewProj.m[5], viewProj.m[9]};
-    for (const SpriteBlend blend : {SpriteBlend::Alpha, SpriteBlend::Additive}) {
+    const auto drawList = [&](const std::vector<std::uint32_t>& order, const SpriteBlend blend) {
         sprites_.begin(viewProj, fogColor, fogRange, atlas_, &blockPictures, lightmap, true);
-        for (const std::uint32_t index : order_) {
+        for (const std::uint32_t index : order) {
             const Particle& p = particles_[index];
-            if ((p.blend == Particle::Blend::Additive) != (blend == SpriteBlend::Additive)) continue;
             // The light of the block it is in multiplies its colour (Particle.getLightColor), or it is drawn at its own brightness.
             const std::array<float, 3> light = p.fullBright ? std::array<float, 3>{1.0f, 1.0f, 1.0f} : entityLightColor(p.sky, p.block, gamma_);
             const std::array<float, 3> tint = {p.color[0] * light[0], p.color[1] * light[1], p.color[2] * light[2]};
@@ -453,7 +527,9 @@ void ParticleSystem::render(const Matrix4f& viewProj, const std::array<double, 3
             }
         }
         sprites_.end(false, blend);
-    }
+    };
+    drawList(alphaOrder_, SpriteBlend::Alpha);
+    drawList(additiveOrder_, SpriteBlend::Additive);
 }
 
 }  // namespace falcon

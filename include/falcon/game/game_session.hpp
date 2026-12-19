@@ -22,6 +22,7 @@
 #include "falcon/mods/wasm/mod_host.hpp"
 #include "falcon/platform/system_info.hpp"
 #include "falcon/game/remote_menu.hpp"
+#include "falcon/render/async_cull.hpp"
 #include "falcon/render/mob_renderer.hpp"
 #include "falcon/render/particle_system.hpp"
 #include "falcon/render/particle_emitters.hpp"
@@ -1026,6 +1027,14 @@ private:
     [[nodiscard]] float attackStrengthScale();
     void mobHitsPlayer(float amount, double fromX, double fromZ, float knockback);
     void renderLocalMobs(const std::array<double, 3>& camPos);
+    // The entity visibility cull of this frame (started at the top of renderWorld, taken back before the entities are drawn): the
+    // conservative bounding spheres of the local mobs and projectiles (or the server's entities) are tested against the view
+    // frustum on a worker thread. Indices are those of the lists rendered, in order: the mobs first, then projectiles, or the
+    // server's entities in map order.
+    void beginEntityCull(const Matrix4f& viewProj, const std::array<double, 3>& camPos);
+    void finishEntityCull();
+    [[nodiscard]] bool entityCullAllows(std::size_t index) const;
+    void runEntityCull(const Frustum& frustum);
     // F3 + B and F3 + G: the lines the game's EntityHitboxDebugRenderer and ChunkBorderRenderer draw (game_session_debug.cpp).
     [[nodiscard]] std::vector<WorldRenderer::DebugLine> debugGizmos();
     bool debugChord(int key);  // the rest of the F3 chords (D, C, A, B, G, Q), with the chat feedback the game gives; true if the key was one (it is then not a key of the game as well)
@@ -1119,6 +1128,13 @@ private:
     std::shared_ptr<const worldgen::BiomeRegistry> remoteBiomes_;
     WorldRenderer renderer_;
     ParticleSystem particles_;  // the particles of this world (render/particle_system.hpp), ticked with it and drawn over it
+    struct EntityCullSphere { float x, y, z, r; };
+    CullWorker entityCullWorker_;
+    std::vector<EntityCullSphere> entityCullSpheres_;
+    std::vector<std::uint8_t> entityCullFlags_;
+    std::size_t entityCullProjectileBegin_ = 0;
+    std::size_t entityCullRemoteBegin_ = 0;
+    bool entityCullPending_ = false;
     ParticleEmitters emitters_;  // the places that keep putting particles out (render/particle_emitters.hpp), ticked just before the particles
     ModWorldDraw modWorldDraw_;  // what the mods draw in the world itself (render/mod_world_draw.hpp), added by them each frame and gone with it
     bool emitterAidStarted_ = false;  // FALCON_EMITTER has been read once this session (a test aid, as FALCON_TEST_ANIMALS is)

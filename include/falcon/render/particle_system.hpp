@@ -17,6 +17,7 @@
 
 #include "falcon/gfx/gl.hpp"
 #include "falcon/gfx/texture.hpp"
+#include "falcon/render/async_cull.hpp"
 #include "falcon/render/camera.hpp"
 #include "falcon/render/sprite_renderer.hpp"
 
@@ -182,13 +183,17 @@ public:
     // One game tick (a twentieth of a second): age, gravity, drag, the move and what it lands on, the animation frame, and the light of the block it is in. `level`
     // is what a colliding particle lands on (null: it falls through everything).
     void tick(const Level* level);
+    // Starts culling and sorting the particles on the culling worker while the frame thread draws the terrain; render() takes the
+    // result back. Call it at the start of the frame with the camera it will be drawn with (render() still works without it: it then
+    // does the culling and sorting itself).
+    void beginFrame(const Matrix4f& viewProj, const std::array<double, 3>& cameraPosition, float partialTick);
     // Draws the batch as the camera sees it, `partialTick` of the way into the next tick (the frame is drawn between this tick and that one). Sorted back to front,
     // blended over the world (which must already be drawn), tested against its depth, one pass per blend mode. `blockPictures` is the world's block texture array
     // (a broken block's bits) and `lightmap` the world's light map (a full bright particle never samples it, but the program binds it either way).
     void render(const Matrix4f& viewProj, const std::array<double, 3>& cameraPosition, const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange,
                 const TextureArray2D& blockPictures, gl::GLuint lightmap, float partialTick);
 
-    void clear() { particles_.clear(); }
+    void clear();
     [[nodiscard]] std::size_t count() const { return particles_.size(); }
     // How many the cap has thrown away since the run started (a runaway mod's particles, or a very busy fight).
     [[nodiscard]] std::size_t dropped() const { return dropped_; }
@@ -215,14 +220,30 @@ private:
     void dropOldest(std::size_t room);
     void push(Particle particle);
     void refreshLight(Particle& particle) const;
+    // Culls the particles outside the frustum (pulled back three blocks) and sorts the rest back to front into the two blend lists.
+    void buildOrder(const Frustum& frustum, const std::array<double, 3>& cameraPosition, float partialTick, std::vector<std::uint32_t>& alpha,
+                    std::vector<std::uint32_t>& additive);
+    // Stops the culling worker and forgets a result that has not been drawn: called before the particle list is changed.
+    void quiesce();
 
     SpriteRenderer sprites_;                      // the batch itself: one buffer, one draw call a frame for each blend mode
     Texture2D atlas_;                             // the pictures of every particle name used so far, side by side
     int atlasX_ = 0, atlasY_ = 0, atlasRowHeight_ = 0;
     const ResourceManager* resources_ = nullptr;
     std::vector<Particle> particles_;
-    std::vector<std::uint32_t> order_;            // their place in the batch, back to front
+    std::vector<std::uint32_t> pendingOrder_;     // scratch order used while the list is sorted
+    std::vector<std::uint32_t> alphaOrder_;       // the visible alpha particles, back to front
+    std::vector<std::uint32_t> additiveOrder_;    // the visible additive ones
+    std::vector<std::uint32_t> pendingAlpha_;     // where the worker puts the next frame's lists
+    std::vector<std::uint32_t> pendingAdditive_;
     std::vector<float> distances_;                // squared distance from the camera, for that sort
+    CullWorker cullWorker_;
+    Frustum frameFrustum_{};
+    std::array<double, 3> frameCamera_{};
+    float framePartial_ = 0.0f;
+    std::uint64_t geometryVersion_ = 0;
+    std::uint64_t cullVersion_ = 0;
+    bool cullPending_ = false;
     std::vector<std::unique_ptr<ParticleSprites>> sheets_;  // (unique: a particle keeps the index of its set, not an address that could move)
     std::unordered_map<std::string, std::uint32_t> sheetIndex_;
     std::unordered_map<std::string, std::uint32_t> missing_;  // names with no sprites here, so a bad name is not read again every tick

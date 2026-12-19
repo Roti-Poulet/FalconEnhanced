@@ -33,6 +33,66 @@
 
 namespace falcon {
 
+// The entity frustum cull for this frame. Every entity gets a conservative bounding sphere (larger than the model, its armour and anything it
+// holds) centred on the pose the frame draws it at; the spheres are tested on the culling worker while the frame thread submits the terrain,
+// and the result is taken back in finishEntityCull before the entities are drawn. A sphere wholly outside the view frustum cannot put a
+// pixel on the screen, so skipping it leaves the picture the same. The same checks run on the frame thread when the worker is off.
+void GameSession::beginEntityCull(const Matrix4f& viewProj, const std::array<double, 3>& camPos) {
+    if (entityCullPending_) {
+        entityCullWorker_.wait();
+        entityCullPending_ = false;
+    }
+    entityCullSpheres_.clear();
+    entityCullFlags_.clear();
+    entityCullProjectileBegin_ = 0;
+    entityCullRemoteBegin_ = 0;
+    if (!ready_) return;
+    static const bool enabled = std::getenv("FALCON_NO_ENTITY_CULL") == nullptr;
+    if (!enabled) return;
+    const auto add = [&](double x, double y, double z, float radius) {
+        entityCullSpheres_.push_back({static_cast<float>(x - camPos[0]), static_cast<float>(y - camPos[1]), static_cast<float>(z - camPos[2]), radius});
+    };
+    const double t = std::clamp(partialTick_, 0.0, 1.0);
+    if (mobSim_ && mobs_ && !remote_) {
+        for (const Mob& m : mobSim_->mobs()) {
+            add(m.xo + (m.x - m.xo) * t, m.yo + (m.y - m.yo) * t + static_cast<double>(m.height) * 0.5, m.zo + (m.z - m.zo) * t, std::max(m.width, m.height) + 2.0f);
+        }
+        entityCullProjectileBegin_ = entityCullSpheres_.size();
+        for (const Projectile& p : mobSim_->projectiles()) add(p.xo + (p.x - p.xo) * t, p.yo + (p.y - p.yo) * t + 0.3, p.zo + (p.z - p.zo) * t, 2.0f);
+    } else if (remote_) {
+        for (const auto& [id, p] : remote_->players()) {
+            (void)id;
+            add(p.xo + (p.x - p.xo) * t, p.yo + (p.y - p.yo) * t + 1.0, p.zo + (p.z - p.zo) * t, 5.0f);  // (item frames, paintings, players and mobs are all in the same list; a painting is up to four blocks square)
+        }
+    }
+    if (entityCullSpheres_.empty()) return;
+    entityCullFlags_.assign(entityCullSpheres_.size(), 1);
+    const Frustum frustum = pushedOutFrustum(extractFrustum(viewProj), 0.0f);
+    static const bool async = std::getenv("FALCON_NO_ASYNC_CULL") == nullptr;
+    if (async && entityCullWorker_.start([this, frustum] { runEntityCull(frustum); })) {
+        entityCullPending_ = true;
+    } else {
+        runEntityCull(frustum);
+    }
+}
+
+void GameSession::runEntityCull(const Frustum& frustum) {
+    for (std::size_t i = 0; i < entityCullSpheres_.size() && i < entityCullFlags_.size(); ++i) {
+        const EntityCullSphere& s = entityCullSpheres_[i];
+        entityCullFlags_[i] = frustumContainsSphere(frustum, s.x, s.y, s.z, s.r) ? 1 : 0;
+    }
+}
+
+void GameSession::finishEntityCull() {
+    if (!entityCullPending_) return;
+    entityCullWorker_.wait();
+    entityCullPending_ = false;
+}
+
+bool GameSession::entityCullAllows(std::size_t index) const {
+    return index >= entityCullFlags_.size() || entityCullFlags_[index] != 0;
+}
+
 // The mobs of a singleplayer world and what they shoot, drawn from where they were a tick ago to where they are.
 void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
     if (!mobSim_ || !mobs_ || remote_) return;
@@ -53,7 +113,10 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
     // itself stands. Painting the fog black and the range as the dimension's fog left every mob out at the horizon black.
     const std::array<float, 3> mobFogColor = renderer_.fogColor();
     const std::array<float, 2> mobFogRange = renderer_.fogRange(fogEnd);
-    for (const Mob& m : mobSim_->mobs()) {
+    const std::vector<Mob>& mobList = mobSim_->mobs();
+    for (std::size_t mobIndex = 0; mobIndex < mobList.size(); ++mobIndex) {
+        const Mob& m = mobList[mobIndex];
+        if (!entityCullAllows(mobIndex)) continue;
         if ((m.dead() && m.deathTime >= 20) || !MobRenderer::supports(m.species->id)) continue;  // (the death fall is drawn for its second)
         const int cx = chunkOf(static_cast<int>(std::floor(m.x)));
         const int cz = chunkOf(static_cast<int>(std::floor(m.z)));
@@ -97,7 +160,10 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         }
     }
     std::vector<ItemEntity> fireballs;  // (a fireball is drawn as the item of the fire charge, a sprite: the game has a model of its own)
-    for (const Projectile& p : mobSim_->projectiles()) {
+    const std::vector<Projectile>& projectileList = mobSim_->projectiles();
+    for (std::size_t projectileIndex = 0; projectileIndex < projectileList.size(); ++projectileIndex) {
+        const Projectile& p = projectileList[projectileIndex];
+        if (!entityCullAllows(entityCullProjectileBegin_ + projectileIndex)) continue;
         const int cx = chunkOf(static_cast<int>(std::floor(p.x)));
         const int cz = chunkOf(static_cast<int>(std::floor(p.z)));
         if (!renderer_.isChunkVisible(cx, cz)) continue;
@@ -147,6 +213,15 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     // the local player to the item model resolver for each item it draws, so a bow drawn on the hotbar (or in a container's
     // slots, or a raised shield) is the same picture here as in the hand.
     itemIcons_.setUseState(itemUseState());
+    if (ready_) {  // start culling the entities and particles on the workers while the terrain is prepared and drawn
+        const float aspect = framebufferWidth > 0 && framebufferHeight > 0 ? static_cast<float>(framebufferWidth) / static_cast<float>(framebufferHeight) : lastAspect_;
+        const float farPlane = WorldRenderer::farPlaneFor(renderer_.drawRadius(renderDistance()), cam.y);
+        const float nearPlane = cam.y > 256.0 ? std::clamp(farPlane / 4096.0f, 0.05f, 0.25f) : 0.05f;
+        const Matrix4f frameViewProj = falcon::perspective(cam.fov, aspect, nearPlane, farPlane) * cameraView(cam);
+        const std::array<double, 3> frameCamPos = {cam.x, cam.y, cam.z};
+        beginEntityCull(frameViewProj, frameCamPos);
+        particles_.beginFrame(frameViewProj, frameCamPos, static_cast<float>(partialTick_));
+    }
     // A torch (or any light-giving block) in the hand lights the blocks round the player while it is held.
     // (the main hand or the offhand: either one lights the way)
     const int carried = ready_ && info_.gameType != 3 ? std::max(carriedLightLevel(inventory_.selectedItem()), carriedLightLevel(inventory_.offhand())) : 0;
@@ -202,6 +277,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     // that is in it instead of the mob being painted on top of the water (and through it, from outside).
     const auto drawEntities = [&] {
         if (!ready_) return;
+        finishEntityCull();
         const std::array<double, 3> camPos = {cam.x, cam.y, cam.z};
         hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, itemEntities_.items(), partialTick_);
         if (mobs_ != nullptr) mobs_->renderExperienceOrbs(renderer_.viewProjection(), camPos, xpOrbs_.orbs(), partialTick_, cameraFogColor, cameraFogRange, renderer_.envFog());
