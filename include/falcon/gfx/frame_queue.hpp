@@ -20,6 +20,10 @@ public:
 
     // Called after the swap of a frame. `frames` is how many frames may still be waiting on the card (1 or 2); 0 turns the limit off.
     void limit(int frames) {
+        if (gl::FenceSync == nullptr || gl::ClientWaitSync == nullptr || gl::DeleteSync == nullptr) {
+            // OpenGL 3.1 without ARB_sync: nothing to wait on (the swap interval still paces the frames on screen).
+            return;
+        }
         if (frames <= 0) {
             drop();
             return;

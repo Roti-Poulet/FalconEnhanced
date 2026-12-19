@@ -1539,7 +1539,17 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         gl::Uniform3f(uOffset_, rx, ry, rz);
         gl::Uniform1f(uCell_, static_cast<float>(cellOf(d.key.level)));
         const std::uint32_t quads = d.tile->count / 4;
-        gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr, static_cast<gl::GLint>(d.tile->first));
+        if (gl::DrawElementsBaseVertex != nullptr) {
+            gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr, static_cast<gl::GLint>(d.tile->first));
+        } else {
+            // OpenGL 3.1 has no base-vertex draw: point the two attributes at where the tile's vertices start instead (the buffer is bound above).
+            const auto at = [&](std::size_t offset) {
+                return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(d.tile->first) * sizeof(Vertex) + offset);
+            };
+            gl::VertexAttribPointer(0, 4, gl::SHORT, 0, sizeof(Vertex), at(0));
+            gl::VertexAttribPointer(1, 4, gl::UNSIGNED_BYTE, 1, sizeof(Vertex), at(8));
+            gl::DrawElements(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr);
+        }
         ++stats_.tilesDrawn;
         stats_.trianglesDrawn += static_cast<long>(quads) * 2;
         if (d.tile->realColumns > 0) {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdlib>
 #include <vector>
 
@@ -13,6 +14,29 @@ namespace falcon {
 
 // Which of the new ways of doing things are on. Each can be turned off with an environment variable, to compare the picture and the speed.
 inline bool optionOff(const char* name) { return std::getenv(name) != nullptr; }
+
+// Draws the quads of an arena section: `count` indices out of the shared index list, every vertex index taken from `baseVertex` on.
+// On 3.2 and newer (or with ARB_draw_elements_base_vertex) that is glDrawElementsBaseVertex. OpenGL 3.1 has neither, so the vertex array's
+// pointers are moved to where the section's vertices start (the buffer is bound first: the attribute calls read the ARRAY_BUFFER binding) and
+// the shared list is drawn from its start, which is the same thing one draw at a time.
+inline void drawArenaElements(gl::GLsizei count, gl::GLint baseVertex, gl::GLuint vertexBuffer) {
+    if (gl::DrawElementsBaseVertex != nullptr) {
+        gl::DrawElementsBaseVertex(gl::TRIANGLES, count, gl::UNSIGNED_INT, nullptr, baseVertex);
+        return;
+    }
+    gl::BindBuffer(gl::ARRAY_BUFFER, vertexBuffer);
+    const auto at = [&](std::size_t offset) {
+        return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(baseVertex) * sizeof(MeshVertex) + offset);
+    };
+    gl::VertexAttribPointer(0, 4, gl::SHORT, 0, sizeof(MeshVertex), at(0));
+    gl::VertexAttribPointer(1, 2, gl::SHORT, 0, sizeof(MeshVertex), at(8));
+    gl::VertexAttribPointer(2, 4, gl::UNSIGNED_BYTE, 1, sizeof(MeshVertex), at(12));
+    gl::VertexAttribPointer(3, 4, gl::UNSIGNED_BYTE, 1, sizeof(MeshVertex), at(16));
+    gl::VertexAttribPointer(4, 1, gl::SHORT, 0, sizeof(MeshVertex), at(6));
+    gl::VertexAttribPointer(5, 1, gl::UNSIGNED_BYTE, 1, sizeof(MeshVertex), at(18));
+    gl::VertexAttribPointer(6, 1, gl::UNSIGNED_BYTE, 0, sizeof(MeshVertex), at(19));
+    gl::DrawElements(gl::TRIANGLES, count, gl::UNSIGNED_INT, nullptr);
+}
 
 // The attribute layout of a MeshVertex for the vertex array and array buffer that are bound.
 inline void bindVertexLayout() {

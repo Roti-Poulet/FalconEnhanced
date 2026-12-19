@@ -248,7 +248,7 @@ public:
     void setCutoutLeaves(bool on);
     // Which graphics API this renderer draws with: the discard-free and depth-only variants of the world shader (the opaque
     // and cutout passes' early-Z work) exist on OpenGL only, since Vulkan's twins are precompiled without them.
-    void setGraphicsApi(GraphicsApi api) { glApi_ = api == GraphicsApi::OpenGL; }
+    void setGraphicsApi(GraphicsApi api) { glApi_ = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31; }  // (the driver compiles the variants on both OpenGL paths)
     // The world's edits: every block changed through setBlock() is recorded in them, and every chunk made (again) has its edits put back before it is
     // used. Set once, before the first update().
     void setEdits(std::shared_ptr<WorldEdits> edits) { edits_ = std::move(edits); }
