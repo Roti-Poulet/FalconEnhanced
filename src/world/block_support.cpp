@@ -67,6 +67,7 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
     out->partProperty_.assign(n, 0);
     out->torchKind_.assign(n, 0);
     out->bars_.assign(n, 0);
+    out->snowLayer_.assign(n, 0);
 
     // The class chain of each block: {"name":"minecraft:tall_grass","class":["DoublePlantBlock","VegetationBlock","Block"], ...
     // (a plain scan: the file is 2 MB and this runs when a world opens).
@@ -93,6 +94,7 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
         else if (has("DryVegetationBlock")) soil = Soil::Dry;
         else if (!wither && (has("DoublePlantBlock") || has("TallGrassBlock") || has("FlowerBlock") || has("SaplingBlock") || has("SweetBerryBushBlock"))) soil = Soil::Vegetation;
         out->soil_[static_cast<std::size_t>(*block)] = soil;
+        if (has("SnowLayerBlock")) out->snowLayer_[static_cast<std::size_t>(*block)] = 1;
     }
     for (std::size_t i = 0; i < n; ++i) {
         const std::string& blockName = registry.blocks()[i].name;
@@ -107,6 +109,8 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
     out->vegetationTag_ = tagBlocks(tagDir, registry, "supports_vegetation");
     out->cropsTag_ = tagBlocks(tagDir, registry, "supports_crops");
     out->dryTag_ = tagBlocks(tagDir, registry, "supports_dry_vegetation");
+    out->cannotSupportSnow_ = tagBlocks(tagDir, registry, "cannot_support_snow_layer");
+    out->supportOverrideSnow_ = tagBlocks(tagDir, registry, "support_override_snow_layer");
     return out;
 }
 
@@ -182,6 +186,26 @@ Block BlockSupport::afterNeighborChange(Block block, int x, int y, int z, const 
         return block;
     }
     if (bars_[index] != 0) return connectedState(block, x, y, z, at);  // a bar's sides follow what is beside it now
+    if (snowLayer_[index] != 0) {
+        // SnowLayerBlock.canSurvive: the cell below must not be in cannot_support_snow_layer, and must be in support_override_snow_layer, have a
+        // full collision face on top (a full block), or be a snow layer at its full eight layers. Removing the block under a snow layer drops the layer.
+        const Block below = at(x, y - 1, z);
+        const std::size_t b = static_cast<std::size_t>(registry_->state(below).block);
+        const bool cannot = b < cannotSupportSnow_.size() && cannotSupportSnow_[b] != 0;
+        const bool override = b < supportOverrideSnow_.size() && supportOverrideSnow_[b] != 0;
+        const bool same = b == index;
+        int layers = 0;
+        if (same) {
+            const std::string_view written = registry_->get(below, "layers");
+            char buffer[16] = {};
+            const std::size_t n = std::min<std::size_t>(written.size(), sizeof(buffer) - 1);
+            for (std::size_t i = 0; i < n; ++i) buffer[i] = written[i];
+            layers = n == 0 ? 0 : std::atoi(buffer);
+        }
+        const bool fullBelow = registry_->state(below).has(kStateFullCollision);
+        if (cannot || !(override || fullBelow || (same && layers == 8))) return commonBlocks().air;
+        return block;
+    }
     if ((soil_[index] != Soil::None || torchKind_[index] != 0) && !canSurvive(block, x, y, z, at)) return commonBlocks().air;
     return block;
 }

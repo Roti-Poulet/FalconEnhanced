@@ -57,6 +57,8 @@ private:
     std::vector<std::uint8_t> torchKind_;     // per block index: 1 a torch standing on the block below, 2 a wall torch hanging on the block behind it
     std::vector<std::uint8_t> bars_;          // per block index: 1 if it is a bars block (its four sides follow its neighbours)
     std::vector<std::uint8_t> vegetationTag_, cropsTag_, dryTag_;  // per block index: 1 if the tag holds it
+    std::vector<std::uint8_t> snowLayer_;     // per block index: 1 if it is SnowLayerBlock (the snow layer, its layers 1..8)
+    std::vector<std::uint8_t> cannotSupportSnow_, supportOverrideSnow_;  // per block index: the two tags SnowLayerBlock.canSurvive reads
 };
 
 }  // namespace falcon
