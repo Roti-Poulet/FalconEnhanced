@@ -3,6 +3,7 @@
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/item_names.hpp"
 #include "falcon/game/item_render.hpp"
+#include "falcon/ui/text_edit.hpp"
 #include "falcon/util/text_util.hpp"
 
 #include <GLFW/glfw3.h>
@@ -163,9 +164,21 @@ void CreativeScreen::drawBackground(GuiGraphics& g, int mouseX, int mouseY) {
     const char* texture = selected.type == CreativeTabType::Search ? "tab_item_search.png" : selected.type == CreativeTabType::Inventory ? "tab_inventory.png" : "tab_items.png";
     g.blit(g.textures().get(std::string("gui/container/creative_inventory/") + texture), leftPos_, topPos_, 0.0f, 0.0f, imageWidth_, imageHeight_, 256, 256);
     if (selected.type == CreativeTabType::Search) {
-        const std::string& text = logic_->searchText();
+        syncSearch();
+        const float textX = static_cast<float>(leftPos_ + 82), textY = static_cast<float>(topPos_ + 6);
+        g.text(encodeUtf8(searchChars_), textX, textY, kWhite);
+        if (searchSelection_.any()) {  // the selection: a light bar with the text in blue on it, as the game's EditBox does
+            const int from = leftPos_ + 82 + g.textWidth(encodeUtf8(searchChars_.substr(0, searchSelection_.begin())));
+            const int to = leftPos_ + 82 + g.textWidth(encodeUtf8(searchChars_.substr(0, searchSelection_.end())));
+            g.fill(from, topPos_ + 5, to, topPos_ + 17, 0xFFFFFFFFu);
+            g.text(encodeUtf8(searchChars_.substr(searchSelection_.begin(), searchSelection_.end() - searchSelection_.begin())), static_cast<float>(from), textY, 0xFF1F1FFFu, /*shadow=*/false);
+        }
         const bool caret = static_cast<long long>(nowMillis() / 500.0) % 2 == 0;
-        g.text(caret ? text + "_" : text, static_cast<float>(leftPos_ + 82), static_cast<float>(topPos_ + 6), kWhite);
+        if (caret) {
+            const int caretX = leftPos_ + 82 + g.textWidth(encodeUtf8(searchChars_.substr(0, searchSelection_.cursor)));
+            if (searchSelection_.cursor < searchChars_.size()) g.fill(caretX, topPos_ + 5, caretX + 1, topPos_ + 17, 0xFFE0E0E0u);
+            else g.text("_", static_cast<float>(caretX), textY, kWhite);
+        }
     }
     if (selected.canScroll()) {
         const int y = topPos_ + 18 + static_cast<int>(77.0f * logic_->scrollOffs());
@@ -248,16 +261,25 @@ void CreativeScreen::mouseDragged(double, double y) {
 
 bool CreativeScreen::mouseScrolled(double, double, double dy) { return logic_->scrollBy(dy); }
 
+void CreativeScreen::syncSearch() {
+    // The inventory owns the text (it empties it when another tab opens): follow any change that did not come from the box.
+    if (encodeUtf8(searchChars_) == logic_->searchText()) return;
+    searchChars_.clear();
+    for (const char32_t cp : decodeUtf8(logic_->searchText())) searchChars_.push_back(cp);
+    searchSelection_.collapseTo(searchChars_.size());
+}
+
 void CreativeScreen::charTyped(unsigned int codePoint) {
     if (ignoreChar_) {  // the digit that was used as a hotbar key over an item is not text
         ignoreChar_ = false;
         return;
     }
-    if (logic_->tab().type != CreativeTabType::Search || codePoint < 32 || codePoint == 127) return;
-    std::string text = logic_->searchText();
-    if (text.size() >= 50) return;
-    text += encodeUtf8(static_cast<char32_t>(codePoint));
-    logic_->setSearchText(text);
+    if (logic_->tab().type != CreativeTabType::Search || !isAllowedTextChar(static_cast<char32_t>(codePoint))) return;
+    syncSearch();
+    TextSelection selection = searchSelection_;
+    insertText(searchChars_, selection, 50, std::u32string(1, static_cast<char32_t>(codePoint)));
+    searchSelection_ = selection;
+    logic_->setSearchText(encodeUtf8(searchChars_));
 }
 
 bool CreativeScreen::keyPressed(int key, int mods) {
@@ -269,11 +291,13 @@ bool CreativeScreen::keyPressed(int key, int mods) {
             ignoreChar_ = true;
             return true;
         }
-        if (key == GLFW_KEY_BACKSPACE) {
-            std::string text = logic_->searchText();
-            while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();  // a whole character
-            if (!text.empty()) text.pop_back();
-            logic_->setSearchText(text);
+        // The keys that edit a line of text: Ctrl+A / C / X / V, Backspace and Delete (with Ctrl a word), the arrows, Home and End (Shift selects).
+        syncSearch();
+        TextSelection selection = searchSelection_;
+        bool textChanged = false;
+        if (editKey(searchChars_, selection, 50, key, mods, textChanged)) {
+            searchSelection_ = selection;
+            if (textChanged) logic_->setSearchText(encodeUtf8(searchChars_));
             return true;
         }
         return key != GLFW_KEY_ESCAPE;  // the text box takes the key (the inventory key types its letter instead of closing)

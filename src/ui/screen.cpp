@@ -7,6 +7,8 @@ Screen::PostInitHook& postInitHook() {
     static Screen::PostInitHook hook;
     return hook;
 }
+constexpr int kKeyTab = 258;
+constexpr int kModShift = 1;
 }  // namespace
 
 void Screen::setPostInitHook(PostInitHook hook) { postInitHook() = std::move(hook); }
@@ -23,6 +25,28 @@ void Screen::setFocus(Widget* widget) {
     for (auto& w : widgets_) w->focused = (w.get() == widget);
 }
 
+void Screen::focusStep(bool backwards) {
+    const int count = static_cast<int>(widgets_.size());
+    if (count == 0) return;
+    int current = -1;
+    for (int i = 0; i < count; ++i) {
+        if (widgets_[static_cast<std::size_t>(i)]->focused) {
+            current = i;
+            break;
+        }
+    }
+    for (int step = 1; step <= count; ++step) {
+        const int i = current < 0 ? (backwards ? count - step : step - 1)
+                                  : ((current + (backwards ? -step : step)) % count + count) % count;
+        Widget* w = widgets_[static_cast<std::size_t>(i)].get();
+        if (w->visible && w->active && w->interactive && w->focusable()) {
+            setFocus(w);
+            return;
+        }
+    }
+    setFocus(nullptr);  // nothing on this screen can take it
+}
+
 void Screen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
     graphics.setTimeMillis(time.millis);
     for (auto& widget : widgets_) widget->render(graphics, mouseX, mouseY);
@@ -34,7 +58,7 @@ bool Screen::mouseClicked(double x, double y, int button) {
     for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it) {
         Widget& widget = **it;
         if (!widget.mouseClicked(x, y, button)) continue;
-        setFocus(widget.focusable() ? &widget : nullptr);
+        setFocus(widget.takesClickFocus() ? &widget : nullptr);  // (a button clicked with the mouse does not stay lit for Tab)
         if (widget.clicksOnPress()) navigator_.playButtonClick();
         return true;
     }
@@ -60,8 +84,15 @@ bool Screen::mouseScrolled(double x, double y, double dy) {
 }
 
 bool Screen::keyPressed(int key, int mods) {
+    if (key == kKeyTab) {  // Tab / Shift+Tab: the next widget that can take the keyboard focus (the focused box does not see it)
+        focusStep((mods & kModShift) != 0);
+        return true;
+    }
     for (auto& widget : widgets_) {
-        if (widget->focused && widget->keyPressed(key, mods)) return true;
+        if (!widget->focused) continue;
+        if (!widget->keyPressed(key, mods)) return false;
+        if (!widget->silentKeys()) navigator_.playButtonClick();  // (a button, tick box or slider moved with the keys clicks)
+        return true;
     }
     return false;
 }

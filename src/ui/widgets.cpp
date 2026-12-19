@@ -11,6 +11,9 @@ namespace {
 constexpr std::uint32_t kActiveText = 0x00FFFFFFu;
 constexpr std::uint32_t kInactiveText = 0x00A0A0A0u;  // -6250336 in the game's signed ARGB
 constexpr int kSliderHandleWidth = 8;
+// GLFW key codes the widgets act on.
+constexpr int kKeyEnter = 257, kKeyKpEnter = 335, kKeySpace = 32;
+constexpr int kKeyRight = 262, kKeyLeft = 263, kKeyHome = 268, kKeyEnd = 269;
 
 // Button/slider label: centred horizontally between 2px margins, and vertically at
 // (top + bottom - lineHeight) / 2 + 1.
@@ -60,8 +63,17 @@ bool Widget::mouseClicked(double px, double py, int button) {
 
 void Button::drawBackground(GuiGraphics& graphics) const {
     const char* sprite = !active ? "widget/button_disabled"
-                                 : (isHovered() ? "widget/button_highlighted" : "widget/button");
+                                 : (highlighted() ? "widget/button_highlighted" : "widget/button");
     graphics.blitSprite(sprite, x, y, width, height, argbWhite(alpha));
+}
+
+bool Button::keyPressed(int key, int mods) {
+    if (!active || !visible) return false;
+    if (key == kKeyEnter || key == kKeyKpEnter || key == kKeySpace) {
+        if (onPress) onPress();
+        return true;
+    }
+    return false;
 }
 
 void Button::drawLabel(GuiGraphics& graphics) const {
@@ -117,9 +129,20 @@ bool CheckboxWidget::mouseClicked(double px, double py, int button) {
     return true;
 }
 
+bool CheckboxWidget::keyPressed(int key, int mods) {
+    if (!active || !visible) return false;
+    if (key == kKeyEnter || key == kKeyKpEnter || key == kKeySpace) {
+        checked_ = !checked_;
+        if (onChange) onChange(checked_);
+        return true;
+    }
+    return false;
+}
+
 void CheckboxWidget::renderContents(GuiGraphics& graphics) {
-    const char* sprite = checked_ ? (isHovered() ? "widget/checkbox_selected_highlighted" : "widget/checkbox_selected")
-                                  : (isHovered() ? "widget/checkbox_highlighted" : "widget/checkbox");
+    const bool lit = isHovered() || focused;
+    const char* sprite = checked_ ? (lit ? "widget/checkbox_selected_highlighted" : "widget/checkbox_selected")
+                                  : (lit ? "widget/checkbox_highlighted" : "widget/checkbox");
     graphics.blitSprite(sprite, x, y, kBoxSize, kBoxSize, argbWhite(alpha));
     graphics.text(label_, static_cast<float>(x + kBoxSize + kLabelGap),
                   static_cast<float>(y + (kBoxSize - Font::kLineHeight) / 2 + 1), argbWithAlpha(0xE0E0E0u, alpha));
@@ -137,12 +160,28 @@ CycleButton::CycleButton(int px, int py, int w, int h, int valueCount, int initi
       shiftDown_(std::move(shiftDown)) {
     message_ = labelFor_(index_);
     onPress = [this] {
-        if (count_ <= 1) return;  // nothing to cycle to
-        const int step = (shiftDown_ && shiftDown_()) ? -1 : 1;  // shift+click goes backwards
-        index_ = ((index_ + step) % count_ + count_) % count_;
-        message_ = labelFor_(index_);
-        if (onChange) onChange(index_);
+        step((shiftDown_ && shiftDown_()) ? -1 : 1);  // shift+click goes backwards
     };
+}
+
+void CycleButton::step(int direction) {
+    if (count_ <= 1) return;  // nothing to cycle to
+    index_ = ((index_ + direction) % count_ + count_) % count_;
+    message_ = labelFor_(index_);
+    if (onChange) onChange(index_);
+}
+
+bool CycleButton::keyPressed(int key, int mods) {
+    if (!active || !visible) return false;
+    if (key == kKeyLeft) {
+        step(-1);
+        return true;
+    }
+    if (key == kKeyRight) {
+        step(1);
+        return true;
+    }
+    return Button::keyPressed(key, mods);
 }
 
 void CycleButton::setValues(int valueCount, int index) {
@@ -273,6 +312,17 @@ void SliderWidget::setValueFromMouse(double px) {
     setValue((px - (x + kSliderHandleWidth / 2)) / static_cast<double>(width - kSliderHandleWidth));
 }
 
+bool SliderWidget::keyPressed(int key, int mods) {
+    if (!active || !visible) return false;
+    switch (key) {
+        case kKeyRight: setValue(value_ + 0.05); return true;
+        case kKeyLeft: setValue(value_ - 0.05); return true;
+        case kKeyHome: setValue(0.0); return true;
+        case kKeyEnd: setValue(1.0); return true;
+        default: return false;
+    }
+}
+
 bool SliderWidget::mouseClicked(double px, double py, int button) {
     if (!visible || !active || button != 0 || !contains(px, py)) return false;
     dragging_ = true;
@@ -300,7 +350,7 @@ void SliderWidget::renderContents(GuiGraphics& graphics) {
     graphics.blitSprite("widget/slider", x, y, width, height, tint);
 
     const int handleX = x + static_cast<int>(value_ * static_cast<double>(width - kSliderHandleWidth));
-    const bool highlighted = active && (isHovered() || dragging_);
+    const bool highlighted = active && (isHovered() || dragging_ || focused);
     graphics.blitSprite(highlighted ? "widget/slider_handle_highlighted" : "widget/slider_handle",
                         handleX, y, kSliderHandleWidth, height, tint);
 

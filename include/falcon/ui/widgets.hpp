@@ -47,7 +47,12 @@ public:
     // Keyboard input, delivered only to the focused widget.
     virtual bool keyPressed(int /*key*/, int /*mods*/) { return false; }
     virtual void charTyped(unsigned int /*codePoint*/) {}
+    // Whether Tab / Shift+Tab can put the keyboard focus here (text boxes, buttons, tick boxes, sliders).
     [[nodiscard]] virtual bool focusable() const { return false; }
+    // Whether a mouse click gives this widget the keyboard focus (text boxes: a click on a button must not leave it focused).
+    [[nodiscard]] virtual bool takesClickFocus() const { return false; }
+    // True when the keys it consumes are silent (typing in a text box); otherwise Screen plays the button click.
+    [[nodiscard]] virtual bool silentKeys() const { return false; }
     bool focused = false;
 
 protected:
@@ -72,10 +77,16 @@ public:
     void setMessage(std::string message) { message_ = std::move(message); }
     [[nodiscard]] const std::string& message() const { return message_; }
 
+    // Enter or Space presses the button (the game has no keyboard focus; this is Falcon's).
+    bool keyPressed(int key, int mods) override;
+    [[nodiscard]] bool focusable() const override { return active; }
+
 protected:
     void renderContents(GuiGraphics& graphics) override;
     void drawBackground(GuiGraphics& graphics) const;
     void drawLabel(GuiGraphics& graphics) const;
+    // Hovered by the mouse or reached with Tab: both show the highlighted background.
+    [[nodiscard]] bool highlighted() const { return isHovered() || focused; }
 
     std::string message_;
 };
@@ -160,8 +171,11 @@ public:
 
     // With a single value there is nothing to cycle to: the button does nothing, not even click.
     [[nodiscard]] bool clicksOnPress() const override { return count_ > 1; }
+    // Left and Right step through the values while it has the keyboard focus.
+    bool keyPressed(int key, int mods) override;
 
 private:
+    void step(int direction);
     int count_;
     int index_;
     std::function<std::string(int)> labelFor_;
@@ -185,6 +199,8 @@ public:
     bool keyPressed(int key, int mods) override;
     void charTyped(unsigned int codePoint) override;
     [[nodiscard]] bool focusable() const override { return true; }
+    [[nodiscard]] bool takesClickFocus() const override { return true; }
+    [[nodiscard]] bool silentKeys() const override { return true; }  // typing is silent
     [[nodiscard]] bool clicksOnPress() const override { return false; }  // typing is silent
 
 protected:
@@ -220,6 +236,8 @@ public:
     void setChecked(bool checked) { checked_ = checked; }
 
     bool mouseClicked(double px, double py, int button) override;
+    bool keyPressed(int key, int mods) override;  // Enter or Space toggles it
+    [[nodiscard]] bool focusable() const override { return active; }
 
 protected:
     void renderContents(GuiGraphics& graphics) override;
@@ -250,6 +268,9 @@ public:
     bool mouseReleased(double px, double py, int button) override;
     void mouseDragged(double px, double py) override;
     [[nodiscard]] bool clicksOnPress() const override { return false; }
+    // Left and Right (Home and End) move the handle in steps of 5% while it has the keyboard focus.
+    bool keyPressed(int key, int mods) override;
+    [[nodiscard]] bool focusable() const override { return active; }
 
 protected:
     void renderContents(GuiGraphics& graphics) override;

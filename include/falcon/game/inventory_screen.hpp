@@ -78,6 +78,9 @@ private:
 
     std::shared_ptr<const CreativeTabs> tabs_;
     std::unique_ptr<CreativeInventory> logic_;
+    void syncSearch();
+    std::u32string searchChars_;               // the creative search box: what is typed (the inventory keeps the UTF-8 copy)
+    TextSelection searchSelection_;             // and its caret and selection
     bool scrolling_ = false;
     bool ignoreChar_ = false;
 };

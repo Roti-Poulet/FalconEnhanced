@@ -128,6 +128,8 @@ protected:
                             std::function<void(double)> onChange);
 
     void setFocus(Widget* widget);
+    // Tab / Shift+Tab: the next (or previous) widget that can take the keyboard focus, in the order they were added, wrapping round.
+    void focusStep(bool backwards);
 
     ScreenNavigator& navigator_;
     int width_ = 0;
