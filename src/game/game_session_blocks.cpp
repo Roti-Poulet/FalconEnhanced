@@ -477,6 +477,7 @@ void GameSession::interact(double dt, bool active) {
             if (freshPress) {
                 remote_->sendAttack(entity);
                 swingArm();
+                hand_.resetAttackStrength();
                 sinceAttack_ = 0;  // the cooldown starts over on the client too, like the server's answer
             }
             attack = false;
@@ -518,6 +519,7 @@ void GameSession::interact(double dt, bool active) {
                 else if (nearest == 4) attackModEntity(modEntity);  // (a mod's own entity: the mod hears of the blow before it lands)
                 else hitLocalHanging(hanging);  // (a painting breaks; a frame gives up its item, then breaks)
                 swingArm();
+                hand_.resetAttackStrength();
                 sinceAttack_ = 0;
             }
             attack = false;
@@ -658,9 +660,10 @@ void GameSession::interact(double dt, bool active) {
         }
     }
     if (usingItem_) return;  // (with something being used, nothing is dug, hit or put down)
-    if (attack && !target_ && breakCooldown_ <= 0.0) {  // a swing at the air: the attack cooldown starts over (a miss counts as an attack)
+    if (attack && freshPress && !target_ && breakCooldown_ <= 0.0) {  // a click at the air swings once and starts the attack cooldown over (a miss counts as an attack); holding the button does not swing again and again
         breakCooldown_ = kRepeatDelay;
         swingArm();
+        hand_.resetAttackStrength();
         sinceAttack_ = 0;
     }
     if (attack && !creative()) digSurvival(dt, freshPress);
@@ -682,6 +685,7 @@ void GameSession::interact(double dt, bool active) {
             if (mob >= 0) {
                 attackMob(mob);
                 swingArm(useOffHand);
+                hand_.resetAttackStrength();
                 sinceAttack_ = 0;
                 placeCooldown_ = kPlaceDelay;
                 return;
