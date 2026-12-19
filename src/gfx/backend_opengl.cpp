@@ -6,10 +6,10 @@
 // renderers use (falcon/gfx/gl.hpp), so nothing is taken over here: the window's GL context is the backend, and this file only says what each one can do
 // and loads the entry points. The difference between them is what the driver provides:
 //   - OpenGL 4.5 (or 4.3) has glMultiDrawElementsIndirect and glVertexAttribDivisor: the world is drawn a few calls a frame. On 3.3 both are gone (they
-//     are 4.3), so the world renderer draws one call per section (glDrawElementsBaseVertex is 3.2 core... and, without an ARB extension, not part of 3.1;
-//     the renderer's fallback is glDrawElements with 16-bit indices and an offset, see useBaseVertex_ in world_renderer_draw.cpp).
-//   - 3.1 core has no forward-compatible VAO-less drawing? It has VAOs, textures arrays (3.0), 3D textures, framebuffer objects, timer queries (3.3) -
-//     queries are the one thing the F3 GPU timer needs that 3.1 lacks, so gpuTimers is false there and the timer reads 0.
+//     are 4.3), so the world renderer draws one call per section (glDrawElementsBaseVertex is 3.2 core and also an ARB extension, so most 3.3 and 3.1
+//     drivers have it; without it the renderer moves the vertex-array pointers instead, see drawArenaElements in world_renderer_internal.hpp).
+//   - 3.1 core has VAOs, texture arrays (3.0), 3D textures and framebuffer objects; timer queries are 3.3 (ARB_timer_query), so gpuTimers is false
+//     when the entry point is missing and the F3 GPU timer reads 0.
 #include <cstdio>
 #include <string>
 

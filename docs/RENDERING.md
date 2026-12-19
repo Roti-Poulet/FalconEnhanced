@@ -1,11 +1,34 @@
 # Rendering and the Graphics API setting
 
-Video Settings has a **Graphics API** button: *Prefer OpenGL* or *Prefer Vulkan* (the game's own labels; there is no "Default"). The
-choice is kept in `falcon_options.txt` as `graphicsBackend:opengl` / `graphicsBackend:vulkan` (an old `graphicsApi:<number>` is still
-read: 0 and 1 mean OpenGL, 2 Vulkan). It takes effect the next time the game starts. `--graphics-api opengl|vulkan` chooses for one run.
+Video Settings has a **Graphics API** button: the APIs are a table (src/gfx/graphics_api.cpp) and the button lists the rows this build has a
+backend for: OpenGL (4.5; 3.3 and 3.1 are fallbacks), OpenGL 3.1, Vulkan, and on Windows Direct3D 11 and Direct3D 9 once those backends are
+compiled in. The choice is kept in `falcon_options.txt` as `graphicsBackend:opengl` (or `opengl31`, `vulkan`, `d3d11`, `d3d9`) — an old
+`graphicsApi:<number>` is still read: 0 and 1 mean OpenGL, 2 Vulkan. It takes effect the next time the game starts.
+`--graphics-api <id>` chooses for one run.
 
-The window is made for the API that was chosen (`Window`, src/platform/window.cpp): Vulkan needs a window without an OpenGL context. When Vulkan
-cannot be used (no loader, no device of version 1.3, anything failing while it starts) the window is made for OpenGL instead, and the start-up log says why:
+## Backends and the window
+
+Every API is one row of a table (`GfxBackend` in include/falcon/gfx/gfx_backend.hpp, the registry in src/gfx/gfx_backend.cpp): what it can
+do (multi-draw, instancing, offscreen targets, shader packs, GPU timers) and the few calls the window makes into it (start, stop, present,
+vsync, resize). src/platform/window.cpp names no API: it asks `gfxBackendFor()` for the chosen row, makes a window without an OpenGL
+context when the backend takes it over (`gfxStart`), and falls back to OpenGL — with the reason in the log — when the API has no backend in
+this build or cannot start. The OpenGL rows (src/gfx/backend_opengl.cpp) are the driver's own context; the Vulkan backend (src/vulkan/)
+implements the renderer's GL call table (include/falcon/gfx/gl.hpp) on Vulkan, so the renderers are unchanged.
+
+The entry points in `gl.hpp` are split into those OpenGL 3.1 has and optional ones that are 3.2+ (base-vertex draws, attribute divisors,
+fences, 64-bit timer queries, compute). Where an optional one is null the renderers use their own fallback: the world and LOD draws move
+the vertex-array pointers to the section's first vertex instead of calling `glDrawElementsBaseVertex`, the frame queue skips its fences, and
+the GPU timer reads 0.
+
+**OpenGL 3.1** (`--graphics-api opengl31`): the window asks for a 3.1 context (no core-profile hint: GLFW only allows one from 3.2 on; on
+some drivers "any profile, 3.1" gives the highest compatibility context instead, and the mode still switches the 4.3 features off). The
+shaders are written for GLSL 3.30; `ShaderProgram` (src/gfx/shader.cpp) rewrites them as 1.40 when the context is 3.1 — the version line
+changes, `layout(location = N)` goes, and the attribute and fragment-output names are bound with `glBindAttribLocation` /
+`glBindFragDataLocation` before linking. Shader packs need the OpenGL 3.3 driver compiler and are off on this row.
+`FALCON_GLSL140=1` forces the rewrite on a newer context and `FALCON_NO_BASEVERTEX=1` removes the base-vertex entry point, both to test
+the 3.1 path here; it was checked that way on an AMD compatibility context (frame-wise equal to OpenGL 4.5), not on a true 3.1-only driver.
+
+When the chosen API cannot be used the window is made for OpenGL instead and the start-up log says why:
 
 ```
 [falcon] graphics API: opengl - vulkan cannot be used (no Vulkan loader on this PC (vulkan-1.dll / libvulkan.so.1)): drawing with opengl
