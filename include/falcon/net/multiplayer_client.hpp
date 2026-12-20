@@ -106,6 +106,15 @@ struct RemotePlayer {
     int livingFlags = 0;
     int skinParts = 0x7F;
     bool mainArmLeft = false;
+    // Mobs: the baby flag (index 16 on the animals and the zombies), the creeper's fuse (index 16 is its swell direction, then
+    // powered and ignited; Creeper.tick turns ignited into a swelling direction and the swelling runs 0..30), and the flags a
+    // sheep's wool colour, a tamed wolf and a tamed cat carry.
+    bool baby = false;
+    int mobFlags = 0;
+    int swellDir = 0, oldSwell = 0, swell = 0, maxSwell = 30;
+    bool ignited = false, powered = false;
+    int sheepWool = -1;
+    int tamableFlags = 0, collarColor = -1;
     // Worked out each tick like the game does: how far into the swimming pose, how long it has glided, how the elytra's wings are held (ElytraAnimationState),
     // the red flash of a hit and how long it has been dying.
     float swimAmount = 0.0f, swimAmountO = 0.0f;
@@ -306,6 +315,9 @@ struct RemoteHandler {
     // ClientboundLevelParticlesPacket: a burst of a named particle at a place, spread over a box round it, each one going somewhere within the speeds
     // given, `count` of them (ParticleEngine.add: Level.addParticle is what the game's own handler calls with the packet's numbers).
     std::function<void(const std::string& particle, double x, double y, double z, double sx, double sy, double sz, double vx, double vy, double vz, int count)> particles;
+    // ClientboundAnimatePacket's critical / enchanted hit (1 and 2): the game starts a TrackingEmitter on the target entity for its
+    // crit (or enchanted_hit) particles. `magic` is the enchanted hit (action 2).
+    std::function<void(int entityId, bool magic)> attackParticles;
     // ClientboundCommandSuggestionsPacket: the server's answer to command_suggestion, with the number that packet carried. `start` and `length` are the
     // range of the command text (after the slash) the suggestions replace, and the texts are what may go there.
     std::function<void(int id, int start, int length, const std::vector<std::string>& suggestions)> commandSuggestions;

@@ -5,6 +5,7 @@
 #include "falcon/game/item_names.hpp"
 #include "falcon/render/mob_renderer.hpp"
 #include "falcon/render/player_body.hpp"
+#include "falcon/world/breeding.hpp"
 #include "falcon/util/text_util.hpp"
 #include "falcon/util/log.hpp"
 
@@ -710,6 +711,28 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         const float speed = static_cast<float>(std::max({vx, vy, vz}));
         particles_.spawn(particle, x, y, z, 0.0, 0.0, 0.0, n, spread, speed, 1.0f, 0.0f, std::array<float, 3>{1.0f, 1.0f, 1.0f}, false);
     };
+    h.attackParticles = [this](int entityId, bool magic) {
+        if (!remote_ || services_.options.particles == ParticleStatus::Minimal) return;
+        const net::RemotePlayer* e = remote_->entity(entityId);
+        if (e == nullptr) return;
+        double width = 0.6, height = 1.8;
+        if (!remote_->isPlayerEntity(*e)) {
+            if (const std::string* type = remote_->mobName(e->type)) {
+                float w = 0.0f, h = 0.0f;
+                if (MobRenderer::sizeOf(*type, w, h)) {
+                    width = w;
+                    height = h;
+                    if (e->baby) {
+                        width *= 0.5;
+                        height *= 0.5;
+                    }
+                }
+            }
+        } else if (e->sneaking) {
+            height = 1.5;
+        }
+        particles_.spawnAttack(e->x, e->y, e->z, width, height, magic);
+    };
     h.disconnect = [this](const std::string& why) {
         falcon::log::line("left the server: %s\n", why.c_str());
         addChatMessage("\xC2\xA7" "cDisconnected: " + why);
@@ -761,6 +784,10 @@ int GameSession::entityUnderCrosshair(const std::array<double, 3>& eye, const st
             } else {
                 halfWidth = static_cast<double>(w) / 2.0;
                 height = static_cast<double>(h);
+                if (p.baby) {  // (the box of a baby: AgeableMob's half size)
+                    halfWidth *= 0.5;
+                    height *= 0.5;
+                }
             }
         }
         const double px = p.xo + (p.x - p.xo) * partialTick_, py = p.yo + (p.y - p.yo) * partialTick_, pz = p.zo + (p.z - p.zo) * partialTick_;
@@ -1173,7 +1200,9 @@ void GameSession::tickRiding(const PlayerInput& input) {
 }
 
 void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
-    if (!remote_ || !body_) return;
+    if (!remote_) return;
+    ensurePlayerBody();  // (made the first time a player is seen: it is not needed the moment a world opens)
+    if (!body_) return;
     const float partial = static_cast<float>(partialTick_);
     const float t = static_cast<float>(partialTick_);
     const auto wrap = [](float degrees) {
@@ -1195,6 +1224,7 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
         if (!remote_->isPlayerEntity(p)) {  // a mob: its model and picture by its type
             const std::string* type = remote_->mobName(p.type);
             if (type == nullptr || !mobs_) continue;
+            if ((p.entityFlags & 32) != 0) continue;  // invisible (the flag of entity data 0)
             if (thrownItems_.count(p.type) != 0) continue;  // (drawn as an item: see pumpRemote)
             if (*type == "item_frame" || *type == "glow_item_frame") {  // a frame with what is in it
                 const std::array<double, 3> middle = {p.xo + (p.x - p.xo) * partialTick_, p.yo + (p.y - p.yo) * partialTick_, p.zo + (p.z - p.zo) * partialTick_};
@@ -1243,7 +1273,17 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
             }
             mob.standFlags = p.standFlags;
             mob.standPose = p.standPose;
-            mob.hurt = p.hurtTime > 0 || p.deathTime > 0 ? 1.0f : 0.0f;  // (the red flash of a hit: hurt_animation / entity_event 2, as for the players)
+            mob.baby = p.baby;  // (the baby model and picture, at half the size: AgeableMobRenderer)
+            mob.scale = p.baby ? 0.5f : 1.0f;
+            mob.swell = p.maxSwell > 0 ? std::clamp((static_cast<float>(p.oldSwell) + static_cast<float>(p.swell - p.oldSwell) * partial) / static_cast<float>(p.maxSwell), 0.0f, 1.0f) : 0.0f;
+            mob.tamed = (p.tamableFlags & 4) != 0;
+            if (p.sheepWool >= 0) mob.woolColor = kAnimalDyes[static_cast<std::size_t>(std::clamp(p.sheepWool, 0, static_cast<int>(kAnimalDyes.size()) - 1))].color;
+            for (std::size_t piece = 0; piece < 4; ++piece) {
+                const ItemStack& armor = p.equipment[5 - piece];
+                mob.armor[piece] = armor.isEmpty() ? std::string() : armor.type().name;
+            }
+            mob.hurt = p.deathTime > 0 ? 1.0f : p.hurtTime > 0 ? (static_cast<float>(p.hurtTime) - partial) / 10.0f : 0.0f;
+            mob.death = p.deathTime > 0 ? static_cast<float>(p.deathTime) + partial + 1.0f : 0.0f;
             mob.mainHand = p.equipment[0].isEmpty() ? std::string() : p.equipment[0].type().name;
             int mobSky = 15, mobBlock = 0;
             renderer_.lightAtWithCarried(static_cast<int>(std::floor(mob.position[0])), static_cast<int>(std::floor(mob.position[1] + 1.0)), static_cast<int>(std::floor(mob.position[2])), mobSky, mobBlock);

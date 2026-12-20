@@ -134,9 +134,9 @@ void GameSession::attackMob(int id) {
     }
     const std::string sound = crit ? "entity.player.attack.crit" : strong ? (player_.sprinting ? "entity.player.attack.knockback" : "entity.player.attack.strong") : "entity.player.attack.weak";
     playWorldSound(sound, SoundSource::Players, 1.0f, 1.0f);
-    if (crit) {  // the stars of a critical hit at the victim's middle (the server asks the client to show them with the animate packet)
-        particles_.spawn("crit", (victimBox.minX + victimBox.maxX) * 0.5, (victimBox.minY + victimBox.maxY) * 0.5, (victimBox.minZ + victimBox.maxZ) * 0.5,
-                         0.0, 0.0, 0.0, 8, 0.4f, 0.15f, 1.0f, 0.0f, std::array<float, 3>{1.0f, 1.0f, 1.0f}, false);
+    if (crit) {  // the stars of a critical hit around the victim's box (the server asks the client to show them with the animate packet)
+        particles_.spawnAttack((victimBox.minX + victimBox.maxX) * 0.5, victimBox.minY, (victimBox.minZ + victimBox.maxZ) * 0.5,
+                               victimBox.maxX - victimBox.minX, victimBox.maxY - victimBox.minY, false);
     }
     causeExhaustion(0.1f);  //
     bool hurtLanded = false;

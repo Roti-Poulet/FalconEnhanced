@@ -68,6 +68,7 @@ float Particle::lifeFactor(Curve curve, double t) {
         case Curve::Ease: return static_cast<float>(1.0 - u * u);  // holds its size, then gives it all up at the end
         case Curve::FadeInOut:  // blooms over the first fifth of its life, then goes out over the rest
             return static_cast<float>(u < 0.2 ? u * 5.0 : 1.0 - (u - 0.2) / 0.8);
+        case Curve::Snap: return static_cast<float>(std::min(1.0, u * 32.0));  // (CritParticle.getQuadSize: full size in the first ticks)
         case Curve::Constant: break;
     }
     return 1.0f;
@@ -341,6 +342,50 @@ std::size_t ParticleSystem::spawnBlockBits(int x, int y, int z, int layer, const
     return added;
 }
 
+std::size_t ParticleSystem::spawnAttack(double x, double y, double z, double width, double height, bool magic) {
+    quiesce();
+    int sheet = -1, frames = 1;
+    if (!resolveSheet(magic ? "enchanted_hit" : "crit", sheet, frames)) return 0;
+    std::size_t added = 0;
+    // TrackingEmitter: three tick() calls, each sixteen points tried inside the unit ball (those outside it are skipped),
+    // placed across the entity's box and thrown out from it, CritParticle halving the speed and adding its own gravity.
+    for (int emitterTick = 0; emitterTick < 3; ++emitterTick) {
+        for (int i = 0; i < 16; ++i) {
+            const double rx = static_cast<double>(random()) * 2.0 - 1.0;
+            const double ry = static_cast<double>(random()) * 2.0 - 1.0;
+            const double rz = static_cast<double>(random()) * 2.0 - 1.0;
+            if (rx * rx + ry * ry + rz * rz > 1.0) continue;
+            Particle p;
+            p.x = p.px = x + rx / 4.0 * width;
+            p.y = p.py = y + (0.5 + ry / 4.0) * height;
+            p.z = p.pz = z + rz / 4.0 * width;
+            p.vx = rx * 0.4;
+            p.vy = (ry + 0.2) * 0.4;
+            p.vz = rz * 0.4;
+            p.gravity = 0.5f;
+            p.drag = 0.7f;
+            p.lifetime = std::max(1, static_cast<int>(6.0 / (static_cast<double>(random()) * 0.8 + 0.6)));
+            p.age = 1.0;  // (CritParticle's constructor calls tick() once)
+            const float brightness = 0.6f + random() * 0.3f;
+            p.color = {brightness, brightness, brightness};
+            if (magic) {
+                p.color[0] *= 0.3f;
+                p.color[1] *= 0.8f;
+            }
+            // SingleQuadParticle.quadSize is 0.1 * (0.5..1) * 2 (the half-width); CritParticle takes three quarters of it.
+            p.size = 0.1f * (random() * 0.5f + 0.5f) * 2.0f * 0.75f;
+            p.sizeCurve = Particle::Curve::Snap;
+            p.sheet = sheet;
+            p.frameCount = frames;
+            p.frame = 0;
+            p.critTint = true;
+            push(p);
+            ++added;
+        }
+    }
+    return added;
+}
+
 void ParticleSystem::tick(const Level* level) {
     quiesce();
     for (Particle& p : particles_) {
@@ -403,6 +448,10 @@ void ParticleSystem::tick(const Level* level) {
         if (p.frameCount > 1) p.frame = static_cast<int>(p.age / static_cast<double>(std::max(1, p.frameTicks))) % p.frameCount;
         // The light of the block it is in, five times a second (it changes as it flies, and every tick is more than a burst of thousands can afford).
         if (!p.fullBright && light_ != nullptr && static_cast<int>(p.age) % 5 == 0) refreshLight(p);
+        if (p.critTint) {
+            p.color[1] *= 0.96f;
+            p.color[2] *= 0.9f;
+        }
     }
     std::erase_if(particles_, [](const Particle& p) { return !p.alive(); });
 }

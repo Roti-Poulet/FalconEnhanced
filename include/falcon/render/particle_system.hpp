@@ -46,7 +46,7 @@ struct Particle {
     // How its size or its opacity changes over the ticks it lives: the same the whole way through (the game's own SingleQuadParticle, and what every particle
     // did before the curves existed), down to nothing, down slowly and then all at once, or up over the first fifth and down over the rest (a puff that blooms
     // and goes out).
-    enum class Curve : std::uint8_t { Constant, Linear, Ease, FadeInOut };
+    enum class Curve : std::uint8_t { Constant, Linear, Ease, FadeInOut, Snap };
 
     double x = 0.0, y = 0.0, z = 0.0;       // where it is now, in blocks
     double px = 0.0, py = 0.0, pz = 0.0;    // where it was at the last tick: the frame is drawn between the two (Particle.xo/yo/zo)
@@ -80,6 +80,7 @@ struct Particle {
     bool onGround = false;             // resting on a block: it is slowed to restDrag and stops falling
     Facing facing = Facing::Billboard;
     Blend blend = Blend::Alpha;
+    bool critTint = false;             // CritParticle.tick: green and blue fade (0.96 and 0.9 a tick), turning the star golden as it falls
 
     [[nodiscard]] bool alive() const { return age < lifetime; }
     // What a curve leaves `t` of the way through a life (0 when it appears, 1 at the end). Constant is exactly 1.0 everywhere, so a particle that asks for no
@@ -179,6 +180,10 @@ public:
     // The bits a broken block throws, out of the block's own "particle" picture (`layer` of the block texture array) dimmed to `tint`: one for every quarter
     // cell of the block's shape, thrown away from the middle and living a fifth of a second to two (TerrainParticle).
     std::size_t spawnBlockBits(int x, int y, int z, int layer, const std::array<float, 3>& tint, int count);
+    // The stars of a critical hit (the animate packet's action 1 and 2): TrackingEmitter's three ticks of particles inside the
+    // entity's box, each a CritParticle (falling fast, a few ticks long, a random grey tint that turns yellow; magic is the
+    // enchanted hit: the same particle tinted green). `x, y, z` is the bottom middle of the entity, width and height its box.
+    std::size_t spawnAttack(double x, double y, double z, double width, double height, bool magic);
 
     // One game tick (a twentieth of a second): age, gravity, drag, the move and what it lands on, the animation frame, and the light of the block it is in. `level`
     // is what a colliding particle lands on (null: it falls through everything).

@@ -975,6 +975,12 @@ void MultiplayerClient::tickPlayers() {
         }
         if (p.hurtTime > 0) --p.hurtTime;
         if (p.dying) ++p.deathTime;
+        // Creeper.tick: an ignited creeper's fuse runs up to thirty ticks; the swell is what CreeperRenderer draws and scales by
+        p.oldSwell = p.swell;
+        if (p.ignited) p.swellDir = 1;
+        p.swell += p.swellDir;
+        if (p.swell < 0) p.swell = 0;
+        if (p.swell >= p.maxSwell) p.swell = p.maxSwell;
         // How far it walked this tick sets how hard the legs swing
         p.walkSpeedO = p.walkSpeed;
         p.walkSpeed += (std::min(static_cast<float>(std::sqrt(dx * dx + dz * dz)) * 4.0f, 1.0f) - p.walkSpeed) * 0.4f;
@@ -1353,6 +1359,8 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             const int entity = r.varint();
             const auto found = players_.find(entity);
             RemotePlayer* who = found != players_.end() ? &found->second : nullptr;
+            const std::string* mobType = who != nullptr ? mobName(who->type) : nullptr;
+            const bool creeper = mobType != nullptr && *mobType == "creeper";
             while (r.ok) {
                 const int index = r.u8();
                 if (index == 0xFF || !r.ok) break;
@@ -1418,11 +1426,26 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                         if (entity == selfEntity_ && h.selfFlags) h.selfFlags(value);
                     } else if (index == 8 && who != nullptr) {
                         who->livingFlags = value;
-                    } else if (index == 15 && who != nullptr) {  // an armor stand's flags: small, has arms, no base plate, marker
-                        who->standFlags = value;
+                    } else if (index == 15 && who != nullptr) {  // the flags of a mob, or an armor stand's: small, has arms, no base plate, marker
+                        who->mobFlags = value;
+                        if (mobType != nullptr && *mobType == "armor_stand") who->standFlags = value;
                     } else if (index == 16 && who != nullptr && isPlayerEntity(*who)) {
                         who->skinParts = value;
+                    } else if (index == 18 && who != nullptr) {  // a sheep's dye, or a tamed animal's flags (4: tame, 8: sitting)
+                        if (mobType != nullptr && *mobType == "sheep") who->sheepWool = value & 15;
+                        else who->tamableFlags = value;
                     }
+                } else if (serializer == 8) {  // a boolean (the baby flag of an animal or zombie, a creeper's powered and ignited flags)
+                    const bool value = r.boolean();
+                    if (!r.ok) break;
+                    if (who != nullptr) {
+                        if (index == 16) who->baby = value;  // (AgeableMob.DATA_BABY_ID; Zombie and Piglin keep theirs at the same index)
+                        else if (index == 17 && creeper) who->powered = value;
+                        else if (index == 18 && creeper) who->ignited = value;
+                    }
+                } else if (serializer == 1 && index == 16 && creeper && who != nullptr) {  // Creeper.DATA_SWELL_DIR
+                    const int dir = r.varint();
+                    if (r.ok) who->swellDir = dir;
                 } else if (serializer == 20) {  // the pose
                     const int pose = r.varint();
                     if (who != nullptr && r.ok && index == 6) {
@@ -2157,7 +2180,11 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                     e.swingOffHand = action == 3;
                 }
             }
-            if (r.ok && (action == 1 || action == 2) && h.particles) {
+            if (r.ok && (action == 1 || action == 2) && h.attackParticles) {
+                bool at = false;
+                if (const auto item = items_.find(id); it == players_.end() && item != items_.end()) at = true;  // (a painted item is still a target)
+                if (it != players_.end() || at) h.attackParticles(id, action == 2);
+            } else if (r.ok && (action == 1 || action == 2) && h.particles) {
                 double px = 0.0, py = 0.0, pz = 0.0;
                 bool at = false;
                 if (it != players_.end()) {
