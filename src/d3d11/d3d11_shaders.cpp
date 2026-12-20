@@ -526,6 +526,8 @@ cbuffer Uniforms : register(b0) {
     float4x4 uViewProj;
     float3 uOffset;
     float uInstanced;
+    float uAlphaCut;
+    float uFade;
 };
 struct VSIn {
     int4 aPos : ATTR0;
@@ -533,6 +535,7 @@ struct VSIn {
     float4 aColor : ATTR2;
     float4 aLight : ATTR3;
     float4 aSectionOffset : ATTR4;
+    float aSectionAlphaCut : ATTR5;
 };
 struct VSOut {
     float4 pos : SV_Position;
@@ -543,6 +546,8 @@ struct VSOut {
     float2 vLight : TEXCOORD4;
     float3 vPos : TEXCOORD5;
     float vDist : TEXCOORD6;
+    float vFade : TEXCOORD7;
+    nointerpolation float vAlphaCut : TEXCOORD8;
 };
 VSOut main(VSIn i) {
     VSOut o;
@@ -559,6 +564,8 @@ VSOut main(VSIn i) {
     o.vLight = i.aLight.xy;
     o.vPos = p;
     o.vDist = length(p);
+    o.vFade = uInstanced > 0.5 ? i.aSectionOffset.w : uFade;
+    o.vAlphaCut = uInstanced > 0.5 ? i.aSectionAlphaCut : uAlphaCut;
     return o;
 }
 )HLSL"},
@@ -589,6 +596,8 @@ struct PSIn {
     float2 vLight : TEXCOORD4;
     float3 vPos : TEXCOORD5;
     float vDist : TEXCOORD6;
+    float vFade : TEXCOORD7;
+    nointerpolation float vAlphaCut : TEXCOORD8;
 };
 float3 lightColor(float sky, float blk) {
 #ifdef LIGHT_LUT
@@ -618,7 +627,7 @@ float3 faceNormal(int f) {
 float4 main(PSIn i) : SV_Target {
     float4 c = uTex.Sample(sTex, float3(i.vUv, i.vLayer));
 #ifndef NO_ALPHA_TEST
-    if (c.a < uAlphaCut) discard;
+    if (c.a < i.vAlphaCut) discard;
 #endif
     float blockLight = i.vLight.y;
     if (uHeldOn > 0.5) {
@@ -630,10 +639,10 @@ float4 main(PSIn i) : SV_Target {
         if (dot(n, i.vPos) > 0.0) n = -n;
         blockLight = max(blockLight, uHeldLight.Sample(sHeldLight, (i.vPos + n * 0.5 - uHeldOrigin) * (1.0 / 32.0)).r);
     }
-    float fog = max(clamp((i.vDist - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0),
-                    clamp((i.vDist - uEnvFog.x) / (uEnvFog.y - uEnvFog.x), 0.0, 1.0));
+    float fog = max(clamp((i.vDist - uFogRange.x) * uFogRange.y, 0.0, 1.0),
+                    clamp((i.vDist - uEnvFog.x) * uEnvFog.y, 0.0, 1.0));
     float3 lit = c.rgb * (i.vTint * lightColor(i.vLight.x, blockLight));
-    return float4(lerp(lit, uFogColor, fog), c.a * uFade);
+    return float4(lerp(lit, uFogColor, fog), c.a * i.vFade);
 }
 )HLSL"},
 

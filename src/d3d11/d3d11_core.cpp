@@ -35,6 +35,38 @@ struct DeviceState {
 
 DeviceState g_d;
 
+// Every Direct3D entry point is looked up at run time, not linked: Windows 7 and 8.1 have d3d11.dll without D3D11On12CreateDevice
+// and no d3d12.dll at all, and a static import of either stops the executable from starting before it can pick OpenGL or Direct3D 9.
+struct Direct3DEntryPoints {
+    using CreateD3D11 = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+    using CreateD3D12 = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+    using CreateD3D11On12 = HRESULT(WINAPI*)(IUnknown*, UINT, const D3D_FEATURE_LEVEL*, UINT, IUnknown* const*, UINT, UINT, ID3D11Device**, ID3D11DeviceContext**, D3D_FEATURE_LEVEL*);
+    using CreateDxgiFactory1 = HRESULT(WINAPI*)(REFIID, void**);
+    CreateD3D11 create11 = nullptr;
+    CreateD3D12 create12 = nullptr;
+    CreateD3D11On12 createOn12 = nullptr;
+    CreateDxgiFactory1 createDxgiFactory1 = nullptr;
+};
+
+const Direct3DEntryPoints& d3dEntryPoints() {
+    static const Direct3DEntryPoints entry = [] {
+        Direct3DEntryPoints e;
+        const auto load = [](const char* dll) { return static_cast<void*>(LoadLibraryA(dll)); };
+        const auto proc = [](void* module, const char* name) -> void* {
+            return module != nullptr ? reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(GetProcAddress(static_cast<HMODULE>(module), name))) : nullptr;
+        };
+        const void* dxgi = load("dxgi.dll");
+        e.createDxgiFactory1 = reinterpret_cast<Direct3DEntryPoints::CreateDxgiFactory1>(proc(const_cast<void*>(dxgi), "CreateDXGIFactory1"));
+        const void* d11 = load("d3d11.dll");
+        e.create11 = reinterpret_cast<Direct3DEntryPoints::CreateD3D11>(proc(const_cast<void*>(d11), "D3D11CreateDevice"));
+        e.createOn12 = reinterpret_cast<Direct3DEntryPoints::CreateD3D11On12>(proc(const_cast<void*>(d11), "D3D11On12CreateDevice"));
+        const void* d12 = load("d3d12.dll");
+        e.create12 = reinterpret_cast<Direct3DEntryPoints::CreateD3D12>(proc(const_cast<void*>(d12), "D3D12CreateDevice"));
+        return e;
+    }();
+    return entry;
+}
+
 // The Direct3D 12 objects a device made through D3D11On12 keeps alive: D3D11On12 draws on a command queue of a Direct3D 12 device, and the
 // swapchain is that queue's (not the D3D11 device's, which cannot make a flip-model swapchain).
 struct D3D12State {
@@ -153,7 +185,8 @@ bool createD3D12SwapBuffers() {
 bool createD3D12Swapchain(HWND hwnd, int width, int height) {
     const LUID luid = g_d12.device->GetAdapterLuid();
     IDXGIFactory4* factory4 = nullptr;
-    if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory4, reinterpret_cast<void**>(&factory4))) || factory4 == nullptr) return false;
+    const Direct3DEntryPoints& entryPoints = d3dEntryPoints();
+    if (entryPoints.createDxgiFactory1 == nullptr || FAILED(entryPoints.createDxgiFactory1(IID_IDXGIFactory4, reinterpret_cast<void**>(&factory4))) || factory4 == nullptr) return false;
     IDXGIFactory2* factory2 = nullptr;
     for (UINT i = 0;; ++i) {
         IDXGIAdapter1* adapter = nullptr;
@@ -668,7 +701,8 @@ void releaseD3D12Objects() {
 std::string adapterNameForLuid(const LUID& luid) {
     IDXGIFactory4* factory = nullptr;
     std::string name;
-    if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory4, reinterpret_cast<void**>(&factory))) || factory == nullptr) return name;
+    const Direct3DEntryPoints& entryPoints = d3dEntryPoints();
+    if (entryPoints.createDxgiFactory1 == nullptr || FAILED(entryPoints.createDxgiFactory1(IID_IDXGIFactory4, reinterpret_cast<void**>(&factory))) || factory == nullptr) return name;
     for (UINT i = 0;; ++i) {
         IDXGIAdapter1* adapter = nullptr;
         if (FAILED(factory->EnumAdapters1(i, &adapter))) break;
@@ -685,7 +719,12 @@ std::string adapterNameForLuid(const LUID& luid) {
 }
 
 bool createD3D12Device(std::string& reason) {
-    const HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, reinterpret_cast<void**>(&g_d12.device));
+    const Direct3DEntryPoints& entryPoints = d3dEntryPoints();
+    if (entryPoints.create12 == nullptr || entryPoints.createOn12 == nullptr) {
+        reason = "Direct3D 12 is not available on this Windows version";
+        return false;
+    }
+    const HRESULT hr = entryPoints.create12(nullptr, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, reinterpret_cast<void**>(&g_d12.device));
     if (FAILED(hr) || g_d12.device == nullptr) {
         reason = "no Direct3D 12 device (feature level 11_0)";
         releaseD3D12Objects();
@@ -703,7 +742,7 @@ bool createD3D12Device(std::string& reason) {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
     IUnknown* queues[] = {g_d12.queue};
     D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11On12CreateDevice(g_d12.device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1, queues, 1, 0, &g_d.device, &g_d.context, &chosen)) ||
+    if (FAILED(entryPoints.createOn12(g_d12.device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1, queues, 1, 0, &g_d.device, &g_d.context, &chosen)) ||
         g_d.device == nullptr || g_d.context == nullptr) {
         reason = "Direct3D 12: D3D11On12 could not make the device";
         releaseObj(g_d.device);
@@ -732,7 +771,12 @@ bool createDeviceInternal(std::string& reason, bool wantWindow, GLFWwindow* wind
     } else {
         const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
         const UINT flags = 0;
-        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 1, D3D11_SDK_VERSION, &g_d.device, nullptr, &g_d.context);
+        const Direct3DEntryPoints& entryPoints = d3dEntryPoints();
+        if (entryPoints.create11 == nullptr) {
+            reason = "Direct3D 11 is not available on this Windows version";
+            return false;
+        }
+        HRESULT hr = entryPoints.create11(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 1, D3D11_SDK_VERSION, &g_d.device, nullptr, &g_d.context);
         if (FAILED(hr) || g_d.device == nullptr || g_d.context == nullptr) {
             reason = "no Direct3D 11 device (feature level 11_0)";
             releaseObj(g_d.device);
@@ -774,16 +818,19 @@ bool d3d12Usable(std::string* reason) {
         ID3D11Device* d11 = nullptr;
         ID3D11DeviceContext* context = nullptr;
         ID3D11On12Device* on12 = nullptr;
+        const Direct3DEntryPoints& entryPoints = d3dEntryPoints();
         const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
         D3D12_COMMAND_QUEUE_DESC queueDesc = {};
         queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         queueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
         queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
-        if (SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, reinterpret_cast<void**>(&dev))) && dev != nullptr &&
+        if (entryPoints.create12 == nullptr || entryPoints.createOn12 == nullptr) {
+            text = "Direct3D 12 is not available on this Windows version";
+        } else if (SUCCEEDED(entryPoints.create12(nullptr, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, reinterpret_cast<void**>(&dev))) && dev != nullptr &&
             SUCCEEDED(dev->CreateCommandQueue(&queueDesc, IID_ID3D12CommandQueue, reinterpret_cast<void**>(&queue))) && queue != nullptr) {
             IUnknown* queues[] = {queue};
             D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
-            if (SUCCEEDED(D3D11On12CreateDevice(dev, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1, queues, 1, 0, &d11, &context, &chosen)) && d11 != nullptr &&
+            if (SUCCEEDED(entryPoints.createOn12(dev, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1, queues, 1, 0, &d11, &context, &chosen)) && d11 != nullptr &&
                 SUCCEEDED(d11->QueryInterface(IID_ID3D11On12Device, reinterpret_cast<void**>(&on12))) && on12 != nullptr) {
                 ok = true;
             } else {
@@ -812,8 +859,10 @@ bool d3d11Usable(std::string* reason) {
         const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
         ID3D11Device* dev = nullptr;
         ID3D11DeviceContext* context = nullptr;
-        const HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 1, D3D11_SDK_VERSION, &dev, nullptr, &context);
-        if (SUCCEEDED(hr) && dev != nullptr) {
+        const Direct3DEntryPoints& entryPoints = d3dEntryPoints();
+        if (entryPoints.create11 == nullptr) {
+            text = "Direct3D 11 is not available on this Windows version";
+        } else if (const HRESULT hr = entryPoints.create11(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 1, D3D11_SDK_VERSION, &dev, nullptr, &context); SUCCEEDED(hr) && dev != nullptr) {
             ok = true;
             releaseObj(context);
             releaseObj(dev);

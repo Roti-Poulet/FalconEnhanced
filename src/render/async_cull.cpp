@@ -4,7 +4,7 @@
 
 namespace falcon {
 
-CullWorker::CullWorker() : thread_([this] { loop(); }) {}
+CullWorker::CullWorker() { thread_ = std::thread([this] { loop(); }); }
 
 CullWorker::~CullWorker() { stop(); }
 

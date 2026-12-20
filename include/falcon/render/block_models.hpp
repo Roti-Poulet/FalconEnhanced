@@ -71,7 +71,10 @@ public:
     [[nodiscard]] bool hasPending() const { return pendingFlag_.load(std::memory_order_acquire); }
     // Main thread, with a GL context: makes the texture array hold every picture loaded so far.
     void uploadPending();
-    // Main thread, with a GL context: puts the right frame into every animated picture (fire, water, lava ...) for this moment, `ticks` being game ticks (20 a second).
+    // "See-Through Leaves" off: leaf layers (textures whose mcmeta says dark_cutout) are given the opaque-leaf variant (their
+    // holes filled with the nearest leaf colour, alpha 255, plain mip levels) so solid leaf blocks and the far trees stay
+    // green; on again puts the game's dark_cutout leaves back. Main thread, with a GL context.
+    void setSolidLeaves(bool solid);
     void animate(double ticks);
     void bindTextures(unsigned unit) const;
     [[nodiscard]] std::size_t gpuBytes() const { return array_.gpuBytes(); }
@@ -151,6 +154,15 @@ private:
     mutable std::vector<std::vector<Image>> layerMips_;  // per layer: its mip chain made the way the game makes it (level 0 is layers_[i])
     mutable std::vector<RenderType> layerTypes_;
     mutable std::size_t uploaded_ = 0;
+    // Leaf layers (dark_cutout) and the picture they were made from (alpha as in the file, holes filled dark): their mip
+    // levels are remade when See-Through Leaves is toggled.
+    struct LeafLayer {
+        std::uint16_t layer = 0;
+        float alphaBias = 0.0f;
+        Image base;
+    };
+    mutable std::vector<LeafLayer> leafLayers_;
+    mutable bool solidLeaves_ = false;
     // A picture that is a strip of frames (the .mcmeta animation): each frame with its mip levels, the order they play in and for how many ticks each.
     struct Animation {
         std::uint16_t layer = 0;

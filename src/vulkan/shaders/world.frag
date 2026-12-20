@@ -10,6 +10,8 @@ layout(location = 3) in vec3 vTint;
 layout(location = 4) in vec2 vLight;
 layout(location = 5) in vec3 vPos;
 layout(location = 6) in float vDist;
+layout(location = 7) in float vFade;
+layout(location = 8) flat in float vAlphaCut;
 layout(std140, set = 0, binding = 0) uniform Block {
     mat4 uViewProj;
     vec3 uOffset;
@@ -54,7 +56,7 @@ vec3 faceNormal(int f) {
 
 void main() {
     vec4 c = texture(uTex, vec3(vUv, vLayer));
-    if (c.a < u.uAlphaCut) discard;
+    if (c.a < vAlphaCut) discard;
     float blockLight = vLight.y;
     if (u.uHeldOn > 0.5) {
         vec3 n;
@@ -66,6 +68,6 @@ void main() {
         if (dot(n, vPos) > 0.0) n = -n;
         blockLight = max(blockLight, texture(uHeldLight, (vPos + n * 0.5 - u.uHeldOrigin) * (1.0 / 32.0)).r);
     }
-    float fog = max(clamp((vDist - u.uFogRange.x) / (u.uFogRange.y - u.uFogRange.x), 0.0, 1.0), clamp((vDist - u.uEnvFog.x) / (u.uEnvFog.y - u.uEnvFog.x), 0.0, 1.0));
-    frag = vec4(mix(c.rgb * (vTint * lightColor(vLight.x, blockLight)), u.uFogColor, fog), c.a * u.uFade);
+    float fog = max(clamp((vDist - u.uFogRange.x) * u.uFogRange.y, 0.0, 1.0), clamp((vDist - u.uEnvFog.x) * u.uEnvFog.y, 0.0, 1.0));
+    frag = vec4(mix(c.rgb * (vTint * lightColor(vLight.x, blockLight)), u.uFogColor, fog), c.a * vFade);
 }

@@ -54,11 +54,17 @@ private:
     };
     void pushQuad(const std::array<float, 3>& p0, const std::array<float, 3>& p1, const std::array<float, 3>& p2, const std::array<float, 3>& p3, float u0, float v0, float u1, float v1,
                   float r, float g, float b, float a, float layer, float fromBlocks);
+    void applyState();
 
     ShaderProgram shader_;
     gl::GLuint vao_ = 0, vbo_ = 0;
     gl::GLsizeiptr capacity_ = 0;  // bytes the buffer holds
     gl::GLint uViewProj_ = -1, uFogColor_ = -1, uFogRange_ = -1, uPicture_ = -1, uPictures_ = -1, uLightmap_ = -1, uFullbright_ = -1;
+    Matrix4f viewProj_;
+    std::array<float, 3> fogColor_{};
+    std::array<float, 2> fogRange_{};
+    gl::GLuint pictureId_ = 0, blockPicturesId_ = 0, lightmapId_ = 0;
+    bool fullbright_ = false;
     std::vector<Vertex> vertices_;
 };
 

@@ -58,7 +58,7 @@ const std::vector<Expected>& programs() {
         {"world",
          {"uViewProj", "uOffset", "uInstanced", "uFogColor", "uFogRange", "uEnvFog", "uAlphaCut", "uGamma", "uHeldOrigin", "uHeldOn", "uFade"},
          {{"uTex", 1, 0}, {"uHeldLight", 2, 1}, {"uLightmap", 0, 2}},
-         {{0, 4}, {1, 2}, {2, 4}, {3, 4}, {4, 3}}},
+         {{0, 4}, {1, 2}, {2, 4}, {3, 4}, {4, 4}, {5, 1}}},
         {"entity", {"uProj", "uLight", "uTint", "uHurt", "uFogColor", "uFogRange", "uEnvFog"}, {{"uSkin", 0, 0}}, {{0, 3}, {1, 2}, {2, 1}}},
         {"arm", {"uProj", "uLight", "uFogColor", "uFogRange", "uEnvFog"}, {{"uSkin", 0, 0}}, {{0, 3}, {1, 2}, {2, 1}}},
         {"panorama", {"uProjection", "uView"}, {{"uSky", 3, 0}}, {{0, 3}}},

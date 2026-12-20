@@ -71,6 +71,7 @@ struct GlBuffer {
     GLsizeiptr size = 0;
     ID3D11Buffer* buffer = nullptr;
     bool shadowed = false;                // STREAM_DRAW: a host copy is kept (the indirect commands are read from it on the CPU)
+    bool dynamic = false;                 // STREAM_DRAW: D3D11_USAGE_DYNAMIC, written per frame by Map (no UpdateSubresource of a DEFAULT buffer)
     std::vector<unsigned char> shadow;    // the contents, for a shadowed buffer
 };
 

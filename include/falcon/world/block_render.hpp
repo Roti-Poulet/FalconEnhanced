@@ -13,7 +13,11 @@ namespace falcon {
 enum Face : int { kEast, kWest, kUp, kDown, kSouth, kNorth, kFaceCount };  // +X, -X, +Y, -Y, +Z, -Z
 // What a quad is filed under for the draw's back-face culling: its Face when it lies square to an axis, or this for any other angle.
 inline constexpr int kAnyFacing = kFaceCount;
-inline constexpr int kFacingGroups = kFaceCount + 1;  // the six directions, then the quads at other angles
+inline constexpr int kFacingGroups = kFaceCount + 1;  // the six directions and the quads at other angles
+// The order the groups are stored in, chosen so that the directions that face the camera are as few runs as possible
+// (any camera octant picks one of each opposite pair: east/west, up/down, south/north; with this order the visible
+// groups plus the other-angle ones are two runs on average instead of four). Entries are Face values, or kFacingGroups-1 for the other-angle quads.
+inline constexpr int kFacingGroupFace[kFacingGroups] = {0, 2, 1, 3, 4, 6, 5};  // east, up, west, down, south, other, north
 
 // How a face of the world is drawn.
 enum class RenderType : std::uint8_t {

@@ -395,6 +395,11 @@ std::uint16_t BlockModels::layerFor(const std::string& texture) const {
         animations_.push_back(std::move(anim));
     }
     std::vector<Image> mips = generateMipLevels(std::move(tile), kMipLevels, strategy, alphaBias);
+    if (strategy == MipmapStrategy::DarkCutout && !missing) {
+        // The game's see-through leaf chain, kept so the opaque-leaf variant can be made and the dark one restored.
+        leafLayers_.push_back({static_cast<std::uint16_t>(layer), alphaBias, mips[0]});
+        if (solidLeaves_) mips = generateMipLevels(mips[0], kMipLevels, MipmapStrategy::Solid, alphaBias);
+    }
     layerTypes_.push_back(kind);
     layers_.push_back(mips[0]);
     layerMips_.push_back(std::move(mips));
@@ -416,6 +421,21 @@ Image BlockModels::layerImage(std::uint16_t layer) const {
 std::size_t BlockModels::layerCount() const {
     std::lock_guard<std::mutex> lock(textureMutex_);
     return layers_.size();
+}
+
+void BlockModels::setSolidLeaves(bool solid) {
+    if (solid == solidLeaves_) return;
+    solidLeaves_ = solid;
+    std::lock_guard<std::mutex> lock(textureMutex_);
+    for (const LeafLayer& leaf : leafLayers_) {
+        std::vector<Image> mips = generateMipLevels(leaf.base, kMipLevels, solid ? MipmapStrategy::Solid : MipmapStrategy::DarkCutout, leaf.alphaBias);
+        layers_[leaf.layer] = mips[0];
+        layerMips_[leaf.layer] = std::move(mips);
+        if (uploaded_ > leaf.layer) {  // (a layer still waiting for upload gets the new chain when uploadPending runs)
+            array_.setLayer(static_cast<int>(leaf.layer), layers_[leaf.layer]);
+            array_.setLayerMips(static_cast<int>(leaf.layer), layerMips_[leaf.layer]);
+        }
+    }
 }
 
 void BlockModels::uploadPending() {

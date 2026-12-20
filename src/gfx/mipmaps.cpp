@@ -225,8 +225,11 @@ std::vector<Image> generateMipLevels(Image base, int maxLevel, MipmapStrategy st
         for (std::size_t i = 3; i < base.rgba.size() && !transparent; i += 4) transparent = base.rgba[i] == 0;
         strategy = transparent ? MipmapStrategy::Cutout : MipmapStrategy::Mean;
     }
-    if (strategy == MipmapStrategy::Cutout || strategy == MipmapStrategy::StrictCutout) {
+    if (strategy == MipmapStrategy::Cutout || strategy == MipmapStrategy::StrictCutout || strategy == MipmapStrategy::Solid) {
         solidify(base);
+        if (strategy == MipmapStrategy::Solid) {
+            for (std::size_t i = 3; i < base.rgba.size(); i += 4) base.rgba[i] = 255;  // an opaque leaf block: no alpha test sees a hole
+        }
     } else if (strategy == MipmapStrategy::DarkCutout) {
         fillEmptyAreasWithDarkColor(base);
     }

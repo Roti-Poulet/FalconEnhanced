@@ -90,7 +90,14 @@ void packMesh(Result& result, SectionMesh&& mesh) {
         const bool tagged = faces.size() == quads;
         const bool haveIds = ids.size() == list.size();
         std::array<std::size_t, kFacingGroups> count{};
-        for (std::size_t q = 0; q < quads; ++q) ++count[tagged ? std::min<std::size_t>(faces[q], kFacingGroups - 1) : kFacingGroups - 1];
+        const auto groupOf = [](std::size_t face) {
+            const std::size_t f = std::min<std::size_t>(face, kFacingGroups - 1);
+            for (std::size_t g = 0; g < kFacingGroups; ++g) {
+                if (static_cast<std::size_t>(kFacingGroupFace[g]) == f) return g;
+            }
+            return static_cast<std::size_t>(kFacingGroups - 1);
+        };
+        for (std::size_t q = 0; q < quads; ++q) ++count[tagged ? groupOf(faces[q]) : groupOf(kFacingGroups - 1)];
         std::array<std::size_t, kFacingGroups> next{};
         std::size_t at = 0;
         for (std::size_t g = 0; g < kFacingGroups; ++g) {
@@ -109,9 +116,10 @@ void packMesh(Result& result, SectionMesh&& mesh) {
         sorted.resize(list.size());
         sortedIds.resize(list.size());
         for (std::size_t q = 0; q < quads; ++q) {
-            const std::size_t g = tagged ? std::min<std::size_t>(faces[q], kFacingGroups - 1) : kFacingGroups - 1;
+            const std::size_t g = tagged ? groupOf(faces[q]) : groupOf(kFacingGroups - 1);
             const std::size_t to = next[g]++ * 4;
-            const auto face = static_cast<std::uint8_t>(g < static_cast<std::size_t>(kFaceCount) ? g + 1 : 0);  // (the shader's carried-light lookup)
+            const int tag = kFacingGroupFace[g];
+            const auto face = static_cast<std::uint8_t>(tag < kFaceCount ? tag + 1 : 0);  // (the shader's carried-light lookup)
             for (std::size_t i = 0; i < 4; ++i) {
                 sorted[to + i] = list[q * 4 + i];
                 sorted[to + i].face = face;

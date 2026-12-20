@@ -103,17 +103,34 @@ void SpriteRenderer::init() {
 void SpriteRenderer::begin(const Matrix4f& viewProj, const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const Texture2D& picture,
                            const TextureArray2D* blockPictures, gl::GLuint lightmap, bool fullbright) {
     vertices_.clear();
+    viewProj_ = viewProj;
+    fogColor_ = fogColor;
+    fogRange_ = fogRange;
+    pictureId_ = picture.id();
+    blockPicturesId_ = blockPictures != nullptr ? blockPictures->id() : 0;
+    lightmapId_ = lightmap;
+    fullbright_ = fullbright;
+    applyState();
+}
+
+// (Re)applies the program's uniforms and the three texture units: the batches can be finished after other renderers have
+// drawn (the clouds are, over the deferred sky), and those have left their own textures bound.
+void SpriteRenderer::applyState() {
     shader_.use();
-    gl::UniformMatrix4fv(uViewProj_, 1, 0, viewProj.m.data());
-    gl::Uniform3f(uFogColor_, fogColor[0], fogColor[1], fogColor[2]);
-    gl::Uniform2f(uFogRange_, fogRange[0], fogRange[1]);
-    gl::Uniform1f(uFullbright_, fullbright ? 1.0f : 0.0f);
-    picture.bind(0);
+    gl::UniformMatrix4fv(uViewProj_, 1, 0, viewProj_.m.data());
+    gl::Uniform3f(uFogColor_, fogColor_[0], fogColor_[1], fogColor_[2]);
+    gl::Uniform2f(uFogRange_, fogRange_[0], fogRange_[1]);
+    gl::Uniform1f(uFullbright_, fullbright_ ? 1.0f : 0.0f);
+    gl::ActiveTexture(gl::TEXTURE0);
+    gl::BindTexture(gl::TEXTURE_2D, pictureId_);
     gl::Uniform1i(uPicture_, 0);
-    if (blockPictures != nullptr) blockPictures->bind(1);
+    if (blockPicturesId_ != 0) {
+        gl::ActiveTexture(gl::TEXTURE0 + 1);
+        gl::BindTexture(gl::TEXTURE_2D_ARRAY, blockPicturesId_);
+    }
     gl::Uniform1i(uPictures_, 1);
     gl::ActiveTexture(gl::TEXTURE0 + 2);
-    gl::BindTexture(gl::TEXTURE_2D, lightmap);
+    gl::BindTexture(gl::TEXTURE_2D, lightmapId_);
     gl::ActiveTexture(gl::TEXTURE0);
     gl::Uniform1i(uLightmap_, 2);
 }
@@ -148,12 +165,12 @@ void SpriteRenderer::end(bool writeDepth, SpriteBlend blend) {
     }
     gl::DepthMask(writeDepth ? 1 : 0);
     gl::Disable(gl::CULL_FACE);
-    shader_.use();
+    applyState();
     gl::BindVertexArray(vao_);
     gl::BindBuffer(gl::ARRAY_BUFFER, vbo_);
     const auto bytes = static_cast<gl::GLsizeiptr>(vertices_.size() * sizeof(Vertex));
     if (bytes > capacity_) {  // (the buffer keeps the size of the largest frame it has drawn: a frame of clouds does not grow it again)
-        gl::BufferData(gl::ARRAY_BUFFER, bytes, vertices_.data(), gl::DYNAMIC_DRAW);
+        gl::BufferData(gl::ARRAY_BUFFER, bytes, vertices_.data(), gl::STREAM_DRAW);
         capacity_ = bytes;
     } else {
         gl::BufferSubData(gl::ARRAY_BUFFER, 0, bytes, vertices_.data());

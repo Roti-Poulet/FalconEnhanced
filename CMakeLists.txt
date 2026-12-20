@@ -355,8 +355,9 @@ if(FALCON_VULKAN)
     target_link_libraries(falcon_base PRIVATE Vulkan::Headers)
 endif()
 if(FALCON_HAS_D3D11 AND WIN32)
-    # The Direct3D 11 renderer (src/d3d11/): the OpenGL call table implemented on D3D11 with HLSL twins of the shaders. d3dcompiler is loaded by hand
-    # (d3dcompiler_47.dll, 43 as a fallback), so nothing is linked against a specific compiler DLL.
+    # The Direct3D 11 renderer (src/d3d11/): the OpenGL call table implemented on D3D11 with HLSL twins of the shaders. Every Direct3D
+    # DLL is loaded by hand (d3d11, d3d12, dxgi, d3dcompiler_47/43): nothing is linked against them, so the executable still starts on
+    # Windows versions that do not have Direct3D 12 or D3D11On12 (Windows 7 and 8.1), where only OpenGL and Direct3D 9 can run.
     target_sources(falcon_base PRIVATE
         src/d3d11/d3d11_backend.cpp
         src/d3d11/d3d12_backend.cpp
@@ -368,7 +369,7 @@ if(FALCON_HAS_D3D11 AND WIN32)
         src/d3d11/d3d11_shaders.cpp
     )
     target_compile_definitions(falcon_base PUBLIC FALCON_HAS_D3D11=1 FALCON_HAS_D3D12=1)
-    target_link_libraries(falcon_base PRIVATE d3d11 d3d12 dxgi dxguid)
+    target_link_libraries(falcon_base PRIVATE dxguid)
 endif()
 if(WIN32 AND FALCON_HAS_D3D9)
     target_sources(falcon_base PRIVATE

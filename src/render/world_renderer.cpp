@@ -65,20 +65,25 @@ layout(location = 0) in vec4 aPos;    // x, y, z inside the section (1/1024 bloc
 layout(location = 1) in vec2 aUv;     // 1/1024 of a texture repeat
 layout(location = 2) in vec4 aColor;  // tint colour, and the shade of the face's direction
 layout(location = 3) in vec4 aLight;  // sky light, block light (0..1: the level / 15), the face's direction (1 + the Face number; 0: not known)
-layout(location = 4) in vec3 aSectionOffset;  // when drawing many sections in one call: where the section's corner is (one per command)
+layout(location = 4) in vec4 aSectionOffset;  // when drawing many sections in one call: the section's corner (one per command) and its fade
+layout(location = 5) in float aSectionAlphaCut;  // ... and its alpha-test threshold (one per command)
 uniform mat4 uViewProj;
 uniform vec3 uOffset;                 // where the section's corner is, relative to the camera (one section per call)
 uniform float uInstanced;             // 1: the corner comes from aSectionOffset
+uniform float uFade;                  // 1: the section is drawn as it is; less while it fades in (one section per call)
+uniform float uAlphaCut;              // the alpha-test threshold (one section per call)
 out vec2 vUv;
 flat out float vLayer;
 flat out float vFace;
+flat out float vAlphaCut;
+out float vFade;
 out vec3 vTint;    // the tint colour times the shade of the face's direction (and of its ambient occlusion)
 out vec2 vLight;   // sky light, block light: interpolated as levels, turned into a colour per pixel (as the game's light map is)
 out vec3 vPos;     // where this is, relative to the camera
 out float vDist;
 void main() {
     vFace = floor(aLight.z * 255.0 + 0.5);
-    vec3 p = aPos.xyz * (1.0 / 1024.0) + (uInstanced > 0.5 ? aSectionOffset : uOffset);
+    vec3 p = aPos.xyz * (1.0 / 1024.0) + (uInstanced > 0.5 ? aSectionOffset.xyz : uOffset);
     gl_Position = uViewProj * vec4(p, 1.0);
     vUv = aUv * (1.0 / 1024.0);
     vLayer = aPos.w;
@@ -86,6 +91,8 @@ void main() {
     vLight = aLight.xy;
     vPos = p;
     vDist = length(p);
+    vFade = uInstanced > 0.5 ? aSectionOffset.w : uFade;
+    vAlphaCut = uInstanced > 0.5 ? aSectionAlphaCut : uAlphaCut;
 }
 )";
 
@@ -93,6 +100,8 @@ constexpr char kWorldFragmentBody[] = R"(// vk: world.frag
 in vec2 vUv;
 flat in float vLayer;
 flat in float vFace;
+flat in float vAlphaCut;
+in float vFade;
 in vec3 vTint;
 in vec2 vLight;
 in vec3 vPos;
@@ -101,9 +110,9 @@ uniform sampler2DArray uTex;
 uniform vec3 uFogColor;
 uniform vec2 uFogRange;               // the render distance's fog: start, end (distance from the camera)
 uniform vec2 uEnvFog;                 // the fog of the medium the eyes are in (water): start, end; far away when there is none
-uniform float uAlphaCut;
+uniform float uAlphaCut;              // the alpha-test threshold (without multi-draw)
 uniform float uGamma;                 // the Brightness option, 0..1
-uniform float uFade;                  // 1: the section is drawn as it is; less while it fades in (the Chunk Fade option), blended over the world
+uniform float uFade;                  // 1: the section is drawn as it is; less while it fades in (without multi-draw)
 // The light the player carries (a torch in the hand): the light level of every block of a 32 x 32 x 32 volume around them, flooded
 // round walls like the block light is. uHeldOrigin is the volume's corner relative to the camera; uHeldOn is 0 with nothing held.
 uniform sampler3D uHeldLight;
@@ -145,7 +154,7 @@ out vec4 frag;
 void main() {
     vec4 c = texture(uTex, vec3(vUv, vLayer));
 #ifndef NO_ALPHA_TEST
-    if (c.a < uAlphaCut) discard;
+    if (c.a < vAlphaCut) discard;
 #endif
     float blockLight = vLight.y;
     if (uHeldOn > 0.5) {
@@ -160,8 +169,9 @@ void main() {
         blockLight = max(blockLight, texture(uHeldLight, (vPos + n * 0.5 - uHeldOrigin) * (1.0 / 32.0)).r);
     }
     // The game's fog is the larger of the render distance's and the medium's (water's: it starts at the eyes and ends 24 to 96 blocks on).
-    float fog = max(clamp((vDist - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0), clamp((vDist - uEnvFog.x) / (uEnvFog.y - uEnvFog.x), 0.0, 1.0));
-    frag = vec4(mix(c.rgb * (vTint * lightColor(vLight.x, blockLight)), uFogColor, fog), c.a * uFade);
+    // (each range is (start, 1 / (end - start)), so a fragment needs two multiplies, not two divisions)
+    float fog = max(clamp((vDist - uFogRange.x) * uFogRange.y, 0.0, 1.0), clamp((vDist - uEnvFog.x) * uEnvFog.y, 0.0, 1.0));
+    frag = vec4(mix(c.rgb * (vTint * lightColor(vLight.x, blockLight)), uFogColor, fog), c.a * vFade);
 }
 )";
 
@@ -433,7 +443,13 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
             cloudMapHeight_ = image->height;
             cloudCells_.resize(static_cast<std::size_t>(image->width) * static_cast<std::size_t>(image->height));
             for (int y = 0; y < image->height; ++y) {
-                for (int x = 0; x < image->width; ++x) cloudCells_[static_cast<std::size_t>(y) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>(x)] = image->alphaAt(x, y) >= 10 ? 1 : 0;
+                for (int x = 0; x < image->width; ++x) {
+                    // The cloud picture is 1-bit greyscale (white cloud, black clear): its cloud mask is the pixel's
+                    // brightness (alpha is opaque everywhere), unlike the old RGBA picture whose alpha was the mask.
+                    const unsigned char* pixel = image->rgba.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>(x)) * 4;
+                    const unsigned value = pixel[3] == 255 ? static_cast<unsigned>(std::max({pixel[0], pixel[1], pixel[2]})) : static_cast<unsigned>(pixel[3]);
+                    cloudCells_[static_cast<std::size_t>(y) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>(x)] = value >= 10 ? 1 : 0;
+                }
             }
             Image white;
             white.width = 1;
@@ -656,11 +672,15 @@ void WorldRenderer::setupArenaVao() {
             gl::VertexAttribPointer(7, 1, gl::UNSIGNED_SHORT, 0, static_cast<gl::GLsizei>(sizeof(std::uint16_t)), nullptr);
         }
         if (instanced) {
-            // The section's place, one per command (its base instance picks it): a three-float attribute that advances per instance.
+            // The section's place and its fade, one per command (its base instance picks it): a four-float attribute that
+            // advances per instance; and its alpha-test threshold, one float at the same stride.
             gl::BindBuffer(gl::ARRAY_BUFFER, offsetBuffer_);
             gl::EnableVertexAttribArray(4);
-            gl::VertexAttribPointer(4, 3, gl::FLOAT, 0, 3 * sizeof(float), nullptr);
+            gl::VertexAttribPointer(4, 4, gl::FLOAT, 0, 5 * sizeof(float), nullptr);
             gl::VertexAttribDivisor(4, 1);
+            gl::EnableVertexAttribArray(5);
+            gl::VertexAttribPointer(5, 1, gl::FLOAT, 0, 5 * sizeof(float), reinterpret_cast<const void*>(4 * sizeof(float)));
+            gl::VertexAttribDivisor(5, 1);
         }
         gl::BindVertexArray(0);
     };
@@ -961,6 +981,7 @@ void WorldRenderer::setSmoothLighting(bool on) {
 void WorldRenderer::setCutoutLeaves(bool on) {
     if (on == cutoutLeaves_) return;
     cutoutLeaves_ = on;
+    models_.setSolidLeaves(!on);  // solid leaves use the opaque leaf pictures (holes filled), not the dark see-through ones
     remeshAll();
 }
 
@@ -1207,8 +1228,12 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     s.translucentVertices = result.translucentVertices;
     s.opaqueGroups = result.opaqueGroups;
     s.cutoutGroups = result.cutoutGroups;
-    meshBytes_ += result.vertices.size() * sizeof(MeshVertex);
-    quadsTotal_ += result.vertices.size() / 4;
+    s.visibleOpaqueVertices = s.opaqueVertices;
+    s.visibleCutoutVertices = s.cutoutVertices;
+    s.facingMask = 0xFFFFFFFFu;
+    s.cpuVerts = std::move(result.vertices);
+    meshBytes_ += static_cast<std::size_t>(verts) * sizeof(MeshVertex);
+    quadsTotal_ += verts / 4;
 }
 
 void WorldRenderer::setLodStore(const std::filesystem::path& worldDirectory) {
@@ -1300,13 +1325,21 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         if (dx * dx + dz * dz <= stream * stream || inZoom(r.pos, true)) {
             lodFill_.erase(r.pos);
             acceptChunk(r.pos, std::move(r.chunk), std::move(r.summary));
-        } else if (lodFill_.erase(r.pos) > 0 && r.summary && lod_ != nullptr) {            // Made for the LODs only: its pictures are resolved (a worker must not touch BlockModels) and the summary goes
-            // straight to the LOD store, which keeps it and trims it by distance. The chunk itself is dropped here, and the
-            // summary is also written to the world's LOD folder, so this chunk is never generated for the LODs again.
-            ++fillDone;
-            resolveLodLayers(*r.summary, models_);
-            lodStore_.write(r.pos, r.summary);  // (before the move: the store keeps the newest copy of the same bytes)
-            lod_->submitRealChunk(r.pos, std::shared_ptr<const worldgen::LodChunkSummary>(std::move(r.summary)));
+        } else if (lodFill_.erase(r.pos) > 0) {  // (made for the LODs only)
+            if (r.summary && lod_ != nullptr) {
+                // Its pictures are resolved (a worker must not touch BlockModels) and the summary goes straight to the LOD store,
+                // which keeps it and trims it by distance. The chunk itself is dropped here, and the summary is also written to
+                // the world's LOD folder, so this chunk is never generated for the LODs again.
+                ++fillDone;
+                resolveLodLayers(*r.summary, models_);
+                lodStore_.write(r.pos, r.summary);  // (before the move: the store keeps the newest copy of the same bytes)
+                lod_->submitRealChunk(r.pos, std::shared_ptr<const worldgen::LodChunkSummary>(std::move(r.summary)));
+            } else if (pipeline_) {
+                // (No summary: the LODs were turned off or to Low while it was being made, or the fill's whole job had no use for
+                // it.) Forget the proto-chunk, and the result still counts as done so the fill's log cannot stay stuck on it.
+                ++fillDone;
+                pipeline_->forget(r.pos);
+            }
         } else if (pipeline_) {
             // Out of reach now: the chunk goes, and the pipeline may build it again if the player comes back (its terrain and
             // the passes around it are probably still in the window, so that costs a handful of blocks, not a chunk).
@@ -1423,7 +1456,9 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     // would be 7,200 proto-chunks of 100 MB and more.
     {
         const int fillRadius = lodFillRadius_.load();
-        if (fillRadius > 0 && lod_ != nullptr && lodSettings_.enabled && !remote_) {
+        // (At the Low strength no tile reads real columns (LodRenderer::snapshotReal wants the finest cell to be one block), so the
+        // fill would generate chunks that nothing keeps: it is off until the strength is Medium or Full, like the summaries.)
+        if (fillRadius > 0 && lod_ != nullptr && lodSettings_.enabled && lodRealWanted_.load() && !remote_) {
             const int generateRadius = streamRadius(renderDistance);
             // A tile needs a window of its own, so the fill only tiles when the game's model is available; without the feature
             // table a chunk is made on its own, the old way (requestChunk's `forTheLods`).

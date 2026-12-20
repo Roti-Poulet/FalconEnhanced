@@ -69,6 +69,7 @@ struct RenderStats {
     int sectionsDrawn = 0;      // ... that passed culling this frame
     std::size_t quadsDrawn = 0;
     std::size_t quadsTotal = 0;
+    std::size_t quadsOpaque = 0, quadsCutout = 0, quadsTranslucent = 0;  // of quadsDrawn
     std::size_t meshBytes = 0;   // vertex data on the GPU
     std::size_t levelBytes = 0;  // block data in RAM
     std::size_t cachedChunks = 0;  // chunks that left the loaded area and are kept as small compressed copies
@@ -246,9 +247,14 @@ public:
     void reloadChunks() { remeshAll(); }  // F3 + A: every section is built again
     // The Leaves video option: true draws leaves see-through (Cutout), false solid (Opaque). Re-meshes the world on a change.
     void setCutoutLeaves(bool on);
-    // Which graphics API this renderer draws with: the discard-free and depth-only variants of the world shader (the opaque
-    // and cutout passes' early-Z work) exist on OpenGL only, since Vulkan's twins are precompiled without them.
-    void setGraphicsApi(GraphicsApi api) { glApi_ = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31; }  // (the driver compiles the variants on both OpenGL paths)
+    // Which graphics API this renderer draws with: the discard-free variants of the world shader (the opaque pass's early-Z work)
+    // are built on the APIs whose shader translators know the NO_ALPHA_TEST variant (OpenGL, Direct3D 11/12), not on Vulkan
+    // (whose twins are precompiled without it) or Direct3D 9 (its separate variants do not pick up the right uniforms). Direct3D 9
+    // also has no multi-draw: one section is drawn at a time, with opaque and cutout combined (see the one-section path).
+    void setGraphicsApi(GraphicsApi api) {
+        glApi_ = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31 || api == GraphicsApi::Direct3D11 || api == GraphicsApi::Direct3D12;
+        combineOpaqueCutout_ = api == GraphicsApi::Direct3D9;
+    }
     // The world's edits: every block changed through setBlock() is recorded in them, and every chunk made (again) has its edits put back before it is
     // used. Set once, before the first update().
     void setEdits(std::shared_ptr<WorldEdits> edits) { edits_ = std::move(edits); }
@@ -379,7 +385,13 @@ private:
         int translucentVertices = 0;
         // How many vertices of the opaque and of the cutout part face each way (east, west, up, down, south, north, other): the parts are
         // stored in that order, so the draw can skip the directions that turn away from the camera.
-        std::array<int, kFacingGroups> opaqueGroups{}, cutoutGroups{};
+        std::array<int, kFacingGroups> opaqueGroups{}, cutoutGroups{};  // in the canonical (mesh) group order
+        // With multi-draw the section's vertices are put in the order of the groups that face the camera first, so one command
+        // draws the opaque part and one the cutout part (the hidden groups sit behind them in the same buffer). The CPU copy
+        // is kept in the canonical order to reorder again when the camera crosses one of the section's planes.
+        std::vector<MeshVertex> cpuVerts;
+        int visibleOpaqueVertices = 0, visibleCutoutVertices = 0;
+        unsigned facingMask = 0xFFFFFFFFu;
         // The Chunk Fade option: a section that has just been built is drawn blended, from nothing (fade 0) to itself (1) over that many seconds.
         bool fadeSeen = false;    // it has been through a frame since it was built
         float fade = 1.0f;
@@ -468,6 +480,7 @@ private:
     ShaderProgram worldSolid_;
     bool solidReady_ = false;
     bool glApi_ = true;  // the graphics API this renderer draws with (setGraphicsApi): the variants above need OpenGL
+    bool combineOpaqueCutout_ = false;  // (Direct3D 9: one alpha-tested draw per section for the solid and cutout blocks together)
     ShaderProgram sky_;
     ShaderProgram lines_;
     ShaderProgram cracks_;
@@ -509,6 +522,17 @@ private:
     Texture2D cloudPlain_;
     std::vector<unsigned char> cloudCells_;
     int cloudMapWidth_ = 0, cloudMapHeight_ = 0;
+    // The cloud cells that have a face to draw around the camera's cloud cell: rebuilt only when the camera's cell or one of
+    // the options that shape the faces changes, not every frame.
+    struct CloudCell {
+        std::int16_t rx, rz;
+        std::uint8_t faces;  // bit d: face d (0 down, 1 up, 2 north, 3 south, 4 west, 5 east) is drawn
+        std::uint8_t extra;  // a face of the cell the camera is in, drawn a second time (as CloudRenderer.draw does)
+    };
+    std::vector<CloudCell> cloudCache_;
+    const unsigned char* cloudCacheSource_ = nullptr;
+    int cloudCacheW_ = 0, cloudCacheH_ = 0, cloudCacheBaseX_ = 0, cloudCacheBaseZ_ = 0, cloudCacheRadius_ = -1;
+    bool cloudCacheThick_ = false, cloudCacheBelow_ = false, cloudCacheAbove_ = false;
     Texture2D rainTexture_;
     Texture2D snowTexture_;  // (a biome under the snow line gets the flakes)
     std::vector<std::array<float, 3>> rainQuads_;  // (where each drop is this frame: x, y, z of its top)

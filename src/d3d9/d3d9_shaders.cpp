@@ -419,8 +419,8 @@ float4 main(float2 vUv : TEXCOORD0, float vLayer : TEXCOORD1, float vFace : TEXC
         if (dot(n, vPos) > 0.0) n = -n;
         blockLight = max(blockLight, tex3D(uHeldLight, (vPos + n * 0.5 - uHeldOrigin) * (1.0 / 32.0)).r);
     }
-    float fog = max(clamp((vDist - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0),
-                    clamp((vDist - uEnvFog.x) / (uEnvFog.y - uEnvFog.x), 0.0, 1.0));
+    float fog = max(clamp((vDist - uFogRange.x) * uFogRange.y, 0.0, 1.0),
+                    clamp((vDist - uEnvFog.x) * uEnvFog.y, 0.0, 1.0));
     return float4(lerp(c.rgb * (vTint * lightColor(vLight.x, blockLight)), uFogColor, fog), c.a * uFade);
 }
 )HLSL";

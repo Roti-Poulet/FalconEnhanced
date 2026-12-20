@@ -18,6 +18,8 @@ enum class MipmapStrategy : unsigned char {
     StrictCutout,  // like Cutout, with the alpha test at 0.3
     DarkCutout,    // like Cutout, but a transparent texel counts as black in the average and starts out dark: the far leaves of a tree
                    // are darker than their near ones, and keep their holes
+    Solid,         // opaque leaves ("See-Through Leaves" off): the holes take the colour of the nearest leaf texel and the picture is
+                   // made fully opaque, so the leaf blocks draw solid and stay green into the fog (no dark powdery holes)
 };
 
 // "mean", "cutout", "strict_cutout", "dark_cutout" (anything else: Auto).
