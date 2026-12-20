@@ -1358,9 +1358,13 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 if (index == 0xFF || !r.ok) break;
                 const int serializer = r.varint();
                 if (who != nullptr && who->textDisplay) {  // Display and TextDisplay: the transform, the text and how it is drawn
-                    if (serializer == 1 && index == 10) {  // Display.posRotInterpolationDuration: the ticks a move of it is spread over
+                    if (serializer == 1 && index == 8) {  // Display.posRotInterpolationDuration: the ticks a move of it is spread over
                         const int value = r.varint();
                         if (r.ok) who->displayPosRotDuration = value;
+                        continue;
+                    }
+                    if (serializer == 1 && index == 10) {  // Display transformation interpolation duration (the ease is not replayed here)
+                        r.varint();
                         continue;
                     }
                     if (serializer == 5 && index == 23) {
@@ -1380,6 +1384,26 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                     if (serializer == 39 && (index == 11 || index == 12)) {
                         const float x = r.f32(), y = r.f32(), z = r.f32();
                         if (r.ok) (index == 11 ? who->dispTranslation : who->dispScale) = {x, y, z};
+                        continue;
+                    }
+                    if (serializer == 40 && (index == 13 || index == 14)) {  // Display right_rotation (13) and left_rotation (14)
+                        const float x = r.f32(), y = r.f32(), z = r.f32(), w = r.f32();
+                        if (r.ok) (index == 13 ? who->dispRightRotation : who->dispLeftRotation) = {x, y, z, w};
+                        continue;
+                    }
+                    if (serializer == 0 && index == 15) {  // Display billboard constraints
+                        const int value = r.u8();
+                        if (r.ok) who->dispBillboard = std::clamp(value, 0, 3);
+                        continue;
+                    }
+                    if (serializer == 1 && index == 16) {  // Display brightness override
+                        const int value = r.varint();
+                        if (r.ok) who->dispBrightness = value;
+                        continue;
+                    }
+                    if (serializer == 3 && index == 17) {  // Display view_range
+                        const float value = r.f32();
+                        if (r.ok) who->dispViewRange = value;
                         continue;
                     }
                 }

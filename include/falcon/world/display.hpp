@@ -38,6 +38,9 @@ struct DisplayTransformation {
 // world's vertical axis only; Horizontal tilts about the horizontal axis only; Center faces the camera both ways (the hologram look).
 enum class Billboard : std::uint8_t { Fixed, Vertical, Horizontal, Center };
 
+// Display.TextDisplay alignment: where a line sits in the block of text (the text display's flags bits 8 and 16; the default is Center).
+enum class TextAlign : std::uint8_t { Center, Left, Right };
+
 // Display.ItemDisplayContext: how an item display holds what it shows, which picks the model's "display" transform for that context
 // (ItemTransform). Fixed (the default of the game's ItemDisplay) stands it up as if in a frame; Ground lies it flat; Head wears it; Gui faces it
 // at the viewer of a menu.
@@ -80,6 +83,7 @@ struct Display {
     int id = 0;                        // given by Displays::spawn (the game's entity id in a server's world; here a number of our own)
     double x = 0.0, y = 0.0, z = 0.0;  // where it stands (the middle of its own box, as Display.position is)
     double xo = 0.0, yo = 0.0, zo = 0.0;  // where it was a tick ago, so a frame between ticks draws it where it is going
+    float yaw = 0.0f, pitch = 0.0f;  // its own rotation, which the Fixed, Vertical and Horizontal billboards turn from (Display.getYRot/getXRot)
 
     // Display's own transformation, where it is now and where it is going: Display.InterpolationHandler eases the last update over the ticks
     // the update asked for, so a moving display slides instead of stepping.
@@ -104,6 +108,7 @@ struct Display {
     bool seeThrough = false;                  // drawn through blocks (no depth test)
     bool shadow = false;                      // the drop shadow behind every glyph
     Billboard billboard = Billboard::Fixed;
+    TextAlign align = TextAlign::Center;      // where a line sits in the block of text
 
     // The generic entity a mod spawns (DisplayKind::Mod): a model (an item of `stack`, the block `block`, or nothing), a scale and a yaw of its
     // own, plus a per-tick callback. The callback belongs to the mod: the display list calls it once a game tick and the mod is the one that
@@ -167,10 +172,10 @@ private:
 // Whether a quaternion is all zeros, which is not a rotation at all (the game's data defaults to it and the renderer reads it as "none").
 [[nodiscard]] inline bool quatEmpty(const Quat& q) { return q.x == 0.0f && q.y == 0.0f && q.z == 0.0f && q.w == 0.0f; }
 
-// The rotation that turns a text display's plane (its local +Z) towards the viewer at `toEye`, as `mode` says: nothing for Fixed, about the
-// vertical axis for Vertical, about the horizontal one for Horizontal, both for Center. `toEye` points from the display to the camera.
-// (TextDisplayRenderer multiplies the camera's orientation onto the pose the display's transformation has built; this is the same turn, built
-// from where the camera is rather than from its yaw and pitch, so no convention of the game's angles has to be guessed.)
-[[nodiscard]] Matrix4f billboardMatrix(Billboard mode, const std::array<double, 3>& toEye);
+// DisplayRenderer.calculateOrientation, the turn a display's pose gets before its transformation: Fixed turns by the display's own yaw and
+// pitch; Horizontal follows the camera's pitch about the horizontal axis from the display's own yaw; Vertical follows the camera's yaw about
+// the vertical axis from the display's own pitch; Center follows both (the hologram look, parallel to the screen). Angles in degrees, in the
+// game's convention (yaw 0 south, pitch positive down), and the result is rotationYXZ (R_y * R_x).
+[[nodiscard]] Matrix4f billboardMatrix(Billboard mode, float entityYaw, float entityPitch, float cameraYaw, float cameraPitch);
 
 }  // namespace falcon

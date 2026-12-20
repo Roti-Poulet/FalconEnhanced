@@ -5,39 +5,14 @@
 
 namespace falcon {
 namespace {
+constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
+}
+namespace {
 
 Quat normalized(const Quat& q) {
     const float length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
     if (!(length > 1.0e-6f)) return Quat{};  // (nothing to turn by: the identity)
     return Quat{q.x / length, q.y / length, q.z / length, q.w / length};
-}
-
-std::array<double, 3> cross(const std::array<double, 3>& a, const std::array<double, 3>& b) {
-    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-}
-
-std::array<double, 3> normalized(const std::array<double, 3>& v) {
-    const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    if (!(length > 1.0e-9)) return {0.0, 0.0, 0.0};
-    return {v[0] / length, v[1] / length, v[2] / length};
-}
-
-// A basis whose third column is `forward` (the way the text's plane faces), the other two square to it.
-Matrix4f basisMatrix(const std::array<double, 3>& forward, const std::array<double, 3>& worldUp) {
-    const std::array<double, 3> right = normalized(cross(worldUp, forward));
-    if (right[0] == 0.0 && right[1] == 0.0 && right[2] == 0.0) return Matrix4f::identity();  // (looking straight along the up axis)
-    const std::array<double, 3> up = cross(forward, right);  // (already unit: both are)
-    Matrix4f m = Matrix4f::identity();
-    m.m[0] = static_cast<float>(right[0]);
-    m.m[1] = static_cast<float>(right[1]);
-    m.m[2] = static_cast<float>(right[2]);
-    m.m[4] = static_cast<float>(up[0]);
-    m.m[5] = static_cast<float>(up[1]);
-    m.m[6] = static_cast<float>(up[2]);
-    m.m[8] = static_cast<float>(forward[0]);
-    m.m[9] = static_cast<float>(forward[1]);
-    m.m[10] = static_cast<float>(forward[2]);
-    return m;
 }
 
 }  // namespace
@@ -133,17 +108,51 @@ DisplayTransformation interpolate(const DisplayTransformation& a, const DisplayT
     return out;
 }
 
-// TextDisplayRenderer's billboard: the pose the display's transformation built is turned so that the text's own plane (+Z) looks at the camera.
-// Fixed leaves it alone; Vertical takes the vertical part of that direction (the text stays upright and only turns about Y); Horizontal takes the
-// other two; Center takes the whole of it.
-Matrix4f billboardMatrix(Billboard mode, const std::array<double, 3>& toEye) {
-    if (mode == Billboard::Fixed) return Matrix4f::identity();
-    std::array<double, 3> dir = toEye;
-    if (mode == Billboard::Vertical) dir[1] = 0.0;
-    if (mode == Billboard::Horizontal) dir[0] = 0.0;
-    dir = normalized(dir);
-    if (dir[0] == 0.0 && dir[1] == 0.0 && dir[2] == 0.0) return Matrix4f::identity();
-    return basisMatrix(dir, {0.0, 1.0, 0.0});
+Matrix4f rotationY(float degrees) {
+    const float c = static_cast<float>(std::cos(static_cast<double>(degrees) * kDegreesToRadians));
+    const float s = static_cast<float>(std::sin(static_cast<double>(degrees) * kDegreesToRadians));
+    Matrix4f m = Matrix4f::identity();
+    m.m[0] = c;
+    m.m[2] = -s;
+    m.m[8] = s;
+    m.m[10] = c;
+    return m;
+}
+
+Matrix4f rotationX(float degrees) {
+    const float c = static_cast<float>(std::cos(static_cast<double>(degrees) * kDegreesToRadians));
+    const float s = static_cast<float>(std::sin(static_cast<double>(degrees) * kDegreesToRadians));
+    Matrix4f m = Matrix4f::identity();
+    m.m[5] = c;
+    m.m[6] = s;
+    m.m[9] = -s;
+    m.m[10] = c;
+    return m;
+}
+
+// DisplayRenderer.calculateOrientation (and its transformYRot / transformXRot helpers): the turn before a display's transformation. Rotation about
+// Y then X is JOML's rotationYXZ.
+Matrix4f billboardMatrix(Billboard mode, float entityYaw, float entityPitch, float cameraYaw, float cameraPitch) {
+    float yawDegrees = 0.0f, pitchDegrees = 0.0f;
+    switch (mode) {
+        case Billboard::Fixed:  // the display's own rotation
+            yawDegrees = -entityYaw;
+            pitchDegrees = entityPitch;
+            break;
+        case Billboard::Horizontal:  // the display's yaw, the camera's pitch (transformXRot negates it)
+            yawDegrees = -entityYaw;
+            pitchDegrees = -cameraPitch;
+            break;
+        case Billboard::Vertical:  // the camera's yaw (transformYRot subtracts 180), the display's pitch
+            yawDegrees = 180.0f - cameraYaw;
+            pitchDegrees = entityPitch;
+            break;
+        case Billboard::Center:  // both: the camera's own screen plane
+            yawDegrees = 180.0f - cameraYaw;
+            pitchDegrees = -cameraPitch;
+            break;
+    }
+    return rotationY(yawDegrees) * rotationX(pitchDegrees);
 }
 
 Display& Displays::spawn(Display display) {

@@ -80,18 +80,21 @@ void testDisplays() {
     const auto quarter = apply(quaternionMatrix(interpolate(a, b, 0.25f).leftRotation), 1.0f, 0.0f, 0.0f);
     LCHECK(quarter[2] > 0.0f && quarter[2] < 0.2f);
 
-    // A text display's billboard: Fixed is no turn at all; Center makes the text's own +Z look at the camera; Vertical takes the horizontal part
-    // of that direction (the text stays upright); Horizontal the other two (it tips, but never turns about the vertical axis).
-    LCHECK(near(apply(billboardMatrix(Billboard::Fixed, {3.0, 4.0, 5.0}), 0.0f, 0.0f, 1.0f), {0.0f, 0.0f, 1.0f}));
-    LCHECK(near(apply(billboardMatrix(Billboard::Center, {0.0, 0.0, 5.0}), 0.0f, 0.0f, 1.0f), {0.0f, 0.0f, 1.0f}));
-    LCHECK(near(apply(billboardMatrix(Billboard::Center, {5.0, 0.0, 0.0}), 0.0f, 0.0f, 1.0f), {1.0f, 0.0f, 0.0f}));
-    LCHECK(near(apply(billboardMatrix(Billboard::Vertical, {3.0, 4.0, 4.0}), 0.0f, 0.0f, 1.0f), {0.6f, 0.0f, 0.8f}));
-    LCHECK(near(apply(billboardMatrix(Billboard::Horizontal, {5.0, 3.0, 4.0}), 0.0f, 0.0f, 1.0f), {0.0f, 0.6f, 0.8f}));
-    // The text's right is square to the way it faces and to the world's up, so the glyphs never come out mirrored.
-    const std::array<float, 3> right = apply(billboardMatrix(Billboard::Vertical, {-4.0, 0.0, 3.0}), 1.0f, 0.0f, 0.0f);
-    LCHECK(near(right, {0.6f, 0.0f, 0.8f}));
-    // Straight up or straight down there is no vertical part to turn to: Vertical leaves the text as it was.
-    LCHECK(near(apply(billboardMatrix(Billboard::Vertical, {0.0, 7.0, 0.0}), 0.0f, 0.0f, 1.0f), {0.0f, 0.0f, 1.0f}));
+    // DisplayRenderer.calculateOrientation: the billboard turn (rotationYXZ) by the entity's and the camera's yaw and pitch.
+    // Fixed with no entity rotation is the identity.
+    LCHECK(near(apply(billboardMatrix(Billboard::Fixed, 0.0f, 0.0f, 25.0f, 40.0f), 0.0f, 0.0f, 1.0f), {0.0f, 0.0f, 1.0f}));
+    // Fixed turns by the entity's own yaw and pitch: yaw 90 (west) turns +Z to -X; pitch 30 tips it.
+    LCHECK(near(apply(billboardMatrix(Billboard::Fixed, 90.0f, 0.0f, 0.0f, 0.0f), 0.0f, 0.0f, 1.0f), {-1.0f, 0.0f, 0.0f}));
+    LCHECK(near(apply(billboardMatrix(Billboard::Fixed, 0.0f, 30.0f, 0.0f, 0.0f), 0.0f, 1.0f, 0.0f), {0.0f, 0.8660254f, 0.5f}));
+    // Center is parallel to the screen: the camera's yaw and pitch (no entity rotation matters).
+    LCHECK(near(apply(billboardMatrix(Billboard::Center, 33.0f, 12.0f, 0.0f, 0.0f), 0.0f, 0.0f, 1.0f), {0.0f, 0.0f, -1.0f}));
+    LCHECK(near(apply(billboardMatrix(Billboard::Center, 0.0f, 0.0f, 90.0f, 0.0f), 0.0f, 0.0f, 1.0f), {1.0f, 0.0f, 0.0f}));
+    LCHECK(near(apply(billboardMatrix(Billboard::Center, 0.0f, 0.0f, 0.0f, 90.0f), 0.0f, 1.0f, 0.0f), {0.0f, 0.0f, 1.0f}));
+    // Vertical follows the camera's yaw only (the text stays upright); Horizontal follows its pitch from the entity's yaw.
+    LCHECK(near(apply(billboardMatrix(Billboard::Vertical, 0.0f, 0.0f, 90.0f, 0.0f), 0.0f, 0.0f, 1.0f), {1.0f, 0.0f, 0.0f}));
+    LCHECK(near(apply(billboardMatrix(Billboard::Vertical, 0.0f, 0.0f, 0.0f, 30.0f), 0.0f, 1.0f, 0.0f), {0.0f, 1.0f, 0.0f}));
+    LCHECK(near(apply(billboardMatrix(Billboard::Horizontal, 0.0f, 0.0f, 0.0f, 30.0f), 0.0f, 0.0f, 1.0f), {0.0f, 0.5f, 0.8660254f}));
+    LCHECK(near(apply(billboardMatrix(Billboard::Horizontal, 90.0f, 0.0f, 0.0f, 0.0f), 1.0f, 0.0f, 0.0f), {0.0f, 0.0f, 1.0f}));
 
     // ---- the list ----
     Displays displays;

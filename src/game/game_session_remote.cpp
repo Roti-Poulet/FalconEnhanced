@@ -1442,50 +1442,6 @@ void GameSession::drawNameTags(GuiGraphics& g, int guiWidth, int guiHeight, cons
         drawStyled(g, name, static_cast<float>(-width / 2), 0.0f, 0xFFFFFF, false);
         g.popPose();
     }
-    // A server's holograms (TextDisplay): its lines of text at the entity, a font pixel being 0.025 of a block times the entity's scale, each line on a
-    // box of the background colour it was set to; the billboard it is drawn with faces the camera, which is what drawing it in the screen plane does.
-    for (const auto& [id, p] : remote_->players()) {
-        if (!p.textDisplay || p.displayText.empty()) continue;
-        const double px = p.xo + (p.x - p.xo) * partialTick_, py = p.yo + (p.y - p.yo) * partialTick_ + p.dispTranslation[1], pz = p.zo + (p.z - p.zo) * partialTick_;
-        const double dx = px - cam.x, dy = py - cam.y, dz = pz - cam.z;
-        if (dx * dx + dy * dy + dz * dz > 128.0 * 128.0) continue;
-        float sx, sy, w;
-        if (!project(px, py, pz, sx, sy, w)) continue;
-        const double yawRad = static_cast<double>(cam.look.yaw) * 0.017453292519943295;
-        float rx, ry, rw;
-        if (!project(px - std::cos(yawRad) * 0.025, py, pz - std::sin(yawRad) * 0.025, rx, ry, rw)) continue;
-        const float scale = std::abs(rx - sx) * std::max(0.01f, p.dispScale[0]);
-        if (scale < 0.02f) continue;
-        std::vector<StyledText> lines(1);
-        for (const TextSpan& span : p.displayText) {
-            std::size_t from = 0;
-            while (true) {
-                const std::size_t nl = span.text.find('\n', from);
-                TextSpan part = span;
-                part.text = span.text.substr(from, nl == std::string::npos ? std::string::npos : nl - from);
-                if (!part.text.empty()) lines.back().push_back(std::move(part));
-                if (nl == std::string::npos) break;
-                lines.emplace_back();
-                from = nl + 1;
-            }
-        }
-        while (!lines.empty() && lines.back().empty()) lines.pop_back();
-        if (lines.empty()) continue;
-        const std::uint32_t textAlpha = (p.displayOpacity < 0 ? 255u : static_cast<std::uint32_t>(std::clamp(p.displayOpacity, 0, 255))) << 24;
-        const std::uint32_t background = (p.displayFlags & 4) != 0 && p.displayBackground == 0 ? 0x40000000u : static_cast<std::uint32_t>(p.displayBackground);
-        const float top = sy - static_cast<float>(lines.size()) * 9.0f / 2.0f;
-        g.pushPose();
-        g.pose().translate(sx, top).scale(scale);
-        for (std::size_t i = 0; i < lines.size(); ++i) {
-            const StyledText& line = lines[i];
-            if (line.empty()) continue;
-            const int width = styledWidth(g, line);
-            const float y = static_cast<float>(i) * 9.0f;
-            if ((background >> 24) != 0) g.fill(-width / 2 - 1, static_cast<int>(y) - 1, width / 2 + 1, static_cast<int>(y) + 9, background);
-            drawStyled(g, line, static_cast<float>(-width / 2), y, 0xFFFFFF, (p.displayFlags & 1) != 0, textAlpha);
-        }
-        g.popPose();
-    }
 }
 
 // PlayerTabOverlay.extractRenderState, shown while the player list key is held: the header, then the players (the first 80, in the order of the game's comparator) in columns of
