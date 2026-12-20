@@ -123,6 +123,8 @@ struct BlockPredicate {
     int direction = 0;           // has_sturdy_face: 0 up, 1 down
     int heightMin = -1000000;    // height_match: the block's y (absolute)
     int heightMax = 1000000;
+    enum Fluid : std::uint8_t { Empty = 1, Water = 2, FlowingWater = 4, Lava = 8, FlowingLava = 16 };
+    std::uint8_t fluids = 0;      // matching_fluids: a set of fluid types, not just wet or dry
     Block state = Block::Air;    // would_survive
     std::string tag;             // matching_block_tag
     std::vector<Block> blocks;   // matching_blocks
