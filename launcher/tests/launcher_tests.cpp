@@ -648,6 +648,28 @@ void test_game_data_dir() {
     CHECK(!files.findGameData("27.0").has_value());
     // SHA-256, as the tables are checked with it
     CHECK(sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" && sha256Hex("").size() == 64);
+    // A complete data folder of an older version is the stand-in for a version whose tables have not been exported.
+    makeSet(files.versionDir("26.3"), true);
+    CHECK(files.findOtherGameData("26.4") == std::optional<fs::path>(files.versionDir("26.3")));
+    CHECK(files.findOtherGameData("27.0") == std::optional<fs::path>(files.versionDir("26.4")));  // (the newest other folder)
+}
+
+// A launcher that still carries older tables still installs a newer version's game files (its assets and data), and does
+// not put those tables into the newer version's folder.
+void test_install_with_older_tables() {
+    FakeHttp http;
+    const FakeMojang m = buildMojang(http, "26.4");
+    DataTablesSource older = m.tables;
+    older.url = "https://tables.test/falcon-data-26.3.zip";
+    http.on("GET", older.url, {FakeHttp::reply(200, m.tablesZip)});
+    GameFiles files(http, freshFolder("older_tables"), older);
+    std::atomic<bool> cancel{false};
+    CHECK(!files.tablesNamedFor("26.4") && files.tablesNamedFor("26.3"));
+    CHECK(files.install("26.4", nullptr, cancel).ok());
+    const fs::path dir = files.versionDir("26.4");
+    CHECK(fs::exists(dir / "assets" / "minecraft" / "lang" / "en_us.json") && fs::exists(dir / "data" / "minecraft" / "tags" / "block" / "dirt.json"));
+    CHECK(fs::exists(dir / "installed.json") && !files.hasTables("26.4") && !fs::exists(dir / "tables.json") && !fs::exists(dir / "registries.json"));
+    CHECK(http.count("DOWNLOAD", older.url) == 0);  // the 26.3 tables are never put in the 26.4 folder
 }
 
 #ifdef _WIN32
@@ -1604,6 +1626,7 @@ int main() {
     test_game_file_parsing();
     test_game_file_install();
     test_game_data_dir();
+    test_install_with_older_tables();
     test_bundled_client();
     test_signature_report();
     test_messages();

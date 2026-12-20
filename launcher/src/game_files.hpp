@@ -82,6 +82,11 @@ public:
     [[nodiscard]] bool hasTables(const std::string& version) const;
     // The folder to give the game as --data for `version`: this launcher's own game folder when it holds the set; none when it does not.
     [[nodiscard]] std::optional<std::filesystem::path> findGameData(const std::string& version) const;
+    // True when the data tables this launcher carries are named for `version` (falcon-data-<version>.zip).
+    [[nodiscard]] bool tablesNamedFor(const std::string& version) const;
+    // A complete, installed data folder of some other version in this launcher's own game folder, used when the tables of
+    // `version` have not been exported yet and another version's tables and data are there to run with its assets.
+    [[nodiscard]] std::optional<std::filesystem::path> findOtherGameData(const std::string& version) const;
     // Downloads the tables into <root>/<version>/ (the zip is checked against its SHA-256 before anything is unpacked from it).
     [[nodiscard]] Result<bool> installTables(const std::string& version, const ProgressFn& progress, const std::atomic<bool>& cancel);
 

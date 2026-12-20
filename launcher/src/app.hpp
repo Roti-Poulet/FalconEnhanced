@@ -69,6 +69,10 @@ public:
 private:
     void uiReady();
     void beginBoot();
+    // The folder the client is given as --data: this version's own when its tables are installed, else another complete
+    // version's folder already in this launcher's game directory (the 26.4 assets with the 26.3 world data while 26.4's
+    // tables have not been exported).
+    std::optional<std::filesystem::path> usableGameData() const;
 
     bool startJob(const char* name, std::function<void()> fn);
     void setupJob();

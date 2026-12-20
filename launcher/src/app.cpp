@@ -198,7 +198,7 @@ App::App(HttpClient& http, AppOptions options, AppHooks hooks, Blob bundledClien
                   {"setup", {{"steps", json::array()}, {"error", nullptr}}},
                   {"auth", {{"configured", auth_.configured() || mock}, {"status", "signedOut"}, {"message", ""}, {"error", nullptr}}},
                   {"account", nullptr},
-                  {"game", {{"status", "unknown"}, {"phase", ""}, {"label", ""}, {"done", 0}, {"total", 0}, {"error", nullptr}, {"version", options_.gameVersion}, {"data", mock || files_.findGameData(options_.gameVersion).has_value()}}},
+                  {"game", {{"status", "unknown"}, {"phase", ""}, {"label", ""}, {"done", 0}, {"total", 0}, {"error", nullptr}, {"version", options_.gameVersion}, {"data", mock || usableGameData().has_value()}}},
                   {"settings", {{"keepOpen", true}, {"autoUpdate", true}}},
                   {"mods", {{"dir", narrow(modsDir().wstring())}, {"gameVersion", options_.gameVersion}, {"installed", json::object()}, {"busy", json::object()}, {"blocked", json::array()}}},
                   {"shaders", {{"dir", narrow(shaderpacksDir().wstring())}, {"gameVersion", options_.gameVersion}, {"installed", json::object()}, {"busy", json::object()}, {"enabled", enabledShader}}}};
@@ -281,6 +281,11 @@ void App::setGameProgress(const std::string& status, const InstallProgress& p) {
 }
 
 std::string App::gameIdleStatus() const { return files_.isInstalled(options_.gameVersion) ? "ready" : "missing"; }
+
+std::optional<fs::path> App::usableGameData() const {
+    if (const auto own = files_.findGameData(options_.gameVersion)) return own;
+    return files_.findOtherGameData(options_.gameVersion);
+}
 
 fs::path App::accountFile() const { return dataRoot() / "account.bin"; }
 
@@ -556,7 +561,7 @@ void App::beginBoot() {
         json account;
         if (freshAccount(config, account) && !readSignIn(accountFile()).refresh.empty()) {  // (checked in the last day: no request to Microsoft at all before the home screen)
             const std::string idle = gameIdleStatus();
-            const bool dataFound = files_.findGameData(options_.gameVersion).has_value();
+            const bool dataFound = usableGameData().has_value();
             logLine("the account was checked less than a day ago: going straight to the home screen");
             avatar_ = account.value("avatar", std::string());
             mutate([&](json& s) {
@@ -775,7 +780,7 @@ void App::finishSignIn(const MicrosoftTokens& tokens) {
         config["accountCheck"] = json{{"at", nowSeconds()}, {"name", account->name}, {"uuid", account->uuid}, {"avatar", avatar}};
         saveConfig(config);
     }
-    const bool dataFound = files_.findGameData(options_.gameVersion).has_value();
+    const bool dataFound = usableGameData().has_value();
     const std::string idle = gameIdleStatus();
     mutate([&](json& s) {
         avatar_ = avatar;
@@ -873,8 +878,9 @@ void App::launchJob() {
 
     // 4. start it
     setGameProgress("working", {"start", "Starting Falcon", 0, 0});
-    // (Falcon's data tables were downloaded into the game folder with the game's files, which is where the client looks.)
-    const std::optional<fs::path> exportedData = files_.findGameData(options_.gameVersion);
+    // (Falcon's data tables were downloaded into the game folder with the game's files, which is where the client looks. While
+    // this version's tables have not been exported, an older version's complete data folder stands in beside its assets.)
+    const std::optional<fs::path> exportedData = usableGameData();
 #ifdef _WIN32
     std::wstring command = quoteArg(exe->wstring()) + L" --assets " + quoteArg(files_.assetsDir(options_.gameVersion).wstring()) + L" --username " + quoteArg(widen(account.name)) + L" --uuid " +
                            quoteArg(widen(account.uuid));

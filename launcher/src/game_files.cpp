@@ -81,9 +81,31 @@ bool GameFiles::hasTables(const std::string& version) const {
     return isGameDataDir(versionDir(version));
 }
 
+bool GameFiles::tablesNamedFor(const std::string& version) const {
+    const std::string wanted = "falcon-data-" + version + ".zip";
+    const std::size_t slash = tables_.url.find_last_of('/');
+    const std::string named = tables_.url.substr(slash == std::string::npos ? 0 : slash + 1);
+    return named == wanted;
+}
+
 std::optional<fs::path> GameFiles::findGameData(const std::string& version) const {
     if (isGameDataDir(versionDir(version))) return versionDir(version);
     return std::nullopt;
+}
+
+std::optional<fs::path> GameFiles::findOtherGameData(const std::string& version) const {
+    std::error_code ec;
+    std::vector<fs::path> found;
+    for (fs::directory_iterator it(root_, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec)) continue;
+        const fs::path dir = it->path();
+        if (dir.filename() == version) continue;
+        if (isGameDataDir(dir)) found.push_back(dir);
+    }
+    if (found.empty()) return std::nullopt;
+    // The newest version's tables first (the names are versions, so the lexically greatest is the latest).
+    std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.filename().string() > b.filename().string(); });
+    return found.front();
 }
 
 // Falcon's data tables: one zip from Falcon's own release. It is downloaded whole, checked against the SHA-256 the launcher carries, and only then are the files in it (a fixed
@@ -98,11 +120,10 @@ Result<bool> GameFiles::installTables(const std::string& version, const Progress
     if (tables_.url.rfind("https://", 0) != 0 || tables_.sha256.size() != 64) return R::fail("no_tables", "This launcher has no address for Falcon's data tables.");
     // Every table is built from one game version's registries, and the versions' block and item ids differ, so the zip carries the version in its name (falcon-data-26.3.zip):
     // a set the address does not name for this version would be read as if it were, so it is refused rather than installed.
-    const std::string wanted = "falcon-data-" + version + ".zip";
-    const std::size_t slash = tables_.url.find_last_of('/');
-    const std::string named = tables_.url.substr(slash == std::string::npos ? 0 : slash + 1);
-    if (named != wanted) {
-        return R::fail("no_tables", "This launcher carries " + named + ", which are not the data tables of Minecraft " + version + " (" + wanted + "); they have to be exported from a " + version + " install first.");
+    if (!tablesNamedFor(version)) {
+        const std::size_t slash = tables_.url.find_last_of('/');
+        const std::string named = tables_.url.substr(slash == std::string::npos ? 0 : slash + 1);
+        return R::fail("no_tables", "This launcher carries " + named + ", which are not the data tables of Minecraft " + version + " (falcon-data-" + version + ".zip); they have to be exported from a " + version + " install first.");
     }
     const fs::path zipFile = dir / "data-tables.zip";
     if (sha256FileHex(zipFile) != tables_.sha256) {
@@ -232,7 +253,10 @@ bool GameFiles::isInstalled(const std::string& version) const {
     std::string text;
     if (!readFile(versionDir(version) / "installed.json", text)) return false;
     const json j = parseJson(text);
-    return j.is_object() && stringOf(j, "id") == version && fs::exists(assetsDir(version) / "minecraft" / "sounds.json") && fs::exists(versionDir(version) / "data" / "minecraft") && hasTables(version);
+    // (When this launcher's tables are named for another version than this one, its game files are complete without them: the
+    // launch pairs them with that other version's data folder, see App::launch.)
+    const bool tablesOk = !tablesNamedFor(version) || hasTables(version);
+    return j.is_object() && stringOf(j, "id") == version && fs::exists(assetsDir(version) / "minecraft" / "sounds.json") && fs::exists(versionDir(version) / "data" / "minecraft") && tablesOk;
 }
 
 Result<VersionInfo> GameFiles::resolveVersion(const std::string& version) {
@@ -368,7 +392,10 @@ Result<bool> GameFiles::install(const std::string& version, const ProgressFn& pr
     throttle.report({"assets", "Downloading sounds and languages", totalBytes, totalBytes}, true);
 
     // ---- Falcon's data tables ----
-    if (!hasTables(version)) {
+    // (Only the version the launcher carries tables for gets them: a 26.4 install with 26.3 tables beside it would read 26.3
+    // block and item ids as 26.4's. Without the tables of this version its game files still finish, and the launch reads
+    // another installed version's complete data folder instead.)
+    if (!hasTables(version) && tablesNamedFor(version)) {
         const auto tables = installTables(version, progress, cancel);
         if (!tables) return tables;
     }
