@@ -18,7 +18,10 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11on12.h>
+#include <d3d12.h>
 #include <dxgi.h>
+#include <dxgi1_4.h>
 
 // windows.h defines MemoryBarrier as a macro; the GL call table has a function of that name.
 #ifdef MemoryBarrier
@@ -332,6 +335,9 @@ void destroyProgramObjects();
 // backend row (d3d11_backend.cpp wraps these)
 bool d3d11Usable(std::string* reason);
 bool d3d11Start(GLFWwindow* window, bool presentable, bool vsync, std::string& reason);
+// The same renderer on a Direct3D 12 device and command queue, through D3D11On12.
+bool d3d12Usable(std::string* reason);
+bool d3d12Start(GLFWwindow* window, bool presentable, bool vsync, std::string& reason);
 void d3d11Stop();
 bool d3d11Active();
 void d3d11Present();

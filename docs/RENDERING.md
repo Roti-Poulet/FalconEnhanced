@@ -1,8 +1,8 @@
 # Rendering and the Graphics API setting
 
 Video Settings has a **Graphics API** button: the APIs are a table (src/gfx/graphics_api.cpp) and the button lists the rows this build has a
-backend for: OpenGL (4.5; 3.3 and 3.1 are fallbacks), OpenGL 3.1, Vulkan, and on Windows Direct3D 11 and Direct3D 9 once those backends are
-compiled in. The choice is kept in `falcon_options.txt` as `graphicsBackend:opengl` (or `opengl31`, `vulkan`, `d3d11`, `d3d9`) — an old
+backend for: OpenGL (4.5; 3.3 and 3.1 are fallbacks), OpenGL 3.1, Vulkan, and on Windows Direct3D 11, Direct3D 9 and Direct3D 12 once those backends are
+compiled in. The choice is kept in `falcon_options.txt` as `graphicsBackend:opengl` (or `opengl31`, `vulkan`, `d3d11`, `d3d9`, `d3d12`) — an old
 `graphicsApi:<number>` is still read: 0 and 1 mean OpenGL, 2 Vulkan. It takes effect the next time the game starts.
 `--graphics-api <id>` chooses for one run.
 
@@ -14,6 +14,12 @@ vsync, resize). src/platform/window.cpp names no API: it asks `gfxBackendFor()` 
 context when the backend takes it over (`gfxStart`), and falls back to OpenGL — with the reason in the log — when the API has no backend in
 this build or cannot start. The OpenGL rows (src/gfx/backend_opengl.cpp) are the driver's own context; the Vulkan backend (src/vulkan/)
 implements the renderer's GL call table (include/falcon/gfx/gl.hpp) on Vulkan, so the renderers are unchanged.
+
+The Direct3D 12 backend (`--graphics-api d3d12`) is the Direct3D 11 renderer (src/d3d11/) running on a native Direct3D 12 device and direct command
+queue through D3D11On12: buffers, textures and the hand-written HLSL 5.0 shaders are the same as Direct3D 11, while presentation uses a flip-model
+Direct3D 12 swapchain whose back buffers are wrapped into the D3D11 device each frame (`AcquireWrappedResources` / `ReleaseWrappedResources`).
+Its device is created with `D3D12CreateDevice` (feature level 11_0), so it draws with the Direct3D 12 runtime and driver path; it is not a
+from-scratch Direct3D 12 command-list renderer. The log and F3 call it "Direct3D 12 (D3D11On12, feature level 11_0)".
 
 The entry points in `gl.hpp` are split into those OpenGL 3.1 has and optional ones that are 3.2+ (base-vertex draws, attribute divisors,
 fences, 64-bit timer queries, compute). Where an optional one is null the renderers use their own fallback: the world and LOD draws move

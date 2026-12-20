@@ -52,6 +52,9 @@ void registerBuiltInGfxBackends() {
 #ifdef FALCON_HAS_D3D9
     registerD3D9Backend();
 #endif
+#ifdef FALCON_HAS_D3D12
+    registerD3D12Backend();
+#endif
 }
 
 const GfxBackend* gfxBackendFor(GraphicsApi api) {
@@ -87,6 +90,12 @@ bool gfxBackendCompiled(GraphicsApi api) {
 #endif
         case GraphicsApi::Direct3D9:
 #ifdef FALCON_HAS_D3D9
+            return true;
+#else
+            return false;
+#endif
+        case GraphicsApi::Direct3D12:
+#ifdef FALCON_HAS_D3D12
             return true;
 #else
             return false;

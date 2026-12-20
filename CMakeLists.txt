@@ -359,6 +359,7 @@ if(FALCON_HAS_D3D11 AND WIN32)
     # (d3dcompiler_47.dll, 43 as a fallback), so nothing is linked against a specific compiler DLL.
     target_sources(falcon_base PRIVATE
         src/d3d11/d3d11_backend.cpp
+        src/d3d11/d3d12_backend.cpp
         src/d3d11/d3d11_core.cpp
         src/d3d11/d3d11_buffers.cpp
         src/d3d11/d3d11_textures.cpp
@@ -366,8 +367,8 @@ if(FALCON_HAS_D3D11 AND WIN32)
         src/d3d11/d3d11_draw.cpp
         src/d3d11/d3d11_shaders.cpp
     )
-    target_compile_definitions(falcon_base PUBLIC FALCON_HAS_D3D11=1)
-    target_link_libraries(falcon_base PRIVATE d3d11 dxgi dxguid)
+    target_compile_definitions(falcon_base PUBLIC FALCON_HAS_D3D11=1 FALCON_HAS_D3D12=1)
+    target_link_libraries(falcon_base PRIVATE d3d11 d3d12 dxgi dxguid)
 endif()
 if(WIN32 AND FALCON_HAS_D3D9)
     target_sources(falcon_base PRIVATE

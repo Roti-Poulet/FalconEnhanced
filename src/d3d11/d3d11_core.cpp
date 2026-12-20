@@ -28,11 +28,21 @@ struct DeviceState {
     bool active = false;
     bool presentable = false;
     bool vsync = true;
+    bool d3d12 = false;
     std::string description;
     std::string versionText;
 };
 
 DeviceState g_d;
+
+// The Direct3D 12 objects a device made through D3D11On12 keeps alive: D3D11On12 draws on a command queue of a Direct3D 12 device, and the
+// swapchain is that queue's (not the D3D11 device's, which cannot make a flip-model swapchain).
+struct D3D12State {
+    ID3D12Device* device = nullptr;
+    ID3D12CommandQueue* queue = nullptr;
+    ID3D11On12Device* on12 = nullptr;
+};
+D3D12State g_d12;
 
 struct Backbuffer {
     ID3D11Texture2D* color = nullptr;
@@ -47,7 +57,16 @@ Backbuffer g_backbuffer;
 
 struct SwapchainState {
     IDXGISwapChain* swap = nullptr;
+    IDXGISwapChain3* swap3 = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
+    // (a Direct3D 12 swapchain has one buffer per flip-model frame; each is wrapped into the D3D11 device as its turn comes)
+    struct D3D12Buffer {
+        ID3D12Resource* resource = nullptr;
+        ID3D11Texture2D* wrapped = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+    };
+    D3D12Buffer buffers[2];
+    UINT bufferCount = 0;
     int width = 0;
     int height = 0;
     bool dirty = true;
@@ -91,17 +110,123 @@ void framebufferSize(int& w, int& h) {
     if (g_d.window != nullptr) glfwGetFramebufferSize(g_d.window, &w, &h);
 }
 
+void releaseSwapBuffers() {
+    if (g_d.d3d12) {
+        for (UINT i = 0; i < g_swap.bufferCount; ++i) {
+            releaseObj(g_swap.buffers[i].rtv);
+            releaseObj(g_swap.buffers[i].wrapped);
+            releaseObj(g_swap.buffers[i].resource);
+        }
+        g_swap.bufferCount = 0;
+        g_swap.rtv = nullptr;  // (points into buffers[] while a frame is being presented)
+    } else {
+        releaseObj(g_swap.rtv);
+    }
+}
+
 void destroySwapchainObjects() {
-    releaseObj(g_swap.rtv);
+    releaseSwapBuffers();
+    releaseObj(g_swap.swap3);
     releaseObj(g_swap.swap);
     g_swap.width = 0;
     g_swap.height = 0;
     g_swap.dirty = true;
 }
 
+bool createD3D12SwapBuffers() {
+    g_swap.bufferCount = 2;
+    for (UINT i = 0; i < g_swap.bufferCount; ++i) {
+        SwapchainState::D3D12Buffer& b = g_swap.buffers[i];
+        if (FAILED(g_swap.swap->GetBuffer(i, IID_ID3D12Resource, reinterpret_cast<void**>(&b.resource))) || b.resource == nullptr) return false;
+        D3D11_RESOURCE_FLAGS flags = {};
+        flags.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(g_d12.on12->CreateWrappedResource(b.resource, &flags, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT, IID_ID3D11Texture2D,
+                                                     reinterpret_cast<void**>(&b.wrapped))) ||
+            b.wrapped == nullptr) {
+            return false;
+        }
+        if (FAILED(g_d.device->CreateRenderTargetView(b.wrapped, nullptr, &b.rtv)) || b.rtv == nullptr) return false;
+    }
+    return true;
+}
+
+bool createD3D12Swapchain(HWND hwnd, int width, int height) {
+    const LUID luid = g_d12.device->GetAdapterLuid();
+    IDXGIFactory4* factory4 = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory4, reinterpret_cast<void**>(&factory4))) || factory4 == nullptr) return false;
+    IDXGIFactory2* factory2 = nullptr;
+    for (UINT i = 0;; ++i) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory4->EnumAdapters1(i, &adapter))) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        const bool match = SUCCEEDED(adapter->GetDesc1(&desc)) && desc.AdapterLuid.LowPart == luid.LowPart && desc.AdapterLuid.HighPart == luid.HighPart;
+        if (match) adapter->GetParent(IID_IDXGIFactory2, reinterpret_cast<void**>(&factory2));
+        adapter->Release();
+        if (factory2 != nullptr) break;
+    }
+    factory4->Release();
+    if (factory2 == nullptr) return false;
+
+    DXGI_SWAP_CHAIN_DESC1 desc = {};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+    IDXGISwapChain1* chain1 = nullptr;
+    const HRESULT hr = factory2->CreateSwapChainForHwnd(g_d12.queue, hwnd, &desc, nullptr, nullptr, &chain1);
+    factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    factory2->Release();
+    if (FAILED(hr) || chain1 == nullptr) return false;
+
+    IDXGISwapChain3* chain3 = nullptr;
+    if (FAILED(chain1->QueryInterface(IID_IDXGISwapChain3, reinterpret_cast<void**>(&chain3))) || chain3 == nullptr) {
+        chain1->Release();
+        return false;
+    }
+    g_swap.swap = chain1;
+    g_swap.swap3 = chain3;
+    if (!createD3D12SwapBuffers()) {
+        destroySwapchainObjects();
+        return false;
+    }
+    g_swap.width = width;
+    g_swap.height = height;
+    g_swap.dirty = false;
+    return true;
+}
+
 bool ensureSwapchain(int width, int height) {
     if (g_swap.swap != nullptr && !g_swap.dirty && g_swap.width == width && g_swap.height == height) return true;
     if (width <= 0 || height <= 0) return false;
+    if (!g_d.presentable) return false;
+    if (g_d.window == nullptr) return false;
+    HWND hwnd = glfwGetWin32Window(g_d.window);
+    if (hwnd == nullptr) return false;
+
+    if (g_d.d3d12) {
+        if (g_swap.swap != nullptr) {
+            // (the bound back buffer has to be let go before a flip-model swapchain can resize)
+            if (g_d.context != nullptr) {
+                g_d.context->OMSetRenderTargets(0, nullptr, nullptr);
+                g_d.context->Flush();
+            }
+            releaseSwapBuffers();
+            const HRESULT hr = g_swap.swap->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_UNKNOWN, 0);
+            if (FAILED(hr)) return false;
+            if (!createD3D12SwapBuffers()) return false;
+            g_swap.width = width;
+            g_swap.height = height;
+            g_swap.dirty = false;
+            return true;
+        }
+        return createD3D12Swapchain(hwnd, width, height);
+    }
+
     if (g_swap.swap != nullptr) {
         releaseObj(g_swap.rtv);
         const HRESULT hr = g_swap.swap->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_UNKNOWN, 0);
@@ -115,10 +240,6 @@ bool ensureSwapchain(int width, int height) {
         back->Release();
         return SUCCEEDED(rv);
     }
-    if (!g_d.presentable) return false;
-    if (g_d.window == nullptr) return false;
-    HWND hwnd = glfwGetWin32Window(g_d.window);
-    if (hwnd == nullptr) return false;
     IDXGIDevice* dxgiDevice = nullptr;
     if (FAILED(g_d.device->QueryInterface(IID_IDXGIDevice, reinterpret_cast<void**>(&dxgiDevice))) || dxgiDevice == nullptr) return false;
     IDXGIAdapter* adapter = nullptr;
@@ -509,6 +630,20 @@ void presentBackbuffer() {
             vp.Height = static_cast<float>(g_swap.height);
             vp.MaxDepth = 1.0f;
             c->RSSetViewports(1, &vp);
+            if (g_d.d3d12) {
+                UINT index = g_swap.swap3 != nullptr ? g_swap.swap3->GetCurrentBackBufferIndex() : 0;
+                if (index >= g_swap.bufferCount) index = 0;
+                SwapchainState::D3D12Buffer& b = g_swap.buffers[index];
+                ID3D11Resource* wrapped = b.wrapped;
+                g_d12.on12->AcquireWrappedResources(&wrapped, 1);
+                g_swap.rtv = b.rtv;
+                drawFullscreenBlit(g_backbuffer.srv, g_swap.rtv);
+                g_swap.rtv = nullptr;
+                g_d12.on12->ReleaseWrappedResources(&wrapped, 1);
+                c->Flush();
+                g_swap.swap->Present(g_d.vsync ? 1 : 0, 0);
+                return;
+            }
             drawFullscreenBlit(g_backbuffer.srv, g_swap.rtv);
             g_swap.swap->Present(g_d.vsync ? 1 : 0, 0);
             return;
@@ -524,38 +659,148 @@ void markSwapchainDirty() { g_swap.dirty = true; }
 
 namespace {
 
-bool createDeviceInternal(std::string& reason, bool wantWindow, GLFWwindow* window, bool presentable) {
-    if (g_d.device != nullptr) return true;
-    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
-    const UINT flags = 0;
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 1, D3D11_SDK_VERSION, &g_d.device, nullptr, &g_d.context);
-    if (FAILED(hr) || g_d.device == nullptr || g_d.context == nullptr) {
-        reason = "no Direct3D 11 device (feature level 11_0)";
-        releaseObj(g_d.device);
-        releaseObj(g_d.context);
+void releaseD3D12Objects() {
+    releaseObj(g_d12.on12);
+    releaseObj(g_d12.queue);
+    releaseObj(g_d12.device);
+}
+
+std::string adapterNameForLuid(const LUID& luid) {
+    IDXGIFactory4* factory = nullptr;
+    std::string name;
+    if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory4, reinterpret_cast<void**>(&factory))) || factory == nullptr) return name;
+    for (UINT i = 0;; ++i) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter))) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.AdapterLuid.LowPart == luid.LowPart && desc.AdapterLuid.HighPart == luid.HighPart) {
+            name = wideToUtf8(desc.Description);
+            adapter->Release();
+            break;
+        }
+        adapter->Release();
+    }
+    factory->Release();
+    return name;
+}
+
+bool createD3D12Device(std::string& reason) {
+    const HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, reinterpret_cast<void**>(&g_d12.device));
+    if (FAILED(hr) || g_d12.device == nullptr) {
+        reason = "no Direct3D 12 device (feature level 11_0)";
+        releaseD3D12Objects();
         return false;
     }
-    g_d.description = "Direct3D 11 device";
-    IDXGIDevice* dxgiDevice = nullptr;
-    if (SUCCEEDED(g_d.device->QueryInterface(IID_IDXGIDevice, reinterpret_cast<void**>(&dxgiDevice))) && dxgiDevice != nullptr) {
-        IDXGIAdapter* adapter = nullptr;
-        if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && adapter != nullptr) {
-            DXGI_ADAPTER_DESC desc = {};
-            if (SUCCEEDED(adapter->GetDesc(&desc))) {
-                const std::string name = wideToUtf8(desc.Description);
-                if (!name.empty()) g_d.description = name;
-            }
-            adapter->Release();
-        }
-        dxgiDevice->Release();
+    D3D12_COMMAND_QUEUE_DESC queueDesc = {};
+    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    queueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+    queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+    if (FAILED(g_d12.device->CreateCommandQueue(&queueDesc, IID_ID3D12CommandQueue, reinterpret_cast<void**>(&g_d12.queue))) || g_d12.queue == nullptr) {
+        reason = "Direct3D 12: no command queue";
+        releaseD3D12Objects();
+        return false;
     }
-    g_d.versionText = "Direct3D 11 (feature level 11_0)";
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
+    IUnknown* queues[] = {g_d12.queue};
+    D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11On12CreateDevice(g_d12.device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1, queues, 1, 0, &g_d.device, &g_d.context, &chosen)) ||
+        g_d.device == nullptr || g_d.context == nullptr) {
+        reason = "Direct3D 12: D3D11On12 could not make the device";
+        releaseObj(g_d.device);
+        releaseObj(g_d.context);
+        releaseD3D12Objects();
+        return false;
+    }
+    if (FAILED(g_d.device->QueryInterface(IID_ID3D11On12Device, reinterpret_cast<void**>(&g_d12.on12))) || g_d12.on12 == nullptr) {
+        reason = "Direct3D 12: no ID3D11On12Device";
+        releaseObj(g_d.context);
+        releaseObj(g_d.device);
+        releaseD3D12Objects();
+        return false;
+    }
+    return true;
+}
+
+bool createDeviceInternal(std::string& reason, bool wantWindow, GLFWwindow* window, bool presentable, bool useD3D12) {
+    if (g_d.device != nullptr) return true;
+    if (useD3D12) {
+        if (!createD3D12Device(reason)) return false;
+        g_d.description = "Direct3D 12 device";
+        const std::string name = adapterNameForLuid(g_d12.device->GetAdapterLuid());
+        if (!name.empty()) g_d.description = name;
+        g_d.versionText = "Direct3D 12 (D3D11On12, feature level 11_0)";
+    } else {
+        const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
+        const UINT flags = 0;
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 1, D3D11_SDK_VERSION, &g_d.device, nullptr, &g_d.context);
+        if (FAILED(hr) || g_d.device == nullptr || g_d.context == nullptr) {
+            reason = "no Direct3D 11 device (feature level 11_0)";
+            releaseObj(g_d.device);
+            releaseObj(g_d.context);
+            return false;
+        }
+        g_d.description = "Direct3D 11 device";
+        IDXGIDevice* dxgiDevice = nullptr;
+        if (SUCCEEDED(g_d.device->QueryInterface(IID_IDXGIDevice, reinterpret_cast<void**>(&dxgiDevice))) && dxgiDevice != nullptr) {
+            IDXGIAdapter* adapter = nullptr;
+            if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && adapter != nullptr) {
+                DXGI_ADAPTER_DESC desc = {};
+                if (SUCCEEDED(adapter->GetDesc(&desc))) {
+                    const std::string name = wideToUtf8(desc.Description);
+                    if (!name.empty()) g_d.description = name;
+                }
+                adapter->Release();
+            }
+            dxgiDevice->Release();
+        }
+        g_d.versionText = "Direct3D 11 (feature level 11_0)";
+    }
+    g_d.d3d12 = useD3D12;
     g_d.window = window;
     g_d.presentable = wantWindow && presentable;
     return true;
 }
 
 }  // namespace
+
+bool d3d12Usable(std::string* reason) {
+    static bool probed = false;
+    static bool ok = false;
+    static std::string text;
+    if (!probed) {
+        probed = true;
+        ID3D12Device* dev = nullptr;
+        ID3D12CommandQueue* queue = nullptr;
+        ID3D11Device* d11 = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        ID3D11On12Device* on12 = nullptr;
+        const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
+        D3D12_COMMAND_QUEUE_DESC queueDesc = {};
+        queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        queueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+        queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+        if (SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, reinterpret_cast<void**>(&dev))) && dev != nullptr &&
+            SUCCEEDED(dev->CreateCommandQueue(&queueDesc, IID_ID3D12CommandQueue, reinterpret_cast<void**>(&queue))) && queue != nullptr) {
+            IUnknown* queues[] = {queue};
+            D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
+            if (SUCCEEDED(D3D11On12CreateDevice(dev, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1, queues, 1, 0, &d11, &context, &chosen)) && d11 != nullptr &&
+                SUCCEEDED(d11->QueryInterface(IID_ID3D11On12Device, reinterpret_cast<void**>(&on12))) && on12 != nullptr) {
+                ok = true;
+            } else {
+                text = "no Direct3D 12 device through D3D11On12 (feature level 11_0)";
+            }
+        } else {
+            text = "no Direct3D 12 device (feature level 11_0)";
+        }
+        releaseObj(on12);
+        releaseObj(context);
+        releaseObj(d11);
+        releaseObj(queue);
+        releaseObj(dev);
+    }
+    if (reason != nullptr) *reason = text;
+    return ok;
+}
 
 bool d3d11Usable(std::string* reason) {
     static bool probed = false;
@@ -580,9 +825,11 @@ bool d3d11Usable(std::string* reason) {
     return ok;
 }
 
-bool d3d11Start(GLFWwindow* window, bool presentable, bool vsync, std::string& reason) {
+namespace {
+
+bool startInternal(bool useD3D12, GLFWwindow* window, bool presentable, bool vsync, std::string& reason) {
     if (g_d.active) return true;
-    if (!createDeviceInternal(reason, true, window, presentable)) return false;
+    if (!createDeviceInternal(reason, true, window, presentable, useD3D12)) return false;
     try {
         resetGlState();
         g_d.vsync = vsync;
@@ -617,6 +864,12 @@ bool d3d11Start(GLFWwindow* window, bool presentable, bool vsync, std::string& r
     return true;
 }
 
+}  // namespace
+
+bool d3d11Start(GLFWwindow* window, bool presentable, bool vsync, std::string& reason) { return startInternal(false, window, presentable, vsync, reason); }
+
+bool d3d12Start(GLFWwindow* window, bool presentable, bool vsync, std::string& reason) { return startInternal(true, window, presentable, vsync, reason); }
+
 void d3d11Stop() {
     if (!g_d.active && g_d.device == nullptr) return;
     if (g_d.context != nullptr) g_d.context->ClearState();
@@ -634,9 +887,11 @@ void d3d11Stop() {
     if (g_d.context != nullptr) g_d.context->Flush();
     releaseObj(g_d.context);
     releaseObj(g_d.device);
+    releaseD3D12Objects();
     g_d.window = nullptr;
     g_d.presentable = false;
     g_d.active = false;
+    g_d.d3d12 = false;
     g_d.description.clear();
     g_d.versionText.clear();
     // Clear the function table like the Vulkan backend: nothing points at this backend's code after it stopped.

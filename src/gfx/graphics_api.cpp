@@ -31,6 +31,8 @@ constexpr ApiRow kApis[] = {
      "\n\nThe game's shaders are translated to HLSL when the game starts. When Direct3D 11 cannot start, the game draws with OpenGL instead."},
     {GraphicsApi::Direct3D9, "d3d9", "options.graphicsApi.d3d9", "Prefer Direct3D 9", "Direct3D 9 (shader model 3.0)", true,
      "\n\nFor cards of the Windows 7 era that have no Direct3D 11 driver. Shader packs need OpenGL."},
+    {GraphicsApi::Direct3D12, "d3d12", "options.graphicsApi.d3d12", "Prefer Direct3D 12", "Direct3D 12 (feature level 11_0)", true,
+     "\n\nRuns the Direct3D 11 renderer on a Direct3D 12 device and command queue (D3D11On12). When Direct3D 12 cannot start, the game draws with OpenGL instead."},
 };
 
 [[nodiscard]] const ApiRow* rowOf(GraphicsApi api) {

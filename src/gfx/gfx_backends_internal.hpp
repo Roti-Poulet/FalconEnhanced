@@ -15,5 +15,8 @@ void registerD3D11Backend();
 #ifdef FALCON_HAS_D3D9
 void registerD3D9Backend();
 #endif
+#ifdef FALCON_HAS_D3D12
+void registerD3D12Backend();
+#endif
 
 }  // namespace falcon

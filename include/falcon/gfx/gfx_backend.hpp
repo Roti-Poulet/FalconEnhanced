@@ -9,7 +9,7 @@
 //   const GfxBackend* b = gfxBackendFor(GraphicsApi::Direct3D11);
 //   if (b->caps.multiDrawIndirect) { ... fast path ... } else { ... one draw per section ... }
 //
-// The backends themselves talk to their API. Three of them (Vulkan, D3D11, D3D9) draw the existing renderers by implementing the OpenGL call table of
+// The backends themselves talk to their API. Four of them (Vulkan, D3D11, D3D9, D3D12) draw the existing renderers by implementing the OpenGL call table of
 // falcon/gfx/gl.hpp on their own API - src/vulkan/gl_*.cpp is the reference for how: the renderers use a small, closed set of calls (see the count in
 // docs/RENDERING.md), and gl.h's list is that set. OpenGL and OpenGL 3.1 are the driver's own implementation of the same table.
 
@@ -37,8 +37,8 @@ struct GfxBackendCaps {
 
 struct GfxBackend {
     GraphicsApi api = GraphicsApi::OpenGL;
-    const char* id = "";          // the log's name: "opengl", "opengl31", "vulkan", "d3d11", "d3d9"
-    const char* displayName = ""; // "OpenGL", "Vulkan", "Direct3D 11", ...
+    const char* id = "";          // the log's name: "opengl", "opengl31", "vulkan", "d3d11", "d3d9", "d3d12"
+    const char* displayName = ""; // "OpenGL", "Vulkan", "Direct3D 11", "Direct3D 12", ...
     bool windowsOnly = false;
     GfxBackendCaps caps;
     // In this build? (CMake option off, another OS, a Windows-only file on Linux.)
