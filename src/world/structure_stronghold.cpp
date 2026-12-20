@@ -107,7 +107,7 @@ private:
 }  // namespace
 
 void Structures::decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const {
-    if (strongholds_.empty()) return;
+    if (strongholdPlaces_.empty()) return;
     if (std::getenv("FALCON_NO_STRONGHOLD") != nullptr) return;  // (a test switch)
     const StrongholdBox area = chunkArea(chunkX, chunkZ);
     const StrongholdBlocks blocks = worldgen::strongholdBlocks(registry_);
@@ -121,8 +121,24 @@ void Structures::decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const
     dice.nextInt = [&random](int bound) { return random.nextInt(bound); };
     dice.nextFloat = [&random] { return random.nextFloat(); };
 
-    for (std::size_t index = 0; index < strongholdChunks_.size(); ++index) {
-        const int startX = strongholdChunks_[index][0], startZ = strongholdChunks_[index][1];
+    // The biome search moves a ring place up to seven chunks (112 blocks), so a place further than kReach + 7 from this
+    // chunk cannot put a stronghold here and is not searched yet.
+    static constexpr int kRingSearchChunks = 7;
+    for (StrongholdPlace& place : strongholdPlaces_) {
+        if (std::abs(place.candidate.chunk[0] - chunkX) > kReach + kRingSearchChunks || std::abs(place.candidate.chunk[1] - chunkZ) > kReach + kRingSearchChunks) continue;
+        int startX = 0, startZ = 0;
+        {
+            std::lock_guard<std::mutex> lock(strongholdsMutex_);
+            if (!place.resolved) {
+                place.chunk = worldgen::ringPosition(generator_, place.candidate, rings_.preferred);
+                place.resolved = true;
+                if (std::getenv("FALCON_STRUCTURE_LOG") != nullptr) {
+                    falcon::log::line("[structure] stronghold ring chunk %d %d\n", place.chunk[0], place.chunk[1]);
+                }
+            }
+            startX = place.chunk[0];
+            startZ = place.chunk[1];
+        }
         if (std::abs(startX - chunkX) > kReach || std::abs(startZ - chunkZ) > kReach) continue;
         worldgen::StrongholdStart start;
         start.seed = seed_;
@@ -141,8 +157,7 @@ void Structures::decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const
             (void)before;
         }
         if (std::getenv("FALCON_STRUCTURE_LOG") != nullptr) {
-            falcon::log::line("[structure] stronghold start %d %d: %zu pieces in %zu chunks\n", startX, startZ, layout->pieces.size(),
-                              strongholdChunks_.size());
+            falcon::log::line("[structure] stronghold start %d %d: %zu pieces\n", startX, startZ, layout->pieces.size());
         }
     }
     world.apply();

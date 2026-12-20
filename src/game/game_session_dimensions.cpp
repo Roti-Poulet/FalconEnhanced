@@ -143,6 +143,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     player_.fallDistance = 0.0;
     // The loading screen, as the game puts up the "Loading terrain" screen on the way through a portal.
     ready_ = false;
+    loadingScreenShown_ = true;
     loadElapsed_ = 0.0;
     progress_ = smoothedProgress_ = 0.0f;
     renderer_.setActiveWorkers(loadWorkerCount());
@@ -161,6 +162,7 @@ void GameSession::holdForLoading() {
     const auto eye = player_.eye();
     if (renderer_.sectionReady(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(eye[1])), static_cast<int>(std::floor(player_.z)))) return;
     ready_ = false;
+    loadingScreenShown_ = true;
     loadElapsed_ = 0.0;
     progress_ = smoothedProgress_ = 0.0f;
     renderer_.setActiveWorkers(loadWorkerCount());

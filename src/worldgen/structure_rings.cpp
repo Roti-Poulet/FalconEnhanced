@@ -44,9 +44,8 @@ constexpr double kPi = 3.141592653589793;
 
 }  // namespace
 
-std::vector<std::array<int, 2>> generateRingPositions(const OverworldGenerator& generator, const RingPlacement& placement, std::int64_t seed,
-                                                      const std::vector<bool>& preferred) {
-    std::vector<std::array<int, 2>> out;
+std::vector<RingCandidate> ringCandidates(const RingPlacement& placement, std::int64_t seed) {
+    std::vector<RingCandidate> out;
     if (placement.count <= 0) return out;
     out.reserve(static_cast<std::size_t>(placement.count));
     const int distance = placement.distance;
@@ -62,11 +61,7 @@ std::vector<std::array<int, 2>> generateRingPositions(const OverworldGenerator& 
         const int chunkZ = static_cast<int>(std::floor(std::sin(angle) * radius + 0.5));
         JavaRandom fork;
         fork.setSeed(random.nextLong());  // (LegacyRandomSource.fork: a new source from one draw of the parent)
-        std::array<int, 2> where{chunkX, chunkZ};
-        // The game hands the middle of the chunk (x * 16 + 8) to the biome search; the search's own answer is a chunk.
-        std::array<int, 2> found{};
-        if (findBiomeHorizontal(generator, chunkX * 16 + 8, 0, chunkZ * 16 + 8, 112, preferred, fork, found)) where = found;
-        out.push_back(where);
+        out.push_back({{chunkX, chunkZ}, fork});
         angle += kPi * 2.0 / static_cast<double>(spread);
         if (++inRing == spread) {
             ++ring;
@@ -76,6 +71,21 @@ std::vector<std::array<int, 2>> generateRingPositions(const OverworldGenerator& 
             angle += random.nextDouble() * kPi * 2.0;
         }
     }
+    return out;
+}
+
+std::array<int, 2> ringPosition(const OverworldGenerator& generator, const RingCandidate& candidate, const std::vector<bool>& preferred) {
+    // The game hands the middle of the chunk (x * 16 + 8) to the biome search; the search's own answer is a chunk.
+    JavaRandom fork = candidate.fork;
+    std::array<int, 2> found{};
+    if (findBiomeHorizontal(generator, candidate.chunk[0] * 16 + 8, 0, candidate.chunk[1] * 16 + 8, 112, preferred, fork, found)) return found;
+    return candidate.chunk;
+}
+
+std::vector<std::array<int, 2>> generateRingPositions(const OverworldGenerator& generator, const RingPlacement& placement, std::int64_t seed,
+                                                      const std::vector<bool>& preferred) {
+    std::vector<std::array<int, 2>> out;
+    for (const RingCandidate& candidate : ringCandidates(placement, seed)) out.push_back(ringPosition(generator, candidate, preferred));
     return out;
 }
 

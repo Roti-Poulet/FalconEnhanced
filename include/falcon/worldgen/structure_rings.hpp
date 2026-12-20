@@ -35,6 +35,19 @@ struct RingPlacement {
 // The strongholds of a seed, as the chunk of the middle of each one, in the order the game generates them. `preferred`
 // marks the biomes the set prefers, by biome id (empty: every biome is preferred, which is what a data set without the tag
 // leaves). The result has `count` entries.
+// One stronghold of the ring sequence before its biome search: the chunk the ring puts it in, and the forked random the
+// search draws from (a copy is kept so the same search can be made again later).
+struct RingCandidate {
+    std::array<int, 2> chunk{};
+    JavaRandom fork;
+};
+
+// The ring places of a seed, without the biome searches (cheap: a few dozen random draws).
+[[nodiscard]] std::vector<RingCandidate> ringCandidates(const RingPlacement& placement, std::int64_t seed);
+// The block of the biome search for one ring place: the preferred-biome chunk within 7 chunks of its place, or the place
+// itself when there is none. Deterministic; the caller keeps the answer.
+[[nodiscard]] std::array<int, 2> ringPosition(const OverworldGenerator& generator, const RingCandidate& candidate, const std::vector<bool>& preferred);
+
 [[nodiscard]] std::vector<std::array<int, 2>> generateRingPositions(const OverworldGenerator& generator, const RingPlacement& placement, std::int64_t seed,
                                                                   const std::vector<bool>& preferred);
 

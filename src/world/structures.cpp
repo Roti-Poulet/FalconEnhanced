@@ -279,7 +279,7 @@ Structures::Structures(std::filesystem::path dataRoot, const worldgen::Overworld
     }
     if (dimension_ == 0) placeStrongholds();
     falcon::log::line("structures: %zu kinds on %zu grids read from %s%s\n", kindNames_.size(), groups_.size(), root_.string().c_str(),
-                      strongholds_.empty() ? "" : (", and " + std::to_string(strongholds_.size()) + " strongholds on their rings").c_str());
+                      strongholdPlaces_.empty() ? "" : (", and " + std::to_string(strongholdPlaces_.size()) + " strongholds on their rings").c_str());
 }
 
 
@@ -466,15 +466,8 @@ void Structures::placeStrongholds() {
     placement.count = rings_.count;
     placement.distance = rings_.distance;
     placement.spread = rings_.spread;
-    strongholds_.clear();
-    strongholdChunks_.clear();
-    for (const auto& position : worldgen::generateRingPositions(generator_, placement, seed_, rings_.preferred)) {
-        strongholdChunks_.push_back(position);
-        strongholds_.push_back({position[0] * 16 + 8, position[1] * 16 + 8});
-    }
-    if (std::getenv("FALCON_STRUCTURE_LOG") != nullptr) {
-        for (const auto& position : strongholdChunks_) falcon::log::line("[structure] stronghold ring chunk %d %d\n", position[0], position[1]);
-    }
+    strongholdPlaces_.clear();
+    for (const worldgen::RingCandidate& candidate : worldgen::ringCandidates(placement, seed_)) strongholdPlaces_.push_back({candidate, false, {}});
 }
 
 void Structures::roofEdge(Placer& at, int x0, int z0, int x1, int z1, int y, const char* stairName, Block fill) const {

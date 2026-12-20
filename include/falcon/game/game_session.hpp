@@ -92,6 +92,8 @@ namespace falcon {
 // TerrainGenerator) to walk, fly and swim in, with blocks to break and place, an inventory and the E screens. There are no
 // mobs, light levels or day and night. The world is saved when it is left (see save()). The player is simulated in game ticks, 20 a
 // second (see Player); between ticks the camera shows the interpolated position. A paused game does not tick.
+struct DeferredLoads;
+
 class GameSession {
     friend struct CommandRunner;
     friend class ModPlayer;
@@ -1075,6 +1077,10 @@ private:
     // Boat.clampRotation: a rider of a boat looks at most 105 degrees to either side of the way it points.
     void clampRiderYaw(float boatYaw);
     void renderRemotePlayers(const std::array<double, 3>& camPos);
+    // The tables the world does not need the moment it appears (the advancements, the villagers' offers) are read on threads while it
+    // opens; this takes each in on the frame it is done. The player's model for F5 is made the first time it is looked at.
+    void pollDeferredLoads();
+    void ensurePlayerBody();
     void renderTestMobs(const std::array<double, 3>& camPos);
     // The player or mob (or boat) that the line from the eye along the look meets first within `maxDistance`, or -1 (its entity id): what a click hits.
     // The entity under the crosshair (its number or -1), and how far along the look the ray reaches it.
@@ -1281,6 +1287,7 @@ private:
     int droppedCount_ = 0;
     std::optional<BlockHit> target_;
     bool ready_ = false;
+    bool loadingScreenShown_ = false;  // a loading screen the game asked for itself (a portal, a teleport, a server): shown at once, not after the wait has been noticed
     float progress_ = 0.0f;          // 0..1: the chunks around the spawn and the player's section
     float smoothedProgress_ = 0.0f;  // what the bar shows: eases towards progress_ like the game's (0.2 of the gap per tick)
     double loadElapsed_ = 0.0;       // seconds spent on the loading screen
@@ -1339,6 +1346,7 @@ private:
     std::map<std::string, std::int64_t> stats_;                              // the statistics (see addStat), saved with the world
     std::set<std::string> advancements_;                                     // the advancements that are done ("story/mine_stone") and the criteria that are met ("story/mine_stone#cobblestone"), saved
     std::shared_ptr<const AdvancementTree> advancementTree_;                 // what the game's advancements are (read once)
+    std::unique_ptr<DeferredLoads> deferred_;                                 // the reads still running on their threads while the world opens
     std::array<double, 3> statPosition_{0.0, 0.0, 0.0};                      // where the player was a tick ago: the distances are the steps from it
     bool statPositionKnown_ = false;
     int difficulty_ = 2;

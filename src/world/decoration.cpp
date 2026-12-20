@@ -10,15 +10,22 @@ namespace falcon {
 
 // The decoration is the game's own placed features now (world/features.hpp): this class is the door the renderer and the
 // tests come in by, holding the feature table and the buildings that are drawn after it.
+Decorator::FeatureLoader::FeatureLoader(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::filesystem::path dataRoot) {
+    thread = std::thread([this, &generator, &registry, dataRoot = std::move(dataRoot)] { features = Features::load(generator, registry, dataRoot, error); });
+}
+Decorator::FeatureLoader::~FeatureLoader() {
+    if (thread.joinable()) thread.join();
+}
+
 Decorator::Decorator(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::int64_t seed, std::filesystem::path dataRoot)
-    : generator_(generator), registry_(registry), seed_(seed), structures_(dataRoot, generator, registry, seed) {
+    : generator_(generator), registry_(registry), seed_(seed), featureLoader_(generator, registry, dataRoot), structures_(dataRoot, generator, registry, seed) {
     // The structures carve the noise they stand in (the ancient city's cavern): the generator asks the buildings for the
     // beardifier of each chunk before it fills it (worldgen/beardifier.hpp, worldgen/density_build.cpp).
     beardToken_ = worldgen::setBeardProvider([this](int cx, int cz) { return structures_.beardFor(cx, cz); });
-    std::string error;
-    features_ = Features::load(generator, registry, dataRoot, error);
+    featureLoader_.thread.join();
+    features_ = std::move(featureLoader_.features);
     if (!features_) {
-        log::line("the game's placed features cannot be read (%s): the world grows no trees or plants\n", error.c_str());
+        log::line("the game's placed features cannot be read (%s): the world grows no trees or plants\n", featureLoader_.error.c_str());
     } else if (!features_->unsupportedFeatureNames().empty()) {
         log::line("placed features not drawn yet (unsupported feature type or placement modifier): %zu of %zu\n", features_->unsupportedFeatureNames().size(),
                   features_->placedFeatureNames().size());

@@ -35,6 +35,26 @@
 #include <GLFW/glfw3.h>
 
 namespace falcon {
+
+// What a world reads on its own threads while it opens: the advancement tree and the villagers' offers. Neither is needed to stand
+// in the world, and together they were a third of a second of the pause on Play. Each result is picked up by the session on the
+// game's thread (pollDeferredLoads) once its flag is set; the destructor joins the threads, so nothing runs past the session.
+struct DeferredLoads {
+    std::thread advancementsThread, tradesThread, spawnThread;
+    std::atomic<bool> advancementsDone{false}, tradesDone{false}, spawnDone{false};
+    bool advancementsTaken = false, tradesTaken = false;
+    std::shared_ptr<const AdvancementTree> advancements;
+    std::shared_ptr<const TradeData> trades;
+    std::string advancementError, tradeError;
+    double spawnX = 0.0, spawnY = 0.0, spawnZ = 0.0;
+    ~DeferredLoads() { join(); }
+    void join() {
+        if (advancementsThread.joinable()) advancementsThread.join();
+        if (tradesThread.joinable()) tradesThread.join();
+        if (spawnThread.joinable()) spawnThread.join();
+    }
+};
+
 namespace {
 
 // The block registry, read from the game's data on first use and then shared by every world this run opens.
@@ -220,7 +240,28 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     if (services_.wasmMods) services_.wasmMods->setBridge(wasmBridge());
     enchantmentSeed_ = static_cast<int>(rng_());  // (a new world's enchanting seed; the save carries it from then on)
     (void)loadItems(services, resources, *registry_);
-    advancementTree_ = AdvancementTree::load(dataRoot_);
+    deferred_ = std::make_unique<DeferredLoads>();
+    {
+        DeferredLoads* d = deferred_.get();
+        const std::filesystem::path root = dataRoot_;
+        d->advancementsThread = std::thread([d, root] {
+            d->advancements = AdvancementTree::load(root);
+            d->advancementsDone.store(true, std::memory_order_release);
+        });
+        std::shared_ptr<const ItemRegistry> items = currentItemRegistry();
+        d->tradesThread = std::thread([d, root, items] {
+            d->trades = TradeData::loadFromGameData(root, *items, d->tradeError);
+            d->tradesDone.store(true, std::memory_order_release);
+        });
+        if (overworld_) {  // the search for the world's spawn is a few dozen chunks of the generator: on a thread of its own, while this one finishes setting up
+            std::shared_ptr<const worldgen::OverworldGenerator> generator = overworld_;
+            d->spawnThread = std::thread([d, generator] {
+                const worldgen::OverworldGenerator::Spawn s = generator->findSpawn();
+                d->spawnX = s.x; d->spawnY = s.y; d->spawnZ = s.z;
+                d->spawnDone.store(true, std::memory_order_release);
+            });
+        }
+    }
     if (!services.playerUuid.empty()) {  // the account's own skin (what anyone sees of an account is public)
         localSkins_ = std::make_unique<net::SkinFetcher>();
         localSkins_->requestProfile(services.playerUuid);
@@ -440,11 +481,6 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         }
         mining_ = std::make_unique<MiningRules>(*registry_, *blockTags_);
         loot_ = std::make_unique<BlockLoot>(dataRoot_, *registry_);
-        {  // the villagers' offers (VillagerTrades): one small file for each offer of the game's data
-            std::string tradeError;
-            tradeData_ = TradeData::loadFromGameData(dataRoot_, itemRegistry(), tradeError);
-            if (!tradeData_) falcon::log::line("trades: %s (villagers have nothing to trade)\n", tradeError.c_str());
-        }
         {  // what each animal eats (Animal.isFood): the game's item tags, tag by tag (data/minecraft/tags/item/*_food.json)
             std::string foodError;
             animalFoods_ = std::make_unique<AnimalFoods>(AnimalFoods::load(dataRoot_, itemRegistry(), foodError));
@@ -513,18 +549,21 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
             }
             renderer_.setBreakImages(stages);
         }
-        if (!support_) falcon::log::line("plant rules: %s (plants will not pop off)\n", supportError.c_str());
+    if (!support_) falcon::log::line("plant rules: %s (plants will not pop off)\n", supportError.c_str());
         std::string previewError;
         playerPreview_ = PlayerPreview::create(resources, dataRoot_, previewError);
         if (!playerPreview_) falcon::log::line("player model: %s (the inventory will not show the player)\n", previewError.c_str());
-        std::string bodyError;
-        body_ = PlayerBodyRenderer::create(resources, dataRoot_, bodyError);
-        if (!body_) falcon::log::line("player model: %s (F5 will not show the player)\n", bodyError.c_str());
         std::string mobError;
         mobs_ = MobRenderer::create(resources, dataRoot_, mobError);
         if (!mobs_) falcon::log::line("mobs: %s (they will not be drawn)\n", mobError.c_str());
     }
-    const auto spawn = renderer_.findSpawn();
+    TerrainGenerator::Spawn spawn{};
+    if (deferred_ && deferred_->spawnThread.joinable()) {
+        deferred_->spawnThread.join();
+        spawn = {deferred_->spawnX, deferred_->spawnY, deferred_->spawnZ};
+    } else {
+        spawn = renderer_.findSpawn();
+    }
     falcon::log::line("spawn found: %.1f %.1f %.1f (%s)\n", spawn.x, spawn.y, spawn.z, overworld_ ? "game generator" : "simple terrain");
     spawn_ = {spawn.x, spawn.y, spawn.z};
     player_.setPosition(spawn.x, spawn.y, spawn.z);
@@ -557,6 +596,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
 }
 
 GameSession::~GameSession() {
+    if (deferred_) deferred_->join();
     entityCullWorker_.stop();  // (the worker reads this session's entity lists: nothing may outlive it)
     if (services_.mods && ready_ && !remote_) services_.mods->left();  // (ClientPlayConnectionEvents.DISCONNECT)
     if (services_.wasmMods) services_.wasmMods->setBridge({});  // (nothing of this world may be reached from a mod once it is gone)
@@ -935,7 +975,28 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
 // ---------------------------------------------------------------------------------------------------------------
 // Health
 
+void GameSession::pollDeferredLoads() {
+    if (!deferred_) return;
+    if (!deferred_->advancementsTaken && deferred_->advancementsDone.load(std::memory_order_acquire)) {
+        deferred_->advancementsTaken = true;
+        advancementTree_ = std::move(deferred_->advancements);
+    }
+    if (!deferred_->tradesTaken && deferred_->tradesDone.load(std::memory_order_acquire)) {
+        deferred_->tradesTaken = true;
+        tradeData_ = std::move(deferred_->trades);
+        if (!tradeData_) falcon::log::line("trades: %s (villagers have nothing to trade)\n", deferred_->tradeError.c_str());
+    }
+}
+
+void GameSession::ensurePlayerBody() {
+    if (body_) return;
+    std::string bodyError;
+    body_ = PlayerBodyRenderer::create(resources_, dataRoot_, bodyError);
+    if (!body_) falcon::log::line("player model: %s (F5 will not show the player)\n", bodyError.c_str());
+}
+
 void GameSession::update(double dt, bool active, int framebufferWidth, int framebufferHeight, bool keepTicking) {
+    pollDeferredLoads();
     framebufferWidth_ = framebufferWidth;
     framebufferHeight_ = framebufferHeight;
     const double frameSeconds = dt;  // what the game ticks are made from (the catch-up limit is in ticks, not seconds)
@@ -1044,22 +1105,27 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         // The game's LevelLoadTracker: wait for the chunks around the spawn, then for the section the player is in to be on the GPU
         // (nobody should open their eyes in empty space), and give up waiting after 30 seconds so this can never stay for good.
         loadElapsed_ += dt;
+        // A world opened here starts as soon as the section the player stands in is on the GPU: the rest of the spawn area is made
+        // while they stand in it (the workers have it long before they can walk out of it), and for the first moments there is no
+        // loading screen over it either (see renderLoading). A server, a portal and a teleport still wait for their circle, and a
+        // test that holds the loading screen (--hold-loading) still waits as it did.
+        const bool quickOpen = !remote_ && !loadingScreenShown_ && minLoadSeconds_ <= 0.0;
         // What "around the spawn" means is not the same on a server: a world made here fills a circle of kLoadRadius chunks, but a server
         // sends only as far as its own view distance goes (it says how far with set_chunk_cache_radius) and its first chunk is the one the
         // player stands in. Waiting for a circle it will never fill held the screen - and every key with it - for the whole 30 seconds on
         // every join, so there it is the player's own chunk and the eight round it, and never past the radius the server promised.
         const int promised = remote_ ? std::clamp(remote_->chunkRadius(), 0, kLoadRadius) : kLoadRadius;
-        const int gateRadius = remote_ ? std::min(promised, 1) : std::min(distance, kLoadRadius);
+        const int gateRadius = remote_ ? std::min(promised, 1) : 1;
         const float chunks = renderer_.loadProgress(gateRadius);
         const auto eye = player_.eye();
         const bool playerSection =
             player_.spectator || renderer_.sectionReady(static_cast<int>(std::floor(eye[0])), static_cast<int>(std::floor(eye[1])), static_cast<int>(std::floor(eye[2])));
-        progress_ = chunks >= 1.0f ? (playerSection ? 1.0f : 0.97f) : chunks * 0.97f;
+        progress_ = quickOpen ? (playerSection ? 1.0f : 0.3f) : chunks >= 1.0f ? (playerSection ? 1.0f : 0.97f) : chunks * 0.97f;
         // The bar eases towards the real progress: 0.2 of the gap each game tick (LevelLoadingScreen.tick).
         smoothedProgress_ += (progress_ - smoothedProgress_) * static_cast<float>(1.0 - std::pow(0.8, dt / kTickSeconds));
         // A dead player on a server waits for nothing: the server keeps no chunks for a body (it sends one empty chunk), so the wait can
         // never end; the death screen and its Respawn are what the player needs, and both are behind this screen.
-        const bool loaded = (chunks >= 1.0f && playerSection && loadElapsed_ >= minLoadSeconds_) || (dead_ && remote_);
+        const bool loaded = (quickOpen ? playerSection : (chunks >= 1.0f && playerSection && loadElapsed_ >= minLoadSeconds_)) || (dead_ && remote_);
         const bool timedOut = loadElapsed_ >= (remote_ ? kRemoteLoadTimeoutSeconds : kLoadTimeoutSeconds);
         if (loaded || timedOut) {
             ready_ = true;
@@ -1126,10 +1192,13 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         benchmark_.frame.push_back(static_cast<float>(dt * 1000.0));
         benchmark_.gpu.push_back(static_cast<float>(renderer_.gpuMillis()));
         benchmark_.peakRss = std::max(benchmark_.peakRss, processWorkingSetBytes());
-        player_.yaw = player_.yawO = static_cast<float>(std::fmod(benchmark_.elapsed / benchmark_.seconds * 360.0, 360.0));
-        player_.pitch = player_.pitchO = 20.0f;
-        const double groundHeight = renderer_.surfaceHeight(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.z)));
-        player_.setPosition(player_.x + 24.0 * dt, std::max(groundHeight, 63.0) + 25.0, player_.z);
+        static const bool still = std::getenv("FALCON_BENCH_STILL") != nullptr;  // (profiling aid: measure the loaded scene without flying)
+        if (!still) {
+            player_.yaw = player_.yawO = static_cast<float>(std::fmod(benchmark_.elapsed / benchmark_.seconds * 360.0, 360.0));
+            player_.pitch = player_.pitchO = 20.0f;
+            const double groundHeight = renderer_.surfaceHeight(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.z)));
+            player_.setPosition(player_.x + 24.0 * dt, std::max(groundHeight, 63.0) + 25.0, player_.z);
+        }
         if (benchmark_.elapsed >= benchmark_.seconds) {
             benchmark_.running = false;
             benchmark_.done = true;
@@ -1140,6 +1209,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
                                            s.chunksLoaded, s.sectionsDrawn, s.sectionsLoaded, s.quadsDrawn, s.quadsTotal, megabytes(s.levelBytes),
                                            megabytes(s.meshBytes), s.drawCalls, s.drawCommands, s.multiDraw ? "multi-draw" : "one call per run",
                                            s.occlusionCulling ? "occlusion culling" : "frustum culling only");
+            benchmark_.finalStats += format(" [opaque %zu, cutout %zu, translucent %zu]", s.quadsOpaque, s.quadsCutout, s.quadsTranslucent);
             const auto stage = [](const char* name, const RenderStats::StageTime& t) {
                 return t.jobs > 0 ? format("%s %ld x %.2f ms = %.0f ms", name, t.jobs, t.milliseconds / static_cast<double>(t.jobs), t.milliseconds) : std::string(name) + " none";
             };

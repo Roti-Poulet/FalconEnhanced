@@ -7,11 +7,13 @@
 #include "falcon/worldgen/structure_jigsaw.hpp"
 #include "falcon/worldgen/structure_place.hpp"
 #include "falcon/worldgen/structure_placement.hpp"
+#include "falcon/worldgen/structure_rings.hpp"
 
 #include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -246,7 +248,7 @@ private:
     [[nodiscard]] std::vector<std::string> readBiomes(const std::string& structure) const;
     [[nodiscard]] bool readSet(Group& group) const;    // The stronghold's rings, read from `structure_set/strongholds.json`; false when there is no such file or it is not a ring.
     [[nodiscard]] bool readRings(Rings& rings) const;
-    // The strongholds of this seed, put on their rings. Called once, from the constructor.
+    // The strongholds' ring places for this seed (no biome search yet). Called once, from the constructor.
     void placeStrongholds();
     // A structure's weight in its set's file, and a set's structures put in the order that file names them (the order the
     // game's own weighted pick walks them in).
@@ -274,8 +276,15 @@ private:
     Rings rings_;                       // (count 0: the stronghold is not placed)
     int strongholdStep_ = 3;            // Structure.step() of the stronghold, and its place among that step's structures
     int strongholdStepIndex_ = 0;
-    std::vector<std::array<int, 2>> strongholdChunks_;  // the chunk each stronghold starts in (the game's ring chunk)
-    std::vector<std::array<int, 2>> strongholds_;  // the world x and z of the middle of each
+    // The strongholds' ring places, and each one's chunk once its biome search has been made (the search is done the first
+    // time a chunk comes near its ring place, not for all 128 when the world opens).
+    struct StrongholdPlace {
+        worldgen::RingCandidate candidate;
+        bool resolved = false;
+        std::array<int, 2> chunk{};
+    };
+    mutable std::vector<StrongholdPlace> strongholdPlaces_;
+    mutable std::mutex strongholdsMutex_;
 };
 
 }  // namespace falcon

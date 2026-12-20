@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <thread>
 
 namespace falcon {
 
@@ -45,10 +46,20 @@ public:
     [[nodiscard]] std::shared_ptr<const Features> featureTable() const { return features_; }
 
 private:
+    // Reads the placed features and the block rules they ask for on a thread of its own, started before the buildings are read
+    // (the two are separate folders of the game's data): the two reads overlap instead of one following the other.
+    struct FeatureLoader {
+        std::thread thread;
+        std::shared_ptr<const Features> features;
+        std::string error;
+        FeatureLoader(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::filesystem::path dataRoot);
+        ~FeatureLoader();
+    };
     const worldgen::OverworldGenerator& generator_;
     const BlockRegistry& registry_;
     std::int64_t seed_;
     int beardToken_ = 0;                // the generator's beardifier hook for these buildings (cleared with us)
+    FeatureLoader featureLoader_;
     Structures structures_;              // the buildings on the ground (after the plants, so they clear them)
     std::shared_ptr<const Features> features_;
 };

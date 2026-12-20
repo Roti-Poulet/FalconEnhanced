@@ -68,6 +68,7 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
     out->torchKind_.assign(n, 0);
     out->bars_.assign(n, 0);
     out->snowLayer_.assign(n, 0);
+    out->sugarCane_.assign(n, 0);
 
     // The class chain of each block: {"name":"minecraft:tall_grass","class":["DoublePlantBlock","VegetationBlock","Block"], ...
     // (a plain scan: the file is 2 MB and this runs when a world opens).
@@ -92,8 +93,10 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
         Soil soil = Soil::None;
         if (has("CropBlock")) soil = Soil::Crops;
         else if (has("DryVegetationBlock")) soil = Soil::Dry;
-        else if (!wither && (has("DoublePlantBlock") || has("TallGrassBlock") || has("FlowerBlock") || has("SaplingBlock") || has("SweetBerryBushBlock"))) soil = Soil::Vegetation;
+        else if (!wither && (has("DoublePlantBlock") || has("TallGrassBlock") || has("FlowerBlock") || has("SaplingBlock") || has("SweetBerryBushBlock") ||
+                             has("FireflyBushBlock"))) soil = Soil::Vegetation;
         out->soil_[static_cast<std::size_t>(*block)] = soil;
+        if (has("SugarCaneBlock")) out->sugarCane_[static_cast<std::size_t>(*block)] = 1;
         if (has("SnowLayerBlock")) out->snowLayer_[static_cast<std::size_t>(*block)] = 1;
     }
     for (std::size_t i = 0; i < n; ++i) {
@@ -109,6 +112,8 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
     out->vegetationTag_ = tagBlocks(tagDir, registry, "supports_vegetation");
     out->cropsTag_ = tagBlocks(tagDir, registry, "supports_crops");
     out->dryTag_ = tagBlocks(tagDir, registry, "supports_dry_vegetation");
+    out->sugarCaneBelow_ = tagBlocks(tagDir, registry, "supports_sugar_cane");
+    out->sugarCaneSide_ = tagBlocks(tagDir, registry, "supports_sugar_cane_adjacently");
     out->cannotSupportSnow_ = tagBlocks(tagDir, registry, "cannot_support_snow_layer");
     out->supportOverrideSnow_ = tagBlocks(tagDir, registry, "support_override_snow_layer");
     return out;
@@ -148,6 +153,21 @@ bool BlockSupport::canSurvive(Block block, int x, int y, int z, const Reader& at
     }
     if (partProperty_[index] != 0) {  // A bed rests on a block that can hold it
         return isSupport(at(x, y - 1, z));
+    }
+    if (sugarCane_[index] != 0) {
+        // SugarCaneBlock.canSurvive: on #minecraft:supports_sugar_cane (or another sugar cane), or beside water or
+        // #minecraft:supports_sugar_cane_adjacently.
+        const Block below = at(x, y - 1, z);
+        if (sugarCaneBelow_[static_cast<std::size_t>(registry_->state(below).block)] != 0 || registry_->state(below).block == registry_->state(block).block) {
+            if (registry_->state(below).block == registry_->state(block).block) return true;
+            static constexpr int kSides[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (const auto& d : kSides) {
+                const StateInfo& side = registry_->state(at(x + d[0], y - 1, z + d[1]));  // (beside the block it stands on, not beside the cane)
+                if (sugarCaneSide_[static_cast<std::size_t>(side.block)] != 0 || side.has(kStateWater)) return true;
+            }
+            return false;
+        }
+        return false;
     }
     if (soil == Soil::None) return true;
     const std::size_t under = static_cast<std::size_t>(registry_->state(at(x, y - 1, z)).block);
@@ -206,7 +226,7 @@ Block BlockSupport::afterNeighborChange(Block block, int x, int y, int z, const 
         if (cannot || !(override || fullBelow || (same && layers == 8))) return commonBlocks().air;
         return block;
     }
-    if ((soil_[index] != Soil::None || torchKind_[index] != 0) && !canSurvive(block, x, y, z, at)) return commonBlocks().air;
+    if ((soil_[index] != Soil::None || torchKind_[index] != 0 || sugarCane_[index] != 0) && !canSurvive(block, x, y, z, at)) return commonBlocks().air;
     return block;
 }
 

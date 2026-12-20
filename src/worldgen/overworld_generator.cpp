@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace falcon::worldgen {
 
@@ -238,9 +239,18 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
     std::string ruleName = "minecraft:overworld";
     if (const JsonValue* mr = settingsJson.find("material_rule"); mr && mr->isString()) ruleName = mr->text;
 
+    // The biome definitions and the density functions are two folders of JSON files that do not need each other: the biome
+    // registry is read on a thread while this one builds the noise router, and the first world after launch opens that much faster.
+    std::shared_ptr<const BiomeRegistry> biomeRegistry;
+    std::string biomeError;
+    std::thread biomeThread([&] { biomeRegistry = BiomeRegistry::load(wg / "biome", biomeError); });
     std::vector<std::string> densityRefs;
-    if (!MaterialSystem::collectDensityRefs(wg, ruleName, densityRefs, error)) return nullptr;
+    if (!MaterialSystem::collectDensityRefs(wg, ruleName, densityRefs, error)) {
+        biomeThread.join();
+        return nullptr;
+    }
     g->router_ = NoiseRouter::create(wg, seed, error, options.noiseSettings, densityRefs);
+    biomeThread.join();
     if (!g->router_) return nullptr;
     const NoiseSettings& ns = g->router_->settings();
     if (ns.minY < kMinY || ns.minY + ns.height > kMaxY) {
@@ -248,8 +258,11 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
         return nullptr;
     }
 
-    g->biomeRegistry_ = BiomeRegistry::load(wg / "biome", error);
-    if (!g->biomeRegistry_) return nullptr;
+    if (!biomeRegistry) {
+        if (error.empty()) error = biomeError;
+        return nullptr;
+    }
+    g->biomeRegistry_ = std::move(biomeRegistry);
     if (!options.singleBiome.empty()) {
         const BiomeId id = g->biomeRegistry_->find(options.singleBiome);
         if (id == kNoBiome) {

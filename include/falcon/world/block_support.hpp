@@ -56,6 +56,8 @@ private:
     std::vector<std::uint8_t> partProperty_;  // per block index: 1 if it has a part = head/foot (a bed, whose two halves stand beside each other)
     std::vector<std::uint8_t> torchKind_;     // per block index: 1 a torch standing on the block below, 2 a wall torch hanging on the block behind it
     std::vector<std::uint8_t> bars_;          // per block index: 1 if it is a bars block (its four sides follow its neighbours)
+    std::vector<std::uint8_t> sugarCane_;     // per block index: 1 if it is SugarCaneBlock (its own canSurvive: soil or water beside)
+    std::vector<std::uint8_t> sugarCaneBelow_, sugarCaneSide_;  // the two block tags its rule reads
     std::vector<std::uint8_t> vegetationTag_, cropsTag_, dryTag_;  // per block index: 1 if the tag holds it
     std::vector<std::uint8_t> snowLayer_;     // per block index: 1 if it is SnowLayerBlock (the snow layer, its layers 1..8)
     std::vector<std::uint8_t> cannotSupportSnow_, supportOverrideSnow_;  // per block index: the two tags SnowLayerBlock.canSurvive reads

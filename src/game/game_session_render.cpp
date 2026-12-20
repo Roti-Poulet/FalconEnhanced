@@ -272,6 +272,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     // The pack whose gbuffers_entities program draws the mobs and the body seen from outside (null
     // until one is loaded; the renderers fall back to their own shader).
     if (mobs_) mobs_->setPack(renderer_.iris());
+    if (perspective_ != 0 || remote_) ensurePlayerBody();  // (F5 and the players of a server: made when first looked at)
     if (body_) body_->setPack(renderer_.iris());
     // The game draws the entities after the solid and cutout terrain and before the translucent terrain: water then blends over a mob
     // that is in it instead of the mob being painted on top of the water (and through it, from outside).
@@ -609,6 +610,10 @@ void GameSession::drawDebugScreen(GuiGraphics& g, int guiWidth) {
 }
 
 void GameSession::renderLoading(GuiGraphics& g, int guiWidth, int guiHeight, float deltaTicks) {
+    // A world opened on this PC is usually ready in a fraction of a second: the terrain streaming in is the feedback (it is drawn
+    // behind this already), so the screen only comes up when the wait would be noticed, or when the game asked for it (a server, a
+    // portal, a teleport, --hold-loading). This is why opening a world goes straight to the world.
+    if (!remote_ && !loadingScreenShown_ && minLoadSeconds_ <= 0.0 && loadElapsed_ < 0.4) return;
     // LevelLoadingScreen, as the game draws it when a world opens (the "other" reason: not a portal): the panorama blurred by the
     // Menu Background Blur option with the menu tint on top; then, centred, a map of the chunks around the spawn with the text
     // above it and a 200 x 2 progress bar under the text.
