@@ -561,6 +561,37 @@ int DensityGraphBuilder::Impl::fromObject(const JsonValue& j, std::string_view t
         n.f1 = 1.0f / static_cast<float>(cy);
         return add(n);
     }
+    // 26.4 replaced every `interpolated` with `upscale`: the same corner-grid interpolation (nearest neighbour at the corner, a
+    // linear blend between), but with a cell size and mode for each axis. Every use in the data the game ships with 26.4 gives
+    // x and z the same size (4, 8 or 16) and takes no other mode, which is exactly the old `interpolated`, so it is compiled
+    // to it. A graph that asks for something else is refused with a reason instead of quietly generating other terrain.
+    if (type == "upscale") {
+        const int input = child(j, "input", w);
+        if (input < 0) return -1;
+        std::int32_t cell[3] = {1, 1, 1};
+        const char* axes[3] = {"x", "y", "z"};
+        for (int axis = 0; axis < 3; ++axis) {
+            const JsonValue* a = j.find(axes[axis]);
+            if (a == nullptr) {
+                cell[axis] = 1;
+                continue;
+            }
+            if (!a->isObject() || !intField(*a, "cell_size", cell[axis], "upscale")) return -1;
+            if (cell[axis] <= 0) return fail("upscale: cell sizes must be positive");
+            if (const JsonValue* mode = a->find("mode")) {
+                if (!mode->isString() || mode->text != "interpolate_linear") return fail("upscale: only the interpolate_linear mode is supported");
+            }
+        }
+        if (cell[0] != cell[2]) return fail("upscale: cell sizes that differ between x and z are not supported");
+        Node n;
+        n.op = Op::Interpolated;
+        n.a = input;
+        n.i0 = cell[0];
+        n.i1 = cell[1];
+        n.f0 = 1.0f / static_cast<float>(cell[0]);
+        n.f1 = 1.0f / static_cast<float>(cell[1]);
+        return add(n);
+    }
     if (type == "find_top_surface") {
         Node n;
         n.op = Op::FindTopSurface;
