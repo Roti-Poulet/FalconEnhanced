@@ -182,8 +182,15 @@ private:
     };
     struct TileKeyHash {
         std::size_t operator()(const TileKey& k) const {
-            return std::hash<std::uint64_t>()((static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.tx)) * 73856093u) ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.tz)) * 19349663u) ^
-                                              (static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.level)) * 83492791u));
+            // A mixing hash: the old XOR of three small products left many keys in the same low bits, and the map is walked for
+            // every wanted tile whenever the store changes (which, while tiles arrive, is every frame).
+            std::uint64_t x = static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.tx)) * 0x9E3779B97F4A7C15ull;
+            x ^= static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.tz)) * 0xC2B2AE3D27D4EB4Full;
+            x ^= static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.level)) * 0x165667B19E3779F9ull;
+            x ^= x >> 33;
+            x *= 0xFF51AFD7ED558CCDull;
+            x ^= x >> 33;
+            return static_cast<std::size_t>(x);
         }
     };
     enum class State : std::uint8_t { Requested, Uploaded };
@@ -320,7 +327,7 @@ private:
     std::vector<Draw> draws_;     // the tiles drawn last frame, kept to be filled again (the frame makes no allocations of its own)
     std::uint64_t drawsVersion_ = 0;
     bool drawsValid_ = false;
-    std::unordered_set<TileKey, TileKeyHash> chosen_;
+
     // The pool's thread count as the tile bands use it, read once a frame (the pool's own lock is taken for it).
     int bands_ = 1;
     // Seconds since the renderer was made, from the same clock every frame (the tiles' ages for eviction).

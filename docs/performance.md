@@ -188,3 +188,22 @@ itself (the same capture, 200 fps / 5.0 ms).
 * **Translucent sprite batch.** All beacon beams of a frame share one SpriteRenderer batch (one buffer upload and one additive draw call instead of one per
   beam). Terrain translucency was already a single arena and one multi-draw pass per frame on OpenGL 4.3+, Vulkan and Direct3D 11 (the fallback backends
   still draw one section per call, as they have no indirect multi-draw).
+
+## More CPU work (2026-12-19/20)
+
+Profiled with `FALCON_SAMPLE=<file>` on the hidden `--bench 8` flight at render distance 12 (unstripped build). What changed:
+
+* **Cloud cells**: each cell is frustum-tested before its faces are built (the cells outside the view used to be built and clipped on the GPU),
+  and the 256 x 256 cloud grid wraps with one subtract/add from a base index instead of an integer modulo for every neighbour lookup. This
+  was the largest CPU item in the frame (the cell lambda was 20% of frame-thread samples before, and building a whole cell only to be
+  clipped is wasted work).
+* **LOD draw lists**: the temporary `unordered_set` of drawn keys is gone (a drawn tile is recognised by its `drawnFrame`), the recursive
+  finer-tile search is a plain generic lambda instead of a `std::function`, and the tile hash mixes its three fields with a 64-bit avalanche
+  (the old XOR of products collided often enough that the table walk showed up as ~14% of frame-thread samples while tiles streamed in).
+* **Structure jigsaws**: `Assembler::jigsawsOf` now caches each template's jigsaw blocks (parsed orientation, name, target, pool and
+  priorities) once per placement instead of scanning all of a template's blocks for every connector, template and rotation tried. The
+  jigsaw walk was 30% of worker samples.
+
+Benchmark (same 8 s flight, VSync off, hidden window): CPU per frame p50 3.2 ms before these changes, 1.4-1.5 ms after; the run made
+4,500 frames instead of 2,100. The `FALCON_SAMPLE` sampler itself slows the measured run (it suspends threads every quarter millisecond),
+so compare unprofiled runs.

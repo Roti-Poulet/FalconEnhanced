@@ -168,6 +168,15 @@ private:
     std::vector<int> shuffledTemplates(const Pool& from);
 
     // StructureTemplate.getJigsaws(pos, rotation) + Util.shuffle + the selection-priority sort.
+    struct RawJig {  // the template's jigsaw blocks in its own space, read once per template
+        int x = 0, y = 0, z = 0;
+        int front = kNorth, top = kUp;
+        bool hasFront = false, hasTop = false;
+        std::string name, target, pool;
+        bool rollable = false, hasName = false;
+        int selectionPriority = 0, placementPriority = 0;
+    };
+    const std::vector<RawJig>& rawJigs(const StructureTemplate& templ);
     std::vector<Jig> jigsawsOf(const StructureTemplate& templ, int px, int py, int pz, int rotation);
     std::vector<Jig> shuffledJigsaws(const Element& element, int px, int py, int pz, int rotation);
     static void shuffle(std::vector<Jig>& list, JavaRandom& random);
@@ -188,6 +197,7 @@ private:
     TemplateLibrary& templates_;
     JavaRandom random_;
     std::unordered_map<std::string, Pool> pools_;
+    std::unordered_map<const StructureTemplate*, std::vector<RawJig>> jigCache_;
     std::unordered_map<std::string, std::string> alias_;
     JigsawPlacement* out_ = nullptr;
 
@@ -322,16 +332,22 @@ void Assembler::shuffle(std::vector<Jig>& list, JavaRandom& random) {
     }
 }
 
-std::vector<Jig> Assembler::jigsawsOf(const StructureTemplate& templ, int px, int py, int pz, int rotation) {
-    std::vector<Jig> out;
+const std::vector<Assembler::RawJig>& Assembler::rawJigs(const StructureTemplate& templ) {
+    const auto found = jigCache_.find(&templ);
+    if (found != jigCache_.end()) return found->second;
+    std::vector<RawJig> list;
+    // A piece is tried in up to four rotations for every template of every connector, so the template's thousands of blocks are
+    // scanned once here, not for every attempt: only its jigsaw blocks matter, and their parsed state and tag never change.
+    std::vector<std::int8_t> paletteKind(templ.palette.size(), -1);  // -1 unknown, 0 not jigsaw, 1 jigsaw
     for (const StructureTemplate::Block& block : templ.blocks) {
+        std::int8_t& kind = paletteKind[block.palette];
+        if (kind < 0) kind = templ.palette[block.palette].rfind("minecraft:jigsaw", 0) == 0 ? 1 : 0;
+        if (kind == 0) continue;
         const std::string& stateText = templ.palette[block.palette];
-        if (stateText.rfind("minecraft:jigsaw", 0) != 0) continue;
-        Jig jig;
-        const std::array<int, 3> local = rotateAboutCorner(block.x, block.y, block.z, rotation);
-        jig.x = px + local[0];
-        jig.y = py + local[1];
-        jig.z = pz + local[2];
+        RawJig jig;
+        jig.x = block.x;
+        jig.y = block.y;
+        jig.z = block.z;
         const Block state = registry_.parse(stateText).value_or(Block::Air);
         if (const std::string_view orientation = registry_.get(state, "orientation"); !orientation.empty()) {
             const std::size_t underscore = orientation.rfind('_');
@@ -339,8 +355,8 @@ std::vector<Jig> Assembler::jigsawsOf(const StructureTemplate& templ, int px, in
             const std::string_view top = underscore == std::string_view::npos ? std::string_view{} : orientation.substr(underscore + 1);
             const int frontDir = directionOfName(front);
             const int topDir = directionOfName(top);
-            if (frontDir >= 0) jig.front = rotateDirection(frontDir, rotation);
-            if (topDir >= 0) jig.top = rotateDirection(topDir, rotation);
+            if (frontDir >= 0) { jig.front = frontDir; jig.hasFront = true; }
+            if (topDir >= 0) { jig.top = topDir; jig.hasTop = true; }
         }
         if (block.hasNbt) {
             jig.hasName = block.nbt.get("name") != nullptr;
@@ -351,6 +367,30 @@ std::vector<Jig> Assembler::jigsawsOf(const StructureTemplate& templ, int px, in
             jig.selectionPriority = static_cast<int>(block.nbt.getInt("selection_priority", 0));
             jig.placementPriority = static_cast<int>(block.nbt.getInt("placement_priority", 0));
         }
+        list.push_back(std::move(jig));
+    }
+    return jigCache_.emplace(&templ, std::move(list)).first->second;
+}
+
+std::vector<Jig> Assembler::jigsawsOf(const StructureTemplate& templ, int px, int py, int pz, int rotation) {
+    const std::vector<RawJig>& raw = rawJigs(templ);
+    std::vector<Jig> out;
+    out.reserve(raw.size());
+    for (const RawJig& source : raw) {
+        Jig jig;
+        const std::array<int, 3> local = rotateAboutCorner(source.x, source.y, source.z, rotation);
+        jig.x = px + local[0];
+        jig.y = py + local[1];
+        jig.z = pz + local[2];
+        if (source.hasFront) jig.front = rotateDirection(source.front, rotation);
+        if (source.hasTop) jig.top = rotateDirection(source.top, rotation);
+        jig.hasName = source.hasName;
+        jig.name = source.name;
+        jig.target = source.target;
+        jig.pool = source.pool;
+        jig.rollable = source.rollable;
+        jig.selectionPriority = source.selectionPriority;
+        jig.placementPriority = source.placementPriority;
         out.push_back(std::move(jig));
     }
     return out;

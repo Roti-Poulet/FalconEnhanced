@@ -189,9 +189,20 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             const bool belowClouds = cloudY > 0.0f;          // (the camera under the layer: its undersides show)
             const bool aboveClouds = cloudY + 4.0f < 0.0f;   // (over it: its tops)
             const float fogOut = static_cast<float>(radius) * 12.0f;
-            const auto cloudAt = [&](int x, int z) {
-                const int mx = ((x % w) + w) % w, mz = ((z % h) + h) % h;
-                return cloudCells_[static_cast<std::size_t>(mz) * static_cast<std::size_t>(w) + static_cast<std::size_t>(mx)] != 0;
+            const Frustum cloudFrustum = extractFrustum(viewProj);  // (a cell wholly outside the view draws nothing: skip it on the CPU as well)
+            // The cell grid wraps every w by h: the base cell's index is reduced once, and a relative lookup wraps with one
+            // subtract or add (the radius is at most 86 cells, far less than the 256-cell map), never an integer division.
+            const unsigned char* cells = cloudCells_.data();
+            const int baseX = ((cellX % w) + w) % w;
+            const int baseZ = ((cellZ % h) + h) % h;
+            const auto cloudAt = [=](int rx, int rz) {
+                int mx = baseX + rx;
+                if (mx >= w) mx -= w;
+                else if (mx < 0) mx += w;
+                int mz = baseZ + rz;
+                if (mz >= h) mz -= h;
+                else if (mz < 0) mz += h;
+                return cells[static_cast<std::size_t>(mz) * static_cast<std::size_t>(w) + static_cast<std::size_t>(mx)] != 0;
             };
             // The corners of each face in a cell's own space (CloudRenderer's vertex table), and the game's shade for it.
             static constexpr float kFaces[6][4][3] = {
@@ -206,9 +217,10 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             sprites_.begin(viewProj, fog, {1.0e9f, 1.0e9f + 1.0f}, cloudPlain_, nullptr, lightmapTex_);  // (the fade is in the alpha of each face, not the colour)
             cloudCellsBegun = true;
             const auto cell = [&](int rx, int rz) {
-                if (!cloudAt(cellX + rx, cellZ + rz)) return;
+                if (!cloudAt(rx, rz)) return;
                 const float ox = static_cast<float>(rx) * 12.0f - offX;
                 const float oz = static_cast<float>(rz) * 12.0f - offZ;
+                if (!cloudFrustum.mayContain({ox, cloudY, oz}, {ox + 12.0f, cloudY + 4.0f, oz + 12.0f})) return;
                 const float dy = cloudY + 2.0f;
                 const float alpha = 1.0f - std::clamp(std::sqrt(ox * ox + dy * dy + oz * oz) / fogOut, 0.0f, 1.0f);
                 if (alpha < 0.02f) return;
@@ -223,8 +235,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 }
                 if (!belowClouds) face(1, kShade[1]);
                 if (!aboveClouds) face(0, kShade[0]);
-                const bool north = !cloudAt(cellX + rx, cellZ + rz - 1), south = !cloudAt(cellX + rx, cellZ + rz + 1);
-                const bool west = !cloudAt(cellX + rx - 1, cellZ + rz), east = !cloudAt(cellX + rx + 1, cellZ + rz);
+                const bool north = !cloudAt(rx, rz - 1), south = !cloudAt(rx, rz + 1);
+                const bool west = !cloudAt(rx - 1, rz), east = !cloudAt(rx + 1, rz);
                 if (north && rz > 0) face(2, kShade[2]);
                 if (south && rz < 0) face(3, kShade[3]);
                 if (west && rx > 0) face(4, kShade[4]);

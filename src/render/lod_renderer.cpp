@@ -1424,7 +1424,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     if (!drawsValid_ || drawsVersion_ != storeVersion_) {
         draws.clear();
         // The tiles under `key` that are on the GPU, down to `depth` levels finer (the nearest ones: a tile that is there is not looked under). True if there was any.
-        const std::function<bool(const TileKey&, int)> addFinerTiles = [&](const TileKey& key, int depth) -> bool {
+        const auto addFinerTiles = [&](const TileKey& key, int depth, const auto& self) -> bool {
             if (key.level == 0 || depth == 0) return false;
             bool any = false;
             for (int b = 0; b < 2; ++b) {
@@ -1438,7 +1438,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
                             it->second.drawnFrame = frame_;
                             draws.push_back({&it->second, child, 0.0f});
                         }
-                    } else if (addFinerTiles(child, depth - 1)) {
+                    } else if (self(child, depth - 1, self)) {
                         any = true;
                     }
                 }
@@ -1469,7 +1469,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
             // Nothing of this size or coarser is there yet: the finer tiles that are (the leaf was one tile when the camera was somewhere else, and its four were drawn: until the one
             // that replaces them is made they stay, instead of a hole that shows the sky for the length of a build).
             if (tile == nullptr) {
-                addFinerTiles(w.key, 3);
+                addFinerTiles(w.key, 3, addFinerTiles);
                 continue;
             }
             if (tile->drawnFrame == frame_) continue;
@@ -1479,21 +1479,19 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         // A coarser tile that stands in for a leaf whose own tile is not there yet covers the leaf's brothers too, and they may have their tiles: both were drawn, nearly in the same plane (the
         // coarse one 0.05 lower), and the two fought over every pixel (flicker, and the coarse hills showing through the fine ground). A tile with a tile above it is not drawn: the area changes
         // from the coarse tile to the fine ones when all of them are there.
-        {
-            chosen_.clear();
-            for (const Draw& d : draws) chosen_.insert(d.key);
-            std::erase_if(draws, [&](const Draw& d) {
-                TileKey up = d.key;
-                while (up.level < topLevel_) {
-                    ++up.level;
-                    up.tx >>= 1;
-                    up.tz >>= 1;
-                    if (chosen_.count(up) != 0) return true;
-                }
-                return false;
-            });
-            chosen_.clear();
-        }
+        // (a tile drawn this frame has drawnFrame == frame_: a coarser tile in draws is one with that mark, so this needs no
+        // temporary set and no allocation for every draw)
+        std::erase_if(draws, [&](const Draw& d) {
+            TileKey up = d.key;
+            while (up.level < topLevel_) {
+                ++up.level;
+                up.tx >>= 1;
+                up.tz >>= 1;
+                const auto it = tiles_.find(up);
+                if (it != tiles_.end() && it->second.drawnFrame == frame_) return true;
+            }
+            return false;
+        });
         std::sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.tile->buffer < b.tile->buffer; });
         drawsValid_ = true;
         drawsVersion_ = storeVersion_;
