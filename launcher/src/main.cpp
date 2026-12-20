@@ -256,7 +256,7 @@ int selfTestUpdate(const std::wstring& dir) {
     const auto release = fetchLatestRelease(*http);
     if (!release) return finish(false, "the update check: " + release.error.message);
     std::string said = "latest release " + release->tag + " (this launcher is " + FALCON_LAUNCHER_VERSION + ")";
-    if (release->launcher.url.empty()) return finish(false, said + ", which carries no FalconLauncher.exe");
+    if (release->launcher.url.empty()) return finish(false, said + ", which carries no compatible launcher");
     said += ", " + release->launcher.name;
     said += releaseIsNewer(release->tag, FALCON_LAUNCHER_VERSION) ? ", newer" : ", not newer";
     const auto sha256 = assetSha256(*http, release->launcher);
@@ -327,19 +327,23 @@ int launcherMain(Instance instance, const Args& args) {
 
     std::unique_ptr<HttpClient> http = makeSystemHttpClient(std::string("FalconLauncher/") + FALCON_LAUNCHER_VERSION);
 
-#ifdef _WIN32
-    // The launcher looks after its own copy before it opens a window: one installation at %LOCALAPPDATA%\Falcon\FalconLauncher.exe,
-    // one Start menu entry, and the latest release from GitHub (see update.hpp). A test or a development build stays exactly where
+#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+    // Check for launcher updates before opening a window. A test or a development build stays exactly where
     // it was started from, updates nothing and adds no shortcut: those runs pass --mock or a --selftest-*, draw a screenshot, or
     // were built without a version. So does any run that was given a data folder of its own (FALCON_LAUNCHER_HOME).
     const bool looksAfterItself = !testRun && std::getenv("FALCON_LAUNCHER_HOME") == nullptr && !launcherIsDevelopmentBuild();
     if (looksAfterItself) {
         // (the copy that starts next makes its own single-instance mutex, so this one lets go of it first)
-        const SelfAction action = maintainSelf(*http, [&single] {
+        const SelfAction action = maintainSelf(*http, App::autoUpdate(), [&single] {
+#ifdef _WIN32
             if (single != nullptr) {
                 CloseHandle(single);
                 single = nullptr;
             }
+#else
+            if (single >= 0) ::close(single);
+            single = -1;
+#endif
         });
         if (action == SelfAction::HandedOver) {
             logLine("Falcon Launcher closed");

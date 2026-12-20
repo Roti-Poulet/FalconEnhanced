@@ -837,6 +837,11 @@ void test_mock_flow() {
     CHECK(waitFor(app, [](const json& s) { return s["phase"] == "home" && s["auth"]["status"] == "signedIn"; }));
     app.waitIdle();
     CHECK(parse(app.stateJson())["account"]["owns"].get<bool>());
+    CHECK(App::autoUpdate() && parse(app.stateJson())["settings"]["autoUpdate"] == true);
+    CHECK(parse(app.handleMessage(R"({"id":30,"method":"setSetting","params":{"key":"autoUpdate","value":false}})"))["ok"] == true);
+    CHECK(!App::autoUpdate() && parse(app.stateJson())["settings"]["autoUpdate"] == false);
+    CHECK(parse(app.handleMessage(R"({"id":31,"method":"setSetting","params":{"key":"autoUpdate","value":true}})"))["ok"] == true);
+    CHECK(App::autoUpdate() && parse(app.stateJson())["settings"]["autoUpdate"] == true);
     CHECK(parse(app.handleMessage(R"({"id":3,"method":"launch"})"))["ok"].get<bool>());
     // "running" only lasts the scaled mock wait (a few dozen milliseconds at the test speed). A loaded
     // machine can go a whole poll interval without looking, so the states the page was sent count too.
@@ -1499,8 +1504,12 @@ void test_launcher_update() {
         {"name":"FalconLauncher-linux-x86_64","browser_download_url":"https://example.invalid/linux","digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"},
         {"name":"FalconLauncher.exe","browser_download_url":"https://example.invalid/win","digest":"sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"},
         {"name":"FalconLauncher.exe.sha256","browser_download_url":"https://example.invalid/win.sha256","digest":null}]})";
+    const auto portable = parseLatestRelease(answer, "FalconLauncher-linux-x86_64");
+    CHECK(portable.ok() && portable->launcher.url == "https://example.invalid/linux" && portable->launcher.sha256 == std::string(64, '1') &&
+          portable->launcher.sha256Url.empty());  // the Windows checksum must not be used for Linux
     const auto release = parseLatestRelease(answer);
     CHECK(release.ok());
+    if (!release) return;
     CHECK(release->tag == "v1.4.5" && release->launcher.name == "FalconLauncher.exe" && release->launcher.url == "https://example.invalid/win");
     CHECK(release->launcher.sha256 == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");  // (folded, as it compares)
     CHECK(release->launcher.sha256Url == "https://example.invalid/win.sha256");

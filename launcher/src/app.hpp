@@ -62,6 +62,7 @@ public:
 
     [[nodiscard]] std::string handleMessage(const std::string& message);
     [[nodiscard]] std::string stateJson() const;
+    [[nodiscard]] static bool autoUpdate();
     void shutdown();
     void waitIdle();  // until the current background job (if any) has finished: for tests
 
@@ -111,8 +112,8 @@ private:
     void setGameProgress(const std::string& status, const InstallProgress& p);
     [[nodiscard]] std::string gameIdleStatus() const;
 
-    [[nodiscard]] nlohmann::json loadConfig() const;
-    void saveConfig(const nlohmann::json& config) const;
+    [[nodiscard]] static nlohmann::json loadConfig();
+    bool saveConfig(const nlohmann::json& config) const;
     [[nodiscard]] std::filesystem::path accountFile() const;
 
     HttpClient& http_;

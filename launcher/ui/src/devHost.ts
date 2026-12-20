@@ -25,9 +25,10 @@ const base = (): LauncherState => ({
   auth: { configured: true, status: 'signedIn', message: '', error: null },
   account: { name: 'FalconPlayer', uuid: '069a79f444e94726a5befca90e38aaf5', owns: true, hasProfile: true, avatar: devAvatar() },
   game: { status: 'ready', phase: '', label: '', done: 0, total: 0, error: null, version: '26.4', data: true },
-  settings: { keepOpen: true },
+  settings: { keepOpen: true, autoUpdate: true },
   mods: { dir: 'C:/Users/you/AppData/Local/Falcon/mods', gameVersion: '26.4', installed: {}, busy: {}, blocked: [] },
   shaders: { dir: 'C:/Users/you/AppData/Local/Falcon/shaderpacks', gameVersion: '26.4', installed: {}, busy: {}, enabled: '' },
+
 });
 
 function stateFor(name: string): LauncherState {
@@ -113,6 +114,13 @@ export function createDevHost(deliver: (message: unknown) => void): { send: (mes
       if (request.method === 'uiReady') {
         state = stateFor(window.location.hash.replace('#', ''));
         deliver({ event: 'state', state });
+      }
+      if (request.method === 'setSetting') {
+        const key = request.params?.key;
+        if (key === 'keepOpen' || key === 'autoUpdate') {
+          state = { ...state, settings: { ...state.settings, [key]: Boolean(request.params?.value) } };
+          deliver({ event: 'state', state });
+        }
       }
       if (request.method === 'searchMods') {
         // Like the launcher: the answer comes later.

@@ -33,6 +33,13 @@ export function SettingsPage({ state }: { state: LauncherState }) {
 
       <section className="card">
         <h2>General</h2>
+        {state.app.platform !== 'macos' && (
+          <Row title="Update Falcon automatically" description={state.app.platform === 'linux'
+            ? 'Check GitHub at startup. The portable FalconLauncher-linux-x86_64 uses the verified update on its next launch.'
+            : 'Check GitHub at startup and install verified updates for the launcher and bundled client.'}>
+            <Switch label="Update Falcon automatically" checked={state.settings.autoUpdate} onChange={(value) => void call('setSetting', { key: 'autoUpdate', value })} />
+          </Row>
+        )}
         <Row title="Keep the launcher open while Falcon runs" description="Otherwise the launcher minimises when the game starts and comes back when you close it.">
           <Switch label="Keep the launcher open while Falcon runs" checked={state.settings.keepOpen} onChange={(value) => void call('setSetting', { key: 'keepOpen', value })} />
         </Row>
