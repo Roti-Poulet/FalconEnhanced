@@ -309,6 +309,8 @@ int launcherMain(Instance instance, const Args& args) {
         if (HWND other = FindWindowW(L"FalconLauncherWindow", nullptr)) {
             ShowWindow(other, SW_RESTORE);
             SetForegroundWindow(other);
+        } else {
+            logLine("another Falcon Launcher process is running (it is still starting, or has no window yet)");
         }
         return 0;
     }
