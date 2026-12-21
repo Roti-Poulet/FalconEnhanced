@@ -312,8 +312,8 @@ void Structures::oceanRuinPieces(Placer& at, bool warm, float largeProbability, 
     if (warm) {
         addPiece(pickOne(warmRuins(large), random), chunkMinX, chunkMinZ, baseRotation, integrity);
     } else {
-        const int index = random.nextInt(8);
         const auto& brick = coldRuins(large, 0);
+        const int index = random.nextInt(static_cast<std::int32_t>(brick.size()));  // (8 small ruins, only 4 big ones)
         addPiece(brick[static_cast<std::size_t>(index)], chunkMinX, chunkMinZ, baseRotation, integrity);
         if (large) {
             // The same ruin again in cracked and in mossy stone, at the same place, each more broken than the last.
