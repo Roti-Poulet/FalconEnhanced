@@ -235,9 +235,77 @@ void applyStatus(const nlohmann::json& status, PingSnapshot& out) {
 
 }  // namespace
 
+// Strict IP-literal check, written by hand instead of calling inet_pton: that function only exists in WS2_32 from Windows Vista on, and importing
+// it stops the executable from loading on Windows XP. The rules match inet_pton: dotted-quad IPv4 with four decimal parts of 0-255 and no leading
+// zeros; IPv6 with at most one "::", 1-4 hex digits per group, and an optional trailing IPv4 part. No zone ("%eth0") and no brackets.
+namespace {
+
+bool parseIpv4(std::string_view s) {
+    int parts = 0;
+    size_t i = 0;
+    while (i <= s.size()) {
+        size_t start = i;
+        int value = 0;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+            value = value * 10 + (s[i] - '0');
+            if (value > 255) return false;
+            ++i;
+        }
+        const size_t digits = i - start;
+        if (digits == 0 || digits > 3) return false;
+        if (digits > 1 && s[start] == '0') return false;
+        ++parts;
+        if (i == s.size()) break;
+        if (s[i] != '.') return false;
+        ++i;
+    }
+    return parts == 4;
+}
+
+bool parseIpv6(std::string_view s) {
+    if (s.empty()) return false;
+    int groups = 0;        // 16-bit groups seen (an embedded IPv4 counts as two)
+    bool compressed = false;
+    size_t i = 0;
+    if (s[0] == ':') {     // a leading ':' is only valid as the start of "::"
+        if (s.size() < 2 || s[1] != ':') return false;
+        compressed = true;
+        i = 2;
+        if (i == s.size()) return true;
+    }
+    while (i < s.size()) {
+        size_t start = i;
+        int hex = 0;
+        while (i < s.size() && ((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F'))) {
+            ++hex;
+            ++i;
+        }
+        if (i < s.size() && s[i] == '.') {  // embedded IPv4, must be the last thing
+            if (!parseIpv4(s.substr(start))) return false;
+            groups += 2;
+            i = s.size();
+            break;
+        }
+        if (hex == 0 || hex > 4) return false;
+        ++groups;
+        if (i == s.size()) break;
+        if (s[i] != ':') return false;
+        ++i;
+        if (i == s.size()) return false;    // trailing single ':'
+        if (s[i] == ':') {                  // "::"
+            if (compressed) return false;
+            compressed = true;
+            ++i;
+            if (i == s.size()) break;
+        }
+    }
+    return compressed ? groups < 8 : groups == 8;
+}
+
+}  // namespace
+
 bool isIpLiteral(const std::string& host) {
-    unsigned char buffer[sizeof(struct in6_addr)];
-    return inet_pton(AF_INET, host.c_str(), buffer) == 1 || inet_pton(AF_INET6, host.c_str(), buffer) == 1;
+    return parseIpv4(host) || parseIpv6(host);
 }
 
 // _minecraft._tcp.<host> SRV record: where the server really is, when its address has the default

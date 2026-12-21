@@ -64,7 +64,7 @@ if(WIN32)
     target_compile_definitions(falcon_launcher_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
     # (wintrust: the Authenticode check of the extracted client and of the WebView2 installer, src/setup.cpp; version: the version of a
     #  launcher file, src/update.cpp)
-    target_link_libraries(falcon_launcher_core PUBLIC winhttp bcrypt crypt32 ole32 shell32 shlwapi uuid advapi32 wintrust version)
+    target_link_libraries(falcon_launcher_core PUBLIC winhttp crypt32 ole32 shell32 shlwapi uuid advapi32 wintrust version)  # (bcrypt.dll is loaded at run time: see include/falcon/platform/bcrypt_runtime.hpp)
 else()
     # HTTP/1.1 over OpenSSL (the part the game shares: src/platform/tls_http.cpp), SHA-1 and SHA-256 on OpenSSL, the folders by system.
     find_package(Threads REQUIRED)
