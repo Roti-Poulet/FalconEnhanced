@@ -228,15 +228,17 @@ if(NOT MSVC)
     endif()
 endif()
 
-# The PE header Windows programs normally carry: an OS and subsystem version of 6.1 instead of GNU ld's 4.0/5.2 (a value from before Windows XP), and a
-# timestamp taken from the content rather than the clock. Neither touches the code; both make the file look like (and be) an ordinary program that can be
-# built twice to the same bytes. MSVC sets the same fields from the SDK defaults.
+# PE header: OS and subsystem version 4.0, so that the Windows XP loader accepts the exe (a higher version than the running
+# system's gives "is not a valid Win32 application"). src/compat/winxp.c replaces the imports XP does not have. A fixed
+# timestamp lets the same sources be built twice to the same bytes. MSVC is left to the SDK defaults.
 function(falcon_windows_link_options target)
     if(NOT WIN32 OR MSVC)
         return()
     endif()
-    target_link_options(${target} PRIVATE -Wl,--major-os-version,6 -Wl,--minor-os-version,1)
-    target_link_options(${target} PRIVATE -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,1)
+    target_link_options(${target} PRIVATE -Wl,--major-os-version,4 -Wl,--minor-os-version,0)
+    target_link_options(${target} PRIVATE -Wl,--major-subsystem-version,4 -Wl,--minor-subsystem-version,0)
+    # A direct object of the exe, so that its symbols win over the import libraries.
+    target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/compat/winxp.c")
     if(FALCON_REPRODUCIBLE)
         target_link_options(${target} PRIVATE -Wl,--no-insert-timestamp)
     endif()
