@@ -20,6 +20,7 @@
 #include "falcon/render/async_cull.hpp"
 #include "falcon/render/camera.hpp"
 #include "falcon/render/sprite_renderer.hpp"
+#include "falcon/world/collision_shapes.hpp"  // Aabb: the boxes of the block shape a broken block throws its bits from
 
 #include <array>
 #include <cstdint>
@@ -54,6 +55,7 @@ struct Particle {
     double age = 0.0;                       // ticks it has lived
     double lifetime = 20.0;                 // ticks it lives (a second)
     float gravity = 0.04f;                  // blocks a tick squared, taken off vy (Particle.tick's 0.04 times the type's own gravity)
+    float gameGravity = -1.0f;              // >= 0: the game's own Particle.gravity factor (Particle.tick takes 0.04 * it off vy); < 0: use gravity above
     float drag = 0.98f;                     // what is left of its speed after a tick (Particle.friction)
     float restDrag = 0.7f;                  // ... for the two flat axes while it lies on the ground (Particle.tick's onGround damping): the landing friction
     float bounce = 0.0f;                    // what is left of the fall when it lands: 0 stops it there (the game's own), 0.4 hops and comes down again (the
@@ -65,6 +67,9 @@ struct Particle {
     float size = 0.1f;                      // half the width of its picture, in blocks (SingleQuadParticle.getQuadSize)
     Curve sizeCurve = Curve::Constant;      // how that size changes from the tick it appears to the one it goes out
     std::array<float, 3> color{1.0f, 1.0f, 1.0f};  // multiplied into the picture (TerrainParticle dims its block's picture to 0.6 grey)
+    // TerrainParticle's random quarter of the block picture: uo and vo of the game, each in [0, 3): the picture is cut into a 1/4-wide window at that place (and
+    // the U direction is reversed). Negative: not a terrain particle; a block picture is then cut into the 4 x 4 quarter cells its layer holds.
+    float texU = -1.0f, texV = 0.0f;
     float alpha = 1.0f;
     Curve alphaCurve = Curve::Constant;     // ... and how its opacity does
     // The picture: a rectangle of the particle atlas (`sheet` picks the set its frames are in, `frame` which of them), or `layer` of the block pictures when
@@ -73,11 +78,14 @@ struct Particle {
     int frame = 0;
     int frameCount = 1;
     int frameTicks = 1;    // ticks one frame of the set is shown (the game's animation frametime, one tick unless the data says otherwise)
+    bool lifeFrames = false;  // choose the frame by age over lifetime (SpriteSet.get(age, lifetime)), not a new frame every frameTicks
     int layer = -1;
     std::uint8_t sky = 15, block = 0;  // the light of the block it is in (Particle.getLightColor)
     bool fullBright = false;           // drawn at its own brightness, whatever light is there (flame, lava, a spark)
-    bool collide = false;              // falls onto the blocks below it instead of through them (Particle.move, and a block's bits)
-    bool onGround = false;             // resting on a block: it is slowed to restDrag and stops falling
+    bool collide = false;              // hasPhysics: lands on the blocks round it instead of falling through them (Particle.move)
+    bool onGround = false;             // landed this tick (Particle.move: the fall was stopped going down); slows the flat axes by restDrag
+    bool stoppedByCollision = false;   // Particle.move: a fall into a floor stopped short: it stays where it is from then on
+    bool speedUpWhenYMotionIsBlocked = false;  // Particle.tick: speed up across the ground when the fall was stopped (BaseAshSmokeParticle)
     Facing facing = Facing::Billboard;
     Blend blend = Blend::Alpha;
     bool critTint = false;             // CritParticle.tick: green and blue fade (0.96 and 0.9 a tick), turning the star golden as it falls
@@ -179,11 +187,21 @@ public:
     void add(const Particle& particle);
     // The bits a broken block throws, out of the block's own "particle" picture (`layer` of the block texture array) dimmed to `tint`: one for every quarter
     // cell of the block's shape, thrown away from the middle and living a fifth of a second to two (TerrainParticle).
-    std::size_t spawnBlockBits(int x, int y, int z, int layer, const std::array<float, 3>& tint, int count);
+    // TerrainParticle / ClientLevel.addDestroyBlockEffect: the bits a broken block throws, out of the picture of layer `layer`, dimmed by the block's tint.
+    // `shapeBoxes` are the boxes of the block's shape (in block space): each is cut into cells a quarter block wide (at least two along every axis), and
+    // every cell throws one particle from its middle, away from the middle of the block (the game's 0.25 grid, min(1, span) and at least 2).
+    std::size_t spawnTerrainParticles(int x, int y, int z, int layer, std::uint32_t blockTint, const std::vector<Aabb>& shapeBoxes);
     // The stars of a critical hit (the animate packet's action 1 and 2): TrackingEmitter's three ticks of particles inside the
     // entity's box, each a CritParticle (falling fast, a few ticks long, a random grey tint that turns yellow; magic is the
     // enchanted hit: the same particle tinted green). `x, y, z` is the bottom middle of the entity, width and height its box.
     std::size_t spawnAttack(double x, double y, double z, double width, double height, bool magic);
+    // One particle of a named set created the way SingleQuadParticle is: the game's Particle(x, y, z, xSpeed, ySpeed, zSpeed) scatter (a random
+    // jitter of +/-0.4 on each axis, made a unit vector and given a speed of (nextFloat + nextFloat + 1) * 0.15 * 0.4, then 0.1 up), the base
+    // lifetime of 4 / (nextFloat * 0.9 + 0.1) ticks and a quad 0.1 * (nextFloat * 0.5 + 0.5) * 2 wide. What a named server burst makes.
+    std::size_t spawnNamed(std::string_view name, double x, double y, double z, double xs, double ys, double zs, bool force = false);
+    // Whether a particle the game adds through ClientLevel.addParticle is let in (distance and the Particles option: ClientLevel.doAddParticle). Without one,
+    // every particle that asks is let in (the mods, and tests). Terrain particles never ask.
+    void setSpawnPolicy(std::function<bool(double, double, double)> policy) { spawnPolicy_ = std::move(policy); }
 
     // One game tick (a twentieth of a second): age, gravity, drag, the move and what it lands on, the animation frame, and the light of the block it is in. `level`
     // is what a colliding particle lands on (null: it falls through everything).
@@ -220,6 +238,10 @@ private:
     bool resolveSheet(std::string_view name, int& sheet, int& frames);
     // `count` particles of the burst round one place, with the tint given: the loop that spawn() and spawnBatch() both run.
     std::size_t emitAt(const ParticleBurst& burst, double x, double y, double z, const std::array<float, 3>& colour, int count, int sheet, int frames);
+    // Particle(ClientLevel, x, y, z, xSpeed, ySpeed, zSpeed)'s scatter: turns the speed asked for into the velocity the particle really gets.
+    void scatterVelocity(double xs, double ys, double zs, double& vx, double& vy, double& vz);
+    [[nodiscard]] int randomInt(int bound);
+    void moveParticle(Particle& p, const Level* level);
     // Packs one decoded sprite into the atlas (a tall picture - frames one under another - is split into its frames first, as the stitcher does).
     void packSprite(const Image& image, std::vector<ParticleSprite>& frames);
     void dropOldest(std::size_t room);
@@ -253,9 +275,14 @@ private:
     std::unordered_map<std::string, std::uint32_t> sheetIndex_;
     std::unordered_map<std::string, std::uint32_t> missing_;  // names with no sprites here, so a bad name is not read again every tick
     std::function<void(int, int, int, int&, int&)> light_;
+    std::function<bool(double, double, double)> spawnPolicy_;
     std::size_t dropped_ = 0;
     unsigned seed_ = 12345u;
     float gamma_ = 0.0f;
+    // TrackingEmitter: a crit hit's three ticks of stars, the entity's box followed from tick to tick.
+    struct AttackEmitter { double x = 0.0, y = 0.0, z = 0.0, width = 0.6, height = 1.8; bool magic = false; int ticksLeft = 0; int sheet = -1; int frames = 1; };
+    std::vector<AttackEmitter> attackEmitters_;
+    std::size_t emitAttackRound(AttackEmitter& emitter);
 };
 
 }  // namespace falcon

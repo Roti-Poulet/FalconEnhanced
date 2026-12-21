@@ -1616,15 +1616,15 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             const bool readable = skipParticleData(kind == particleKinds_.end() ? ParticleData::None : kind->second, r, componentIds_);
             const bool overrideLimiter = r.boolean();
             const bool alwaysShow = r.boolean();
-            (void)overrideLimiter;
-            (void)alwaysShow;
             const double x = r.f64(), y = r.f64(), z = r.f64();
             const double sx = r.f32(), sy = r.f32(), sz = r.f32();
             const double vx = r.f32(), vy = r.f32(), vz = r.f32();
             const int count = r.varint();
-            r.varint();  // the way they are scattered
+            const int randomization = r.varint();  // 0 DEFAULT, 1 ALTERNATIVE, 2 ALTERNATIVE_WITH_SPEED
             const auto name = particleNames_.find(type);
-            if (readable && r.ok && name != particleNames_.end() && h.particles) h.particles(name->second, x, y, z, sx, sy, sz, vx, vy, vz, count);
+            if (readable && r.ok && name != particleNames_.end() && h.particles) {
+                h.particles(name->second, x, y, z, sx, sy, sz, vx, vy, vz, count, randomization, overrideLimiter, alwaysShow);
+            }
             break;
         }
         // ClientboundCommandSuggestionsPacket: the number of the question, the range of the command text being replaced (in the text after the slash), and
@@ -2199,7 +2199,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                     at = true;
                 }
                 if (at)  // (LivingEntity shows them about the target's middle: eight stars, each drifting a little)
-                    h.particles(action == 1 ? "crit" : "enchanted_hit", px, py + 0.5, pz, 0.4, 0.4, 0.4, 0.15, 0.15, 0.15, 8);
+                    h.particles(action == 1 ? "crit" : "enchanted_hit", px, py + 0.5, pz, 0.4, 0.4, 0.4, 0.15, 0.15, 0.15, 8, 0, false, false);
             }
             break;
         }

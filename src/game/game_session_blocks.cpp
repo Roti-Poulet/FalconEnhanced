@@ -199,6 +199,23 @@ void GameSession::damageHeldTool(int amount) {
     }
 }
 
+// TerrainParticle's colour in the game: 0.6 times the block's first tint source at the block's place (BlockColors.getTintSource(state, 0).colorAsTerrainParticle,
+// then the particle's constructor). A grass block's tint source answers -1 there (BiomeColors is not asked: its bits are dirt, untinted), most blocks have no
+// tint source at all; foliage, stems, sugar cane and water take their biome's colour.
+void GameSession::spawnBlockBreakParticles(Block broken, int x, int y, int z) {
+    const StateRender& state = models_.render(broken);
+    if (registry_->isAir(broken)) return;
+    std::uint32_t tint = 0xFFFFFF;
+    if (registry_->type(broken).name != "grass_block") {
+        int biome = -1;
+        if (const Chunk* chunk = renderer_.level().chunk({chunkOf(x), chunkOf(z)}); chunk != nullptr && chunk->biomes) {
+            biome = chunk->biomes->at(x & 15, y, z & 15);
+        }
+        tint = models_.tintColorForBiome(state, biome, x, z);
+    }
+    particles_.spawnTerrainParticles(x, y, z, static_cast<int>(state.particleLayer), tint, blockOutlines().shape(broken).boxes);
+}
+
 void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
     const Block broken = renderer_.level().block(x, y, z);
     // Block.playerWillDestroy, which ServerPlayerGameMode.destroyBlock calls just before the block goes (the creative instant break goes through the
@@ -228,14 +245,9 @@ void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
             playBlockSound(broken, "break", breakOrPlaceMix(type.soundVolume, type.soundPitch), SoundSource::Blocks, &where);
         }
     }
-    // Video Settings' Particles: the particles of a broken block, taken from the model's own particle picture (64 for a full
-    // cube; Decreased keeps a few, Minimal none). On a server that event comes with the server's answer, so it is not done twice here.
-    const int bits = services_.options.particles == ParticleStatus::All ? 64 : services_.options.particles == ParticleStatus::Decreased ? 21 : 0;
-    if (!remote_ && bits > 0) {
-        // The particle engine throws them: the block's own "particle" picture (a grass block throws dirt, a log its bark), dimmed to 60% (TerrainParticle).
-        const std::array<float, 3> dim{0.6f, 0.6f, 0.6f};
-        particles_.spawnBlockBits(x, y, z, static_cast<int>(models_.render(broken).particleLayer), dim, bits);
-    }
+    // Video Settings' Particles does not touch these: a broken block always throws its bits (ClientLevel.addDestroyBlockEffect is called straight from the
+    // break event, past ClientLevel.addParticle). On a server that event comes with the server's answer, so it is not done twice here.
+    if (!remote_) spawnBlockBreakParticles(broken, x, y, z);
     if (!survival || remote_ || !gameRuleOn("block_drops")) return;  // (on a server the loot is the server's)
     const ItemStack tool = inventory_.selectedItem();
     collectDrop(broken, x, y, z, tool, !mining_ || mining_->correctForDrops(tool, broken));

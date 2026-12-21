@@ -210,6 +210,12 @@ public:
     [[nodiscard]] WorldRenderer& renderer() { return renderer_; }
     // The particles of this world: what a mod asks for a burst of them (ParticleSystem::spawn, the game's ParticleEngine.add).
     [[nodiscard]] ParticleSystem& particles() { return particles_; }
+    // ClientboundLevelParticlesPacket's scatter (ClientPacketListener.handleParticleEvent, then ClientLevel.addParticle): the server's burst, as the network
+    // handler and the /particle command both hand it on. `sx..sz` is the box, `vx..vz` the speed per axis, `count` how many (0: one, with speed times box),
+    // `randomization` 0 DEFAULT (nextGaussian), 1 ALTERNATIVE (nextDouble times the box), 2 ALTERNATIVE_WITH_SPEED (also nextDouble times the speed),
+    // `force` the override-limiter / always-show pair (past the 32-block reach and the Particles option).
+    void addLevelParticles(const std::string& particle, double x, double y, double z, double sx, double sy, double sz, double vx, double vy, double vz, int count,
+                           int randomization, bool force);
     // The emitters of this world: a place a mod makes that keeps putting particles out, one tick after another (render/particle_emitters.hpp). They are the
     // session's own and go where the world goes, so a mod's emitter survives a portal even though the particles themselves do not.
     [[nodiscard]] ParticleEmitters& emitters() { return emitters_; }
@@ -679,6 +685,8 @@ private:
     void collectDrop(Block broken, int x, int y, int z, const ItemStack& tool, bool correctTool);
     // A block taken out of the world by the player: the block goes, it sounds, and in survival it drops what its loot table says (and wears the tool).
     void breakBlockAt(int x, int y, int z, bool survival);
+    // ClientLevel.addDestroyBlockEffect: the bits a broken block throws, out of its own particle picture, through the cells of its shape (TerrainParticle).
+    void spawnBlockBreakParticles(Block broken, int x, int y, int z);
     void digSurvival(double dt, bool fresh);   // MultiPlayerGameMode.startDestroyBlock / continueDestroyBlock; `fresh`: the button went down this frame
     void stopDigging(bool abort = true);  // (on a server an abort is told to it)
     void swingArm(bool offhand = false);  // that hand swings (and on a server the arm swing is told to it)

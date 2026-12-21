@@ -1109,18 +1109,20 @@ void CommandRunner::particleCommand() {
         at = position(arg("pos"), false);
         if (!at.ok) return;
     }
-    Pos delta{0.5, 0.5, 0.5, true};
+    // ParticleCommand's own defaults: no delta, no speed, count 0 (one particle, whose velocity is the speed times the box - zero - and the particle's
+    // scatter on top). The server sends this as a level_particles packet, so the client scatters it exactly as ClientPacketListener.handleParticleEvent
+    // does (GameSession::addLevelParticles: nextGaussian() * box and nextGaussian() * speed for DEFAULT).
+    Pos delta{0.0, 0.0, 0.0, true};
     if (find("delta") != nullptr) {
         delta = position(arg("delta"), false);
         if (!delta.ok) return;
     }
-    const float speed = find("speed") != nullptr ? static_cast<float>(std::atof(arg("speed").c_str())) : 1.0f;
-    const int count = find("count") != nullptr ? std::min(4096, std::max(1, std::atoi(arg("count").c_str()))) : 1;
-    // The game's speed is blocks a tick; the engine takes the same, and the delta is the spread round the place.
-    const std::size_t made = s.particles().spawn(name, at.x, at.y, at.z, 0.0, 0.0, 0.0, count, std::max(delta.x, delta.z) == 0.0 ? 0.0f : static_cast<float>(delta.x),
-                                                speed, 1.0f, 0.1f, std::array<float, 3>{1.0f, 1.0f, 1.0f}, false);
-    if (made == 0) return fail(tr("commands.particle.failed") + " (this game's assets have no particle '" + name + "')");
-    say(tr("commands.particle.success", {name, std::to_string(made)}));
+    const float speed = find("speed") != nullptr ? static_cast<float>(std::atof(arg("speed").c_str())) : 0.0f;
+    const int count = find("count") != nullptr ? std::min(4096, std::max(0, std::atoi(arg("count").c_str()))) : 0;
+    const bool force = std::find(literals.begin(), literals.end(), "force") != literals.end();
+    if (!s.particles().hasSprites(name)) return fail(tr("commands.particle.failed") + " (this game's assets have no particle '" + name + "')");
+    s.addLevelParticles(name, at.x, at.y, at.z, delta.x, delta.y, delta.z, speed, speed, speed, count, 0, force);
+    say(tr("commands.particle.success", {name}));
 }
 
 // ---- /playsound and /stopsound (PlaySoundCommand, StopSoundCommand) -----------------------------------------------

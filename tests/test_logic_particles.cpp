@@ -138,7 +138,7 @@ void testParticles() {
         chunk->sections[7] = builder.build();
         level.putChunk(ChunkPos{0, 0}, chunk);
         ParticleSystem engine;
-        Particle p = makeParticle(0.5, 63.9, 0.5);
+        Particle p = makeParticle(0.5, 64.15, 0.5);
         p.vx = 0.1;
         p.vy = -0.5;
         p.gravity = 0.04f;
@@ -146,10 +146,14 @@ void testParticles() {
         engine.add(p);
         engine.tick(&level);
         const Particle& landed = engine.particles().front();
-        LCHECK(near(landed.y, 64.02, 1.0e-6));  // (just over the top of the block at y 63)
-        LCHECK(near(landed.vy, 0.0));
+        LCHECK(near(landed.y, 64.0, 1.0e-6));  // (the bottom of its 0.2 box on the top of the block at y 63)
         LCHECK(landed.onGround);
-        LCHECK(near(landed.vx, 0.1 * 0.7, 1.0e-6));  // (the two flat axes are slowed to the rest drag, not to the flight drag)
+        LCHECK(near(landed.vx, 0.1 * 0.98 * 0.7, 1.0e-6));  // (friction 0.98 first, then the 0.7 of a particle on the ground)
+        LCHECK(near(landed.vy, (-0.5 - 0.04) * 0.98, 1.0e-6));  // (the game leaves the fall in yd; the next tick stops it for good)
+        LCHECK(!landed.stoppedByCollision);
+        engine.tick(&level);
+        const Particle& resting = engine.particles().front();
+        LCHECK(near(resting.y, 64.0, 1.0e-6) && resting.onGround && resting.stoppedByCollision);
         LCHECK(level.block(0, 63, 0) != Block::Air);  // (the world is really there)
     }
 
@@ -165,23 +169,42 @@ void testParticles() {
         LCHECK(engine.particles().front().y < 63.9);
     }
 
-    // The bits of a broken block (the session's breakBlockAt asks for these): one for every quarter cell of the block, out of the block's own picture (`layer`), dimmed
-    // to the tint, thrown away from the middle, falling onto what is below them, and gone in between a fifth of a second and two (TerrainParticle).
+    // The bits of a broken block (ClientLevel.addDestroyBlockEffect + TerrainParticle): one for every quarter-block cell of the shape's boxes (a full cube
+    // is 4 x 4 x 4, 64), out of the block's own picture at a point a quarter of it wide drawn at random (and mirrored in U), dimmed to 0.6 times the tint, each
+    // given the game's Particle scatter (the cell's offset from the middle plus a random +/-0.4, made a unit vector and given a speed of
+    // (nextFloat + nextFloat + 1) * 0.15 * 0.4, then 0.1 up), a random size from 0.05 to 0.1, and an integer life of 4 / (nextFloat * 0.9 + 0.1) ticks.
     {
         ParticleSystem engine;
-        const std::array<float, 3> dim{0.6f, 0.6f, 0.6f};
-        LCHECK(engine.spawnBlockBits(10, 20, 30, 7, dim, 21) == 21);  // (Decreased keeps a fifth of the 64 cells, spread over the block)
-        LCHECK(engine.count() == 21);
-        bool inside = true, falling = true, tinted = true, lived = true;
+        const std::vector<Aabb> cube = {{0.0, 0.0, 0.0, 1.0, 1.0, 1.0}};
+        LCHECK(engine.spawnTerrainParticles(10, 20, 30, 7, 0xFFFFFFu, cube) == 64);
+        LCHECK(engine.count() == 64);
+        bool cells = true, moving = true, tinted = true, lived = true, sized = true, uvs = true, gravityOk = true;
         for (const Particle& p : engine.particles()) {
-            if (p.x < 10.0 || p.x >= 11.0 || p.y < 20.0 || p.y >= 21.0 || p.z < 30.0 || p.z >= 31.0) inside = false;
-            if (!p.collide || p.gravity != 0.04f) falling = false;
+            // The cell middle: 1/8, 3/8, 5/8, 7/8 of the block on every axis.
+            for (const double off : {p.x - 10.0, p.y - 20.0, p.z - 30.0}) {
+                const double eighths = off * 8.0;
+                if (std::fabs(eighths - std::round(eighths)) > 1.0e-9 || (static_cast<int>(std::lround(eighths)) & 1) == 0) cells = false;
+            }
+            // The scatter: the length of (vx, vy - 0.1, vz) is the speed picked for it, between 0.06 and 0.18.
+            const double speed = std::sqrt(p.vx * p.vx + (p.vy - 0.1) * (p.vy - 0.1) + p.vz * p.vz);
+            if (speed < 0.059 || speed > 0.181) moving = false;
+            if (!p.collide || p.gameGravity != 1.0f || p.drag != 0.98f) gravityOk = false;
             if (p.color[0] != 0.6f || p.color[1] != 0.6f || p.color[2] != 0.6f) tinted = false;
             if (p.layer != 7 || p.sheet >= 0) tinted = false;
-            if (p.lifetime < 4.0 || p.lifetime > 40.0) lived = false;
+            if (p.lifetime < 4.0 || p.lifetime > 40.0 || p.lifetime != std::floor(p.lifetime)) lived = false;
+            if (p.size < 0.05f - 1.0e-6f || p.size > 0.1f + 1.0e-6f) sized = false;
+            if (p.texU < 0.0f || p.texU >= 3.0f || p.texV < 0.0f || p.texV >= 3.0f) uvs = false;
         }
-        LCHECK(inside && falling && tinted && lived);
-        LCHECK(engine.spawnBlockBits(0, 0, 0, 0, dim, 0) == 0);  // (Particles: Minimal throws none)
+        LCHECK(cells && moving && tinted && lived && sized && uvs && gravityOk);
+        // The shape decides the count: a slab is 4 x 2 x 4, a torch-sized post at least 2 x 3 x 2, nothing for no boxes.
+        LCHECK(engine.spawnTerrainParticles(0, 0, 0, 0, 0xFFFFFFu, {{0.0, 0.0, 0.0, 1.0, 0.5, 1.0}}) == 32);
+        LCHECK(engine.spawnTerrainParticles(0, 0, 0, 0, 0xFFFFFFu, {{0.375, 0.0, 0.375, 0.625, 0.625, 0.625}}) == 12);
+        LCHECK(engine.spawnTerrainParticles(0, 0, 0, 0, 0xFFFFFFu, {}) == 0);
+        // The tint multiplies the 0.6 dim by its channels (0xFF8040: red full, green 128/255, blue 64/255).
+        ParticleSystem tintedEngine;
+        LCHECK(tintedEngine.spawnTerrainParticles(0, 0, 0, 0, 0xFF8040u, {{0.0, 0.0, 0.0, 1.0, 1.0, 1.0}}) == 64);
+        const Particle& t = tintedEngine.particles().front();
+        LCHECK(near(t.color[0], 0.6f, 1.0e-6) && near(t.color[1], 0.6f * 128.0f / 255.0f, 1.0e-6) && near(t.color[2], 0.6f * 64.0f / 255.0f, 1.0e-6));
     }
 
     // particles/<name>.json: the sprite ids, in the order the file lists them (an animation is a list of them), and nothing for a file that is not one.
@@ -228,7 +251,7 @@ void testParticlePhysics() {
     {
         Level level = floorLevel();
         ParticleSystem engine;
-        Particle p = makeParticle(0.5, 63.9, 0.5);
+        Particle p = makeParticle(0.5, 64.15, 0.5);
         p.vx = 0.1;
         p.vy = -0.5;
         p.collide = true;
@@ -236,8 +259,8 @@ void testParticlePhysics() {
         engine.add(p);
         engine.tick(&level);
         const Particle& stopped = engine.particles().front();
-        LCHECK(near(stopped.y, 64.02, 1.0e-6) && stopped.onGround);
-        LCHECK(stopped.vy == 0.0);
+        LCHECK(near(stopped.y, 64.0, 1.0e-6) && stopped.onGround);
+        LCHECK(near(stopped.vy, (-0.5 - 0.04) * 0.98, 1.0e-6));  // (the fall stays in yd; the next tick's move stops it there)
     }
 
     // With a bounce it does not stop: it comes back up off the floor, and it is not "on the ground". The bounce reflects the speed it arrives with (this
@@ -246,17 +269,17 @@ void testParticlePhysics() {
     {
         Level level = floorLevel();
         ParticleSystem engine;
-        Particle p = makeParticle(0.5, 63.9, 0.5);
+        Particle p = makeParticle(0.5, 64.15, 0.5);
         p.vy = -0.5;
         p.collide = true;
         p.bounce = 0.5f;
         engine.add(p);
         engine.tick(&level);
         const Particle& hopped = engine.particles().front();
-        LCHECK(!hopped.onGround);
+        LCHECK(!hopped.onGround && !hopped.stoppedByCollision);
         LCHECK(hopped.vy > 0.0);
         LCHECK(near(hopped.vy, (0.5 + 0.04) * 0.5 * 0.98, 1.0e-6));
-        LCHECK(near(hopped.y, 64.02, 1.0e-6));  // (it hops from the top of the block it hit)
+        LCHECK(near(hopped.y, 64.0, 1.0e-6));  // (it hops from the top of the block it hit)
         // ... and the tick after it is on its way up.
         const double up = hopped.y;
         engine.tick(&level);

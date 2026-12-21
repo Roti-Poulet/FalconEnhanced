@@ -273,6 +273,46 @@ net::ComponentIds componentIds(const std::filesystem::path& dataRoot) {
 
 }  // namespace
 
+// ClientPacketListener.handleParticleEvent + ClientLevel.addParticle/doAddParticle: one named burst as the server scatters it.
+void GameSession::addLevelParticles(const std::string& particle, double x, double y, double z, double sx, double sy, double sz, double vx, double vy, double vz,
+                                    int count, int randomization, bool force) {
+    const auto add = [&](double px, double py, double pz, double pvx, double pvy, double pvz) {
+        particles_.spawnNamed(particle, px, py, pz, pvx, pvy, pvz, force);  // (spawnNamed applies doAddParticle's spawn policy unless forced)
+    };
+    if (count == 0) {
+        add(x, y, z, vx * sx, vy * sy, vz * sz);
+        return;
+    }
+    const auto nextDouble = [this] { return static_cast<double>(randomFloat()); };
+    const auto nextGaussian = [this] {
+        for (;;) {
+            const double u = 2.0 * static_cast<double>(randomFloat()) - 1.0;
+            const double v = 2.0 * static_cast<double>(randomFloat()) - 1.0;
+            const double s = u * u + v * v;
+            if (s > 0.0 && s < 1.0) return u * std::sqrt(-2.0 * std::log(s) / s);
+        }
+    };
+    const int n = std::min(count, static_cast<int>(ParticleSystem::kMaxParticles));
+    if (randomization == 1 || randomization == 2) {  // ALTERNATIVE / ALTERNATIVE_WITH_SPEED
+        for (int i = 0; i < n; ++i) {
+            const double dx = nextDouble() * sx, dy = nextDouble() * sy, dz = nextDouble() * sz;
+            double ax = vx, ay = vy, az = vz;
+            if (randomization == 2) {
+                ax *= nextDouble();
+                ay *= nextDouble();
+                az *= nextDouble();
+            }
+            add(x + dx, y + dy, z + dz, ax, ay, az);
+        }
+        return;
+    }
+    for (int i = 0; i < n; ++i) {  // DEFAULT
+        const double dx = nextGaussian() * sx, dy = nextGaussian() * sy, dz = nextGaussian() * sz;
+        const double ax = nextGaussian() * vx, ay = nextGaussian() * vy, az = nextGaussian() * vz;
+        add(x + dx, y + dy, z + dz, ax, ay, az);
+    }
+}
+
 // Creative mode on a server: a slot that holds something else than the server thinks (the player took an item from the creative inventory, or moved one) is told to it.
 void GameSession::syncCreativeSlots() {
     for (int slot = 0; slot < 41; ++slot) {
@@ -610,12 +650,8 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         const std::array<double, 3> where = {x + 0.5, y + 0.5, z + 0.5};
         const BlockType& type_ = registry_->type(broken);
         playBlockSound(broken, "break", breakOrPlaceMix(type_.soundVolume, type_.soundPitch), SoundSource::Blocks, &where);
-        // The same particles a local break makes, from the model's particle picture.
-        const int bits = services_.options.particles == ParticleStatus::All ? 64 : services_.options.particles == ParticleStatus::Decreased ? 21 : 0;
-        if (bits > 0) {
-            const std::array<float, 3> dim{0.6f, 0.6f, 0.6f};
-            particles_.spawnBlockBits(x, y, z, static_cast<int>(models_.render(broken).particleLayer), dim, bits);
-        }
+        // The same particles a local break makes (ClientLevel.addDestroyBlockEffect: always, whatever the Particles option says).
+        spawnBlockBreakParticles(broken, x, y, z);
     };
     h.heldSlot = [this](int slot) {
         inventory_.setSelected(slot);
@@ -699,17 +735,12 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
             log::line("net: the server completes %d..%d with %zu: %s\n", start, start + length, suggestions.size(), names.c_str());
         }
     };
-    // ClientboundLevelParticlesPacket: the game's Level.addParticle for every particle of the burst, which is ParticleSystem::spawn here. The box the server
-    // gives is the spread of each one and the speed the furthest it may go; the count is how many. The game drops a burst over the option's limit.
-    h.particles = [this](const std::string& particle, double x, double y, double z, double sx, double sy, double sz, double vx, double vy, double vz, int count) {
-        if (count <= 0) return;
-        const int cap = services_.options.particles == ParticleStatus::All ? 16384 : services_.options.particles == ParticleStatus::Decreased ? 1024 : 0;
-        if (cap == 0) return;
+    // ClientboundLevelParticlesPacket: the game's Level.addParticle for every particle of the burst, scattered as ClientPacketListener.handleParticleEvent does
+    // (GameSession::addLevelParticles). The box the server gives is the spread of each one and the speeds the furthest it may go; the count is how many.
+    h.particles = [this](const std::string& particle, double x, double y, double z, double sx, double sy, double sz, double vx, double vy, double vz, int count,
+                         int randomization, bool overrideLimiter, bool alwaysShow) {
         if (netLogging()) log::line("net: %d particles of %s at %.2f %.2f %.2f\n", count, particle.c_str(), x, y, z);
-        const int n = std::min(count, 1024);  // (a server that asks for more is stopped here, not by the pool: the game's own limiter is in the same spirit)
-        const float spread = static_cast<float>(std::max({sx, sy, sz}));
-        const float speed = static_cast<float>(std::max({vx, vy, vz}));
-        particles_.spawn(particle, x, y, z, 0.0, 0.0, 0.0, n, spread, speed, 1.0f, 0.0f, std::array<float, 3>{1.0f, 1.0f, 1.0f}, false);
+        addLevelParticles(particle, x, y, z, sx, sy, sz, vx, vy, vz, count, randomization, overrideLimiter || alwaysShow);
     };
     h.attackParticles = [this](int entityId, bool magic) {
         if (!remote_ || services_.options.particles == ParticleStatus::Minimal) return;
@@ -718,10 +749,10 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         double width = 0.6, height = 1.8;
         if (!remote_->isPlayerEntity(*e)) {
             if (const std::string* type = remote_->mobName(e->type)) {
-                float w = 0.0f, h = 0.0f;
-                if (MobRenderer::sizeOf(*type, w, h)) {
+                float w = 0.0f, mobH = 0.0f;
+                if (MobRenderer::sizeOf(*type, w, mobH)) {
                     width = w;
-                    height = h;
+                    height = mobH;
                     if (e->baby) {
                         width *= 0.5;
                         height *= 0.5;

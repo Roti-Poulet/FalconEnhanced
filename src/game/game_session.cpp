@@ -232,6 +232,19 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     particles_.init();
     particles_.setResources(&resources_);
     particles_.setLightSource([this](int x, int y, int z, int& sky, int& block) { renderer_.lightAtWithCarried(x, y, z, sky, block); });
+    // ClientLevel.doAddParticle: a particle the game adds through Level.addParticle (a crit hit's stars, a server's named burst) is refused past 32 blocks
+    // from the camera, with Particles: Minimal, and a third of the time with Decreased (calculateParticleLevel: one in three rolls becomes Minimal).
+    particles_.setSpawnPolicy([this](double x, double y, double z) {
+        const std::array<double, 3> eye = player_.cameraPosition(partialTick_);  // (the camera's place: the eye, or from behind in F5)
+        const double dx = x - eye[0], dy = y - eye[1], dz = z - eye[2];
+        if (dx * dx + dy * dy + dz * dz > 1024.0) return false;
+        switch (services_.options.particles) {
+            case ParticleStatus::Minimal: return false;
+            case ParticleStatus::Decreased: return static_cast<int>(randomFloat() * 3.0f) != 0;
+            case ParticleStatus::All: break;
+        }
+        return true;
+    });
     // What a mod draws in the world (render/mod_world_draw.hpp): its pictures come out of the same assets (a mod's own folder is a resource pack), and every
     // primitive is lit by the light of the block it stands in, exactly as the particles are. Nothing is compiled or drawn until a mod draws something.
     modWorldDraw_.attach(resources_, [this](int x, int y, int z, int& sky, int& block) { renderer_.lightAtWithCarried(x, y, z, sky, block); });

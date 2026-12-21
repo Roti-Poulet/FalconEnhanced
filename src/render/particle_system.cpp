@@ -7,6 +7,7 @@
 #include "falcon/util/log.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/block_registry.hpp"
+#include "falcon/world/player.hpp"  // collideAabb: Particle.move's collision with the world's block shapes
 
 #include <algorithm>
 #include <cmath>
@@ -59,6 +60,7 @@ void ParticleSystem::quiesce() {
 void ParticleSystem::clear() {
     quiesce();
     particles_.clear();
+    attackEmitters_.clear();
 }
 
 float Particle::lifeFactor(Curve curve, double t) {
@@ -84,6 +86,24 @@ void ParticleSystem::init() {
 float ParticleSystem::random() {  // (Numerical Recipes' linear congruential generator, the same small one the world renderer's bits use)
     seed_ = seed_ * 1664525u + 1013904223u;
     return static_cast<float>((seed_ >> 8) & 0xFFFFu) / 65535.0f;
+}
+
+int ParticleSystem::randomInt(int bound) {
+    if (bound <= 0) return 0;
+    return static_cast<int>(random() * static_cast<float>(bound)) % bound;
+}
+
+// Particle(ClientLevel, x, y, z, xSpeed, ySpeed, zSpeed): the scatter every particle the 26.3 bytecode makes through that constructor gets. The speed asked for is
+// jittered by up to 0.4 a tick on each axis (a float), made into a unit vector, given a speed of (nextFloat + nextFloat + 1) * 0.15 * 0.4 and 0.1 up.
+void ParticleSystem::scatterVelocity(double xs, double ys, double zs, double& vx, double& vy, double& vz) {
+    double xd = xs + static_cast<double>((random() * 2.0f - 1.0f) * 0.4f);
+    double yd = ys + static_cast<double>((random() * 2.0f - 1.0f) * 0.4f);
+    double zd = zs + static_cast<double>((random() * 2.0f - 1.0f) * 0.4f);
+    const double speed = static_cast<double>((random() + random() + 1.0f) * 0.15f);
+    const double length = std::sqrt(xd * xd + yd * yd + zd * zd);
+    vx = xd / length * speed * static_cast<double>(0.4f);
+    vy = yd / length * speed * static_cast<double>(0.4f) + static_cast<double>(0.1f);
+    vz = zd / length * speed * static_cast<double>(0.4f);
 }
 
 void ParticleSystem::packSprite(const Image& image, std::vector<ParticleSprite>& frames) {
@@ -308,34 +328,121 @@ std::size_t ParticleSystem::spawnBatch(const ParticleBurst& burst, const Particl
     return given;
 }
 
-std::size_t ParticleSystem::spawnBlockBits(int x, int y, int z, int layer, const std::array<float, 3>& tint, int count) {
+std::size_t ParticleSystem::spawnTerrainParticles(int x, int y, int z, int layer, std::uint32_t blockTint, const std::vector<Aabb>& shapeBoxes) {
     quiesce();
-    if (count <= 0) return 0;
-    // A broken block's particles: one for every quarter-block cell of the block's shape (a full cube is 4 x 4 x 4, 64 of them), set off away from the
-    // middle by its own offset, made of the block's own "particle" picture - a grass block throws dirt, a log throws its bark (TerrainParticle).
+    if (layer < 0 || shapeBoxes.empty()) return 0;
+    // TerrainParticle: the block's picture dimmed to 0.6 and multiplied by its tint (0xRRGGBB; white when it has none).
+    const auto channel = [](std::uint32_t c) { return static_cast<float>(c) / 255.0f; };
+    const std::array<float, 3> colour = {0.6f * channel((blockTint >> 16) & 0xFFu), 0.6f * channel((blockTint >> 8) & 0xFFu),
+                                         0.6f * channel(blockTint & 0xFFu)};
     std::size_t added = 0;
-    for (int i = 0; i < 64; ++i) {
-        if ((i * count) / 64 == ((i + 1) * count) / 64) continue;  // (Decreased keeps them spread over the whole block instead of the first few cells)
-        const int cx = i & 3, cy = (i >> 2) & 3, cz = i >> 4;
-        const float fx = static_cast<float>(cx) / 4.0f + 0.125f, fy = static_cast<float>(cy) / 4.0f + 0.125f, fz = static_cast<float>(cz) / 4.0f + 0.125f;
+    for (const Aabb& box : shapeBoxes) {
+        // ClientLevel.addDestroyBlockEffect: the shape's boxes, each cut into a grid of quarter-block cells (a span is capped at 1, and there are always
+        // at least two cells along an axis). Every cell throws one particle from its middle: away from the middle of the block (the cell fraction less
+        // 0.5, not the block coordinate), through Particle's own scatter.
+        const double ex = std::min(1.0, box.maxX - box.minX);
+        const double ey = std::min(1.0, box.maxY - box.minY);
+        const double ez = std::min(1.0, box.maxZ - box.minZ);
+        const auto cells = [](double span) { return std::max(2, static_cast<int>(std::ceil(span / 0.25))); };
+        const int nx = cells(ex), ny = cells(ey), nz = cells(ez);
+        for (int ix = 0; ix < nx; ++ix) {
+            const double tx = (static_cast<double>(ix) + 0.5) / static_cast<double>(nx);
+            const double fx = tx * ex + box.minX;
+            for (int iy = 0; iy < ny; ++iy) {
+                const double ty = (static_cast<double>(iy) + 0.5) / static_cast<double>(ny);
+                const double fy = ty * ey + box.minY;
+                for (int iz = 0; iz < nz; ++iz) {
+                    const double tz = (static_cast<double>(iz) + 0.5) / static_cast<double>(nz);
+                    const double fz = tz * ez + box.minZ;
+                    Particle p;
+                    // Particle(ClientLevel, x, y, z) -> SingleQuadParticle -> TerrainParticle, in the order the random numbers are taken.
+                    p.lifetime = static_cast<double>(static_cast<int>(4.0f / (random() * 0.9f + 0.1f)));
+                    p.x = p.px = static_cast<double>(x) + fx;
+                    p.y = p.py = static_cast<double>(y) + fy;
+                    p.z = p.pz = static_cast<double>(z) + fz;
+                    scatterVelocity(tx - 0.5, ty - 0.5, tz - 0.5, p.vx, p.vy, p.vz);
+                    p.size = 0.1f * (random() * 0.5f + 0.5f) * 2.0f;  // (SingleQuadParticle.quadSize)
+                    p.gameGravity = 1.0f;                             // (TerrainParticle: gravity 1.0, 0.04 a tick down)
+                    p.color = colour;
+                    p.size /= 2.0f;                                   // (TerrainParticle halves the quad)
+                    p.texU = random() * 3.0f;                         // (the random quarter of the picture, uo/vo of TerrainParticle)
+                    p.texV = random() * 3.0f;
+                    p.age = 0.0;
+                    p.drag = 0.98f;
+                    p.restDrag = 0.7f;
+                    p.collide = true;
+                    p.layer = layer;
+                    p.sheet = -1;
+                    p.frame = 0;
+                    p.frameCount = 1;
+                    p.fullBright = false;
+                    push(p);
+                    ++added;
+                }
+            }
+        }
+    }
+    return added;
+}
+
+std::size_t ParticleSystem::emitAttackRound(AttackEmitter& emitter) {
+    std::size_t added = 0;
+    // TrackingEmitter.tick: sixteen points tried inside the unit ball (those outside are skipped), placed across the entity's box and passed out from it
+    // (the speed given to CritParticle is the point itself, with 0.2 added to y).
+    for (int i = 0; i < 16; ++i) {
+        const double rx = static_cast<double>(random() * 2.0f - 1.0f);
+        const double ry = static_cast<double>(random() * 2.0f - 1.0f);
+        const double rz = static_cast<double>(random() * 2.0f - 1.0f);
+        if (rx * rx + ry * ry + rz * rz > 1.0) continue;
+        const double px = emitter.x + emitter.width * (rx / 4.0);
+        const double py = emitter.y + emitter.height * (0.5 + ry / 4.0);
+        const double pz = emitter.z + emitter.width * (rz / 4.0);
+        if (spawnPolicy_ && !spawnPolicy_(px, py, pz)) continue;
+        const double sx = rx, sy = ry + 0.2, sz = rz;
         Particle p;
-        p.x = p.px = static_cast<double>(x) + static_cast<double>(fx);
-        p.y = p.py = static_cast<double>(y) + static_cast<double>(fy);
-        p.z = p.pz = static_cast<double>(z) + static_cast<double>(fz);
-        // Particle: the offset away from the block's middle, then a random +/-0.4 on each axis.
-        p.vx = static_cast<double>(fx - 0.5f) + (random() - 0.5f) * 0.8;
-        p.vy = static_cast<double>(fy - 0.5f) + (random() - 0.5f) * 0.8;
-        p.vz = static_cast<double>(fz - 0.5f) + (random() - 0.5f) * 0.8;
-        // Particle: the life is 4 / (0.1 to 1) ticks, so between a fifth of a second and two (TerrainParticle keeps the full opacity to the end).
-        p.lifetime = 4.0 / (static_cast<double>(random()) * 0.9 + 0.1);
-        p.age = 0.0;
-        p.size = 0.05f;  // (TextureSheetParticle's quad size of 0.1, halved by TerrainParticle)
-        p.color = tint;
-        p.layer = layer;
-        // Where the picture of the block sits in its own 4 x 4 quarter cells, one of them at random (TerrainParticle's offset of the block's picture).
-        p.frame = static_cast<int>(random() * 4.0f) * 4 + static_cast<int>(random() * 4.0f);
-        p.collide = true;
-        p.gravity = 0.04f;
+        // CritParticle: Particle(level, x, y, z, 0, 0, 0) -> SingleQuadParticle -> CritParticle, in the order its random numbers are taken.
+        p.lifetime = static_cast<double>(static_cast<int>(4.0f / (random() * 0.9f + 0.1f)));
+        p.x = px;
+        p.y = py;
+        p.z = pz;
+        scatterVelocity(0.0, 0.0, 0.0, p.vx, p.vy, p.vz);
+        p.size = 0.1f * (random() * 0.5f + 0.5f) * 2.0f;
+        p.drag = 0.7f;
+        p.gameGravity = 0.5f;
+        p.vx *= static_cast<double>(0.1f);
+        p.vy *= static_cast<double>(0.1f);
+        p.vz *= static_cast<double>(0.1f);
+        p.vx += sx * 0.4;
+        p.vy += sy * 0.4;
+        p.vz += sz * 0.4;
+        const float brightness = random() * 0.3f + 0.6f;
+        p.color = {brightness, brightness, brightness};
+        p.size *= 0.75f;
+        p.lifetime = static_cast<double>(std::max(1, static_cast<int>(6.0 / (static_cast<double>(random()) * 0.8 + 0.6))));
+        p.collide = false;  // (CritParticle sets hasPhysics false)
+        p.sheet = emitter.sheet;
+        p.frameCount = 1;
+        p.frame = emitter.frames > 1 ? randomInt(emitter.frames) : 0;
+        p.sizeCurve = Particle::Curve::Snap;
+        p.critTint = true;
+        // CritParticle's constructor calls tick() once: age 1, gravity, the move through its velocity, friction, and the first colour fade.
+        p.px = p.x;
+        p.py = p.y;
+        p.pz = p.z;
+        p.age = 1.0;
+        p.vy -= 0.04 * static_cast<double>(p.gameGravity);
+        moveParticle(p, nullptr);
+        const double friction = static_cast<double>(p.drag);
+        p.vx *= friction;
+        p.vy *= friction;
+        p.vz *= friction;
+        p.color[1] *= 0.96f;
+        p.color[2] *= 0.9f;
+        // CritParticle.MagicProvider: applied after the constructor (and its one tick) has finished.
+        if (emitter.magic) {
+            p.color[0] *= 0.3f;
+            p.color[1] *= 0.8f;
+        }
         push(p);
         ++added;
     }
@@ -346,44 +453,82 @@ std::size_t ParticleSystem::spawnAttack(double x, double y, double z, double wid
     quiesce();
     int sheet = -1, frames = 1;
     if (!resolveSheet(magic ? "enchanted_hit" : "crit", sheet, frames)) return 0;
-    std::size_t added = 0;
-    // TrackingEmitter: three tick() calls, each sixteen points tried inside the unit ball (those outside it are skipped),
-    // placed across the entity's box and thrown out from it, CritParticle halving the speed and adding its own gravity.
-    for (int emitterTick = 0; emitterTick < 3; ++emitterTick) {
-        for (int i = 0; i < 16; ++i) {
-            const double rx = static_cast<double>(random()) * 2.0 - 1.0;
-            const double ry = static_cast<double>(random()) * 2.0 - 1.0;
-            const double rz = static_cast<double>(random()) * 2.0 - 1.0;
-            if (rx * rx + ry * ry + rz * rz > 1.0) continue;
-            Particle p;
-            p.x = p.px = x + rx / 4.0 * width;
-            p.y = p.py = y + (0.5 + ry / 4.0) * height;
-            p.z = p.pz = z + rz / 4.0 * width;
-            p.vx = rx * 0.4;
-            p.vy = (ry + 0.2) * 0.4;
-            p.vz = rz * 0.4;
-            p.gravity = 0.5f;
-            p.drag = 0.7f;
-            p.lifetime = std::max(1, static_cast<int>(6.0 / (static_cast<double>(random()) * 0.8 + 0.6)));
-            p.age = 1.0;  // (CritParticle's constructor calls tick() once)
-            const float brightness = 0.6f + random() * 0.3f;
-            p.color = {brightness, brightness, brightness};
-            if (magic) {
-                p.color[0] *= 0.3f;
-                p.color[1] *= 0.8f;
+    AttackEmitter emitter;
+    emitter.x = x;
+    emitter.y = y;
+    emitter.z = z;
+    emitter.width = width;
+    emitter.height = height;
+    emitter.magic = magic;
+    emitter.sheet = sheet;
+    emitter.frames = frames;
+    emitter.ticksLeft = 2;  // (TrackingEmitter's constructor ticks once now; the engine ticks it twice more, lifeTime 3)
+    const std::size_t first = emitAttackRound(emitter);
+    attackEmitters_.push_back(emitter);
+    return first;
+}
+
+std::size_t ParticleSystem::spawnNamed(std::string_view name, double x, double y, double z, double xs, double ys, double zs, bool force) {
+    quiesce();
+    int sheet = -1, frames = 1;
+    if (!resolveSheet(name, sheet, frames)) return 0;
+    if (!force && spawnPolicy_ && !spawnPolicy_(x, y, z)) return 0;
+    Particle p;
+    // SingleQuadParticle's own constructor, as a named particle that asks for nothing more behaves: base lifetime, Particle's scatter of the speed
+    // asked for, and a quad of random size.
+    p.lifetime = static_cast<double>(static_cast<int>(4.0f / (random() * 0.9f + 0.1f)));
+    p.x = p.px = x;
+    p.y = p.py = y;
+    p.z = p.pz = z;
+    scatterVelocity(xs, ys, zs, p.vx, p.vy, p.vz);
+    p.size = 0.1f * (random() * 0.5f + 0.5f) * 2.0f;
+    p.gameGravity = 0.0f;  // (Particle.gravity is 0 unless the particle's own class sets one)
+    p.drag = 0.98f;
+    p.collide = true;      // (Particle.hasPhysics is true by default)
+    p.sheet = sheet;
+    p.frameCount = frames;
+    p.lifeFrames = frames > 1;  // (SingleQuadParticle.setSpriteFromAge: the frames of the set over its life)
+    p.frame = 0;
+    push(p);
+    return 1;
+}
+
+// Particle.move: the bounding-box move through the world's collision shapes. A particle that fell into a floor and stopped short stays stopped; the fall
+// (the vertical speed) is left in yd (Particle.tick's friction works it down), while x and z are cleared when they hit something.
+void ParticleSystem::moveParticle(Particle& p, const Level* level) {
+    if (p.stoppedByCollision) return;
+    const double dx0 = p.vx, dy0 = p.vy, dz0 = p.vz;
+    double dx = dx0, dy = dy0, dz = dz0;
+    if (p.collide && level != nullptr && (dx != 0.0 || dy != 0.0 || dz != 0.0) && dx * dx + dy * dy + dz * dz < 100.0 * 100.0) {
+        // The particle's box: 0.2 x 0.2 (Particle.setSize(0.2, 0.2)), centered on x/z, y its bottom.
+        const Aabb box{p.x - 0.1, p.y, p.z - 0.1, p.x + 0.1, p.y + 0.2, p.z + 0.1};
+        const std::array<double, 3> allowed = collideAabb(*level, box, dx, dy, dz);
+        dx = allowed[0];
+        dy = allowed[1];
+        dz = allowed[2];
+        // A particle with the Falcon bounce option hops off what it lands on instead of stopping there.
+        if (p.bounce > 0.0f && dy != dy0 && dy0 < 0.0 && -dy0 * static_cast<double>(p.bounce) > 0.02) {
+            if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
+                p.x += dx;
+                p.y += dy;
+                p.z += dz;
             }
-            // SingleQuadParticle.quadSize is 0.1 * (0.5..1) * 2 (the half-width); CritParticle takes three quarters of it.
-            p.size = 0.1f * (random() * 0.5f + 0.5f) * 2.0f * 0.75f;
-            p.sizeCurve = Particle::Curve::Snap;
-            p.sheet = sheet;
-            p.frameCount = frames;
-            p.frame = 0;
-            p.critTint = true;
-            push(p);
-            ++added;
+            p.vy = -dy0 * static_cast<double>(p.bounce);
+            p.onGround = false;
+            if (dx != dx0) p.vx = 0.0;
+            if (dz != dz0) p.vz = 0.0;
+            return;
         }
     }
-    return added;
+    if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
+        p.x += dx;
+        p.y += dy;
+        p.z += dz;
+    }
+    if (std::abs(dy0) >= 9.999999747378752e-6 && std::abs(dy) < 9.999999747378752e-6) p.stoppedByCollision = true;
+    p.onGround = dy0 != dy && dy0 < 0.0;
+    if (dx != dx0) p.vx = 0.0;
+    if (dz != dz0) p.vz = 0.0;
 }
 
 void ParticleSystem::tick(const Level* level) {
@@ -394,8 +539,8 @@ void ParticleSystem::tick(const Level* level) {
         p.pz = p.z;
         p.age += 1.0;
         if (!p.alive()) continue;
-        // Particle.tick: gravity, then the move, then what is left of the speed (friction, and the damping of a particle lying on the ground).
-        p.vy -= static_cast<double>(p.gravity);
+        // Particle.tick: gravity, then the move, then what is left of the speed (friction on all three axes, then the ground's own damping across it).
+        p.vy -= p.gameGravity >= 0.0f ? 0.04 * static_cast<double>(p.gameGravity) : static_cast<double>(p.gravity);
         // A pull towards a point: the one thing that turns a straight flight into an orbit (an emitter's ring, a vortex). A particle made without one skips
         // it, so nothing that the game itself throws does any more work than it did.
         if (p.pull != 0.0f) {
@@ -408,52 +553,48 @@ void ParticleSystem::tick(const Level* level) {
                 p.vz += dz * k;
             }
         }
-        p.x += p.vx;
-        p.y += p.vy;
-        p.z += p.vz;
-        p.onGround = false;
-        if (p.collide && level != nullptr) {
-            // Where it fell to: inside a block it goes back on top of that one, and just over the floor under it while it rests there. Any block that is not
-            // air stops it (water and plants do too: an approximation, where the game tests its own collision boxes).
-            const int bx = static_cast<int>(std::floor(p.x)), bz = static_cast<int>(std::floor(p.z));
-            const int by = static_cast<int>(std::floor(p.y));
-            const double floorY = std::floor(p.y);
-            // What is left of the fall, turned back upwards: a particle with a bounce hops off the floor and comes down again, one without stops there. The
-            // bounce reflects the speed it arrives with - this tick's gravity is already off it, as Particle.tick takes gravity off before it moves - and the
-            // tick's own friction then comes off what is left, as it does for every particle.
-            const bool rebound = p.bounce > 0.0f && -p.vy * static_cast<double>(p.bounce) > 0.02;
-            if (level->block(bx, by, bz) != Block::Air) {
-                p.y = floorY + 1.02;
-                if (rebound) {
-                    p.vy = -p.vy * static_cast<double>(p.bounce);
-                } else {
-                    p.vy = 0.0;
-                    p.onGround = true;
-                }
-            } else if (level->block(bx, by - 1, bz) != Block::Air && p.y - floorY < 0.05) {
-                p.y = floorY + 0.02;
-                if (rebound) {
-                    p.vy = -p.vy * static_cast<double>(p.bounce);
-                } else {
-                    p.vy = 0.0;
-                    p.onGround = true;
-                }
+        moveParticle(p, level);
+        if (p.speedUpWhenYMotionIsBlocked && p.y == p.py) {
+            p.vx *= 1.1;
+            p.vz *= 1.1;
+        }
+        const double friction = static_cast<double>(p.drag);
+        p.vx *= friction;
+        p.vy *= friction;
+        p.vz *= friction;
+        if (p.onGround) {
+            const double rest = static_cast<double>(p.restDrag);
+            p.vx *= rest;
+            p.vz *= rest;
+        }
+        // Its animation: the frames of the set over its life (SingleQuadParticle.setSpriteFromAge), or, for the mods' bursts, one frame every frameTicks.
+        if (p.frameCount > 1) {
+            if (p.lifeFrames) {
+                const int life = std::max(1, static_cast<int>(p.lifetime));
+                p.frame = std::clamp((static_cast<int>(p.age) * (p.frameCount - 1)) / life, 0, p.frameCount - 1);
+            } else {
+                p.frame = static_cast<int>(p.age / static_cast<double>(std::max(1, p.frameTicks))) % p.frameCount;
             }
         }
-        const double friction = static_cast<double>(p.onGround ? p.restDrag : p.drag);
-        p.vx *= friction;
-        p.vy *= p.drag;  // (Particle.tick damps the fall by the friction, not by the damping of a particle at rest)
-        p.vz *= friction;
-        // Its animation (AnimatedParticle/SingleQuadParticle.setSpriteFromAge): the frames of the set in order, one a tick unless the data says otherwise.
-        if (p.frameCount > 1) p.frame = static_cast<int>(p.age / static_cast<double>(std::max(1, p.frameTicks))) % p.frameCount;
-        // The light of the block it is in, five times a second (it changes as it flies, and every tick is more than a burst of thousands can afford).
-        if (!p.fullBright && light_ != nullptr && static_cast<int>(p.age) % 5 == 0) refreshLight(p);
+        // The light of the block it is in (Particle.getLightCoords: sampled where it is, every tick as it flies).
+        if (!p.fullBright && light_ != nullptr) refreshLight(p);
         if (p.critTint) {
             p.color[1] *= 0.96f;
             p.color[2] *= 0.9f;
         }
     }
     std::erase_if(particles_, [](const Particle& p) { return !p.alive(); });
+    // ParticleEngine.tick: the tracking emitters tick after the particles (their children are not ticked again until the next tick).
+    if (!attackEmitters_.empty()) {
+        std::vector<AttackEmitter> keep;
+        keep.reserve(attackEmitters_.size());
+        for (AttackEmitter& emitter : attackEmitters_) {
+            emitAttackRound(emitter);
+            --emitter.ticksLeft;
+            if (emitter.ticksLeft > 0) keep.push_back(emitter);
+        }
+        attackEmitters_.swap(keep);
+    }
 }
 
 void ParticleSystem::beginFrame(const Matrix4f& viewProj, const std::array<double, 3>& cameraPosition, float partialTick) {
@@ -539,14 +680,23 @@ void ParticleSystem::render(const Matrix4f& viewProj, const std::array<double, 3
             float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
             float layer = -1.0f;
             bool fromBlocks = false;
-            if (p.layer >= 0) {  // a broken block's bits: a quarter cell of the block's picture, picked when it was thrown
+            if (p.layer >= 0) {  // a broken block's bits, out of a block picture
                 layer = static_cast<float>(p.layer);
                 fromBlocks = true;
-                const float cu = static_cast<float>(p.frame % 4) * 0.25f, cv = static_cast<float>(p.frame / 4) * 0.25f;
-                u0 = cu;
-                v0 = cv;
-                u1 = cu + 0.25f;
-                v1 = cv + 0.25f;
+                if (p.texU >= 0.0f) {
+                    // TerrainParticle: a random 1/4-wide window of the picture (uo, vo in [0, 3)), the U direction reversed as the game's getU0/getU1 do.
+                    // (sprites_.quad takes u0/v0 at its bottom-left corner, so v0 is the lower edge of the picture: the larger of the two V values.)
+                    u0 = (p.texU + 1.0f) / 4.0f;
+                    u1 = p.texU / 4.0f;
+                    v0 = (p.texV + 1.0f) / 4.0f;
+                    v1 = p.texV / 4.0f;
+                } else {
+                    const float cu = static_cast<float>(p.frame % 4) * 0.25f, cv = static_cast<float>(p.frame / 4) * 0.25f;
+                    u0 = cu;
+                    v0 = cv + 0.25f;
+                    u1 = cu + 0.25f;
+                    v1 = cv;
+                }
             } else if (p.sheet >= 0) {
                 const ParticleSprites& sheet = *sheets_[static_cast<std::size_t>(p.sheet)];
                 if (sheet.frames.empty()) continue;
@@ -563,7 +713,10 @@ void ParticleSystem::render(const Matrix4f& viewProj, const std::array<double, 3
             const float cy = static_cast<float>(p.py + (p.y - p.py) * static_cast<double>(partial) - cameraPosition[1]);
             const float cz = static_cast<float>(p.pz + (p.z - p.pz) * static_cast<double>(partial) - cameraPosition[2]);
             // Its size and its opacity now, which are the two curves over its life (a plain particle keeps exactly both: the factor is 1.0 to the last bit).
-            const float s = p.size * p.sizeFactor();
+            const float sizeFactor = p.sizeCurve == Particle::Curve::Snap
+                                         ? static_cast<float>(std::clamp((p.age + static_cast<double>(partial)) / (p.lifetime > 0.0 ? p.lifetime : 1.0) * 32.0, 0.0, 1.0))
+                                         : p.sizeFactor();
+            const float s = p.size * sizeFactor;
             const float alpha = p.alpha * p.alphaFactor();
             const auto at = [&](float sr, float su) {
                 return std::array<float, 3>{cx + right[0] * sr * s + up[0] * su * s, cy + right[1] * sr * s + up[1] * su * s, cz + right[2] * sr * s + up[2] * su * s};

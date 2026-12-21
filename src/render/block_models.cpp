@@ -1,5 +1,8 @@
 #include "falcon/render/block_models.hpp"
 #include "falcon/util/log.hpp"
+#include "falcon/world/chunk.hpp"
+#include "falcon/worldgen/biome.hpp"
+#include "falcon/worldgen/legacy_noise.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -502,6 +505,29 @@ std::uint32_t BlockModels::tintColor(const StateRender& state, int, int, int) co
     return 0xFFFFFF;
 }
 
+std::uint32_t BlockModels::tintColorForBiome(const StateRender& state, int biomeId, int x, int z) const {
+    if (biomeColors_.empty() || biomeId < 0 || biomeId >= static_cast<int>(biomeColors_.size())) return tintColor(state, x, 8, z);
+    const BiomeColor& c = biomeColors_[static_cast<std::size_t>(biomeId)];
+    switch (static_cast<TintSource>(state.tintSource)) {
+        case TintSource::Grass: {
+            std::uint32_t g = c.grass;
+            if (c.grassModifier == static_cast<std::uint8_t>(worldgen::GrassColorModifier::DarkForest)) {
+                g = ((g & 0xFEFEFE) + 0x28340A) >> 1;
+            } else if (c.grassModifier == static_cast<std::uint8_t>(worldgen::GrassColorModifier::Swamp)) {
+                const double n = worldgen::BiomeTemperatureNoise::instance().biomeInfo(x * 0.0225, z * 0.0225);
+                g = n < -0.1 ? 0x4C3A0Au : 0x6A7039u;
+            }
+            return g;
+        }
+        case TintSource::Foliage: return c.foliage;
+        case TintSource::DryFoliage: return c.dry;
+        case TintSource::Water: return c.water;
+        case TintSource::Constant: return state.tintConstant;
+        case TintSource::None: break;
+    }
+    return 0xFFFFFF;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Models
 
@@ -992,10 +1018,6 @@ std::vector<ModelQuad> BlockModels::iconQuads(Block block) const {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Biome tints
-
-#include "falcon/world/chunk.hpp"
-#include "falcon/worldgen/biome.hpp"
-#include "falcon/worldgen/legacy_noise.hpp"
 
 namespace falcon {
 

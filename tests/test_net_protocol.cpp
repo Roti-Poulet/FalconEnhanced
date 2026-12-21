@@ -1308,7 +1308,7 @@ void test_server_world_state() {
         effects.push_back(EffectSeen{name, duration, amplifier, ambient, showIcon});
     };
     h.removeEffect = [&](const std::string& name) { removed.push_back(name); };
-    h.particles = [&](const std::string& name, double x, double y, double z, double, double, double, double, double, double, int count) {
+    h.particles = [&](const std::string& name, double x, double y, double z, double, double, double, double, double, double, int count, int, bool, bool) {
         particle = name;
         px = x;
         py = y;
