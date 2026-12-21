@@ -11,6 +11,9 @@
 #include <windows.h>
 #include <dxgi.h>
 #endif
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <sys/sysctl.h>
@@ -147,6 +150,12 @@ std::string formatByteSize(std::uint64_t bytes) {
     return buffer;
 }
 
+bool isModestPc(int logicalProcessors, std::uint64_t totalMemory) {
+    const bool fewThreads = logicalProcessors > 0 && logicalProcessors <= 4;
+    const bool littleMemory = totalMemory > 0 && totalMemory < (7ull << 30);
+    return fewThreads || littleMemory;
+}
+
 const SystemInfo& systemInfo() {
     static const SystemInfo info = [] {
         SystemInfo s;
@@ -230,6 +239,9 @@ std::optional<GpuAdapter> findGpuAdapter(const std::string& glRenderer) {
 void lowerCurrentThreadPriority() {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__linux__)
+    // (on Linux a "process" priority with id 0 is the calling thread's alone; if it is refused the thread just stays as it was)
+    setpriority(PRIO_PROCESS, 0, 5);
 #endif
 }
 

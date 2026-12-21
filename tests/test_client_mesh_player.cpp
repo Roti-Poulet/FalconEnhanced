@@ -101,6 +101,68 @@ void test_mesher() {
     withWall.sections[static_cast<std::size_t>(falcon::SectionNeighborhood::slot(-1, 0, 0))] = wall.build();  // solid next door on -X
     CHECK(falcon::quadCount(mesh(withWall).opaque.size()) == 5);                                              // the -X face is hidden
 
+    // The ambient occlusion along the foot of a wall changes across the strip but not along it, so the strip is one quad. Its two end cells change both ways: the top is the strip, the two ends and the open rest.
+    {
+        falcon::SectionBuilder step;
+        step.fillLayers(0, 1, cb.stone);
+        for (int y = 1; y < 4; ++y) {
+            for (int z = 0; z < 16; ++z) step.set(0, y, z, cb.stone);
+        }
+        const auto foot = mesh(around(step.build()));
+        int floorTops = 0;
+        for (std::size_t q = 0; q < foot.opaque.size(); q += 4) {
+            if (foot.opaqueFace[q / 4] == falcon::kUp && foot.opaque[q].y == kMeshScale) ++floorTops;
+        }
+        CHECK(floorTops == 4);  // (not 16 cells of strip and the rest)
+    }
+
+    // Merge Block Variants: a floor of a block with turned variants is one quad a face with the option on, and as before with it off.
+    {
+        struct Turned : falcon::BlockRenderProvider {
+            falcon::StateRender stone, air;
+            explicit Turned(bool overlayOnEast) {
+                auto quads = std::make_shared<std::vector<falcon::ModelQuad>>();
+                const float corners[6][4][3] = {{{1, 1, 1}, {1, 0, 1}, {1, 0, 0}, {1, 1, 0}}, {{0, 1, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 1}},
+                                                {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}}, {{0, 0, 1}, {0, 0, 0}, {1, 0, 0}, {1, 0, 1}},
+                                                {{0, 1, 1}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}}, {{1, 1, 0}, {1, 0, 0}, {0, 0, 0}, {0, 1, 0}}};
+                for (int face = 0; face < 6; ++face) {
+                    falcon::ModelQuad q;
+                    for (std::size_t i = 0; i < 4; ++i) {
+                        q.pos[i] = {corners[face][i][0], corners[face][i][1], corners[face][i][2]};
+                        q.uv[i] = {i >= 2 ? 1.0f : 0.0f, i == 1 || i == 2 ? 1.0f : 0.0f};
+                    }
+                    q.layer = 7;
+                    q.face = static_cast<std::uint8_t>(face);
+                    q.cullFace = static_cast<std::int8_t>(face);
+                    quads->push_back(q);
+                }
+                if (overlayOnEast) quads->push_back((*quads)[falcon::kEast]);
+                falcon::ModelPart part;
+                part.variants.resize(2);
+                for (auto& v : part.variants) {
+                    v.quads = quads;
+                    v.weight = 1;
+                }
+                part.totalWeight = 2;
+                stone.kind = falcon::RenderKind::Model;
+                stone.parts.push_back(part);
+                falcon::findMergeableFaces(stone);
+            }
+            const falcon::StateRender& render(falcon::Block b) const override { return b == falcon::Block::Air ? air : stone; }
+        };
+        falcon::SectionBuilder floor;
+        floor.fillLayers(0, 1, cb.stone);
+        const Turned turned(false), withOverlay(true);
+        CHECK(turned.stone.mergeFaces == 63);
+        CHECK(withOverlay.stone.mergeFaces == (63 & ~(1 << falcon::kEast)));
+        const auto off = meshSection(around(floor.build()), turned, 0, 0, 0);
+        const auto on = meshSection(around(floor.build()), turned, 0, 0, 0, true, true, true);
+        CHECK(falcon::quadCount(off.opaque.size()) == 256 + 256 + 64);
+        CHECK(falcon::quadCount(on.opaque.size()) == 6);
+        // The side with a second quad stays block by block, each block once: 16 of it, twice.
+        CHECK(falcon::quadCount(meshSection(around(floor.build()), withOverlay, 0, 0, 0, true, true, true).opaque.size()) == 5 + 32);
+    }
+
     // Different pictures do not merge.
     falcon::SectionBuilder mixed;
     mixed.set(0, 0, 0, cb.stone);

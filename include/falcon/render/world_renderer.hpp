@@ -247,6 +247,7 @@ public:
     void reloadChunks() { remeshAll(); }  // F3 + A: every section is built again
     // The Leaves video option: true draws leaves see-through (Cutout), false solid (Opaque). Re-meshes the world on a change.
     void setCutoutLeaves(bool on);
+    void setMergeVariants(bool on);
     // Which graphics API this renderer draws with: the discard-free variants of the world shader (the opaque pass's early-Z work)
     // are built on the APIs whose shader translators know the NO_ALPHA_TEST variant (OpenGL, Direct3D 11/12), not on Vulkan
     // (whose twins are precompiled without it) or Direct3D 9 (its separate variants do not pick up the right uniforms). Direct3D 9
@@ -630,6 +631,7 @@ private:
     float brightness_ = 0.5f;
     bool smoothLighting_ = true;
     bool cutoutLeaves_ = true;
+    bool mergeVariants_ = false;
     gl::GLuint heldVao_ = 0, heldVbo_ = 0;
     int lastChunkX_ = 1 << 30;
     int lastChunkZ_ = 1 << 30;

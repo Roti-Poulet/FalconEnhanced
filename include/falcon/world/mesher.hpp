@@ -71,7 +71,8 @@ struct SectionNeighborhood {
 // between alternative models). Only faces that can be seen are made - a face between two of the same see-through
 // block (two leaves, two panes of glass) is not - and neighbouring cube faces with the same picture are merged into one quad.
 [[nodiscard]] SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProvider& models, int originX, int originY,
-                                      int originZ, bool smoothLighting = true, bool cutoutLeaves = true);
+                                      int originZ, bool smoothLighting = true, bool cutoutLeaves = true,
+                                      bool mergeVariants = false);
 
 // Collects the neighbourhood of a section from a level. Below the world is solid bedrock, above it air.
 [[nodiscard]] SectionNeighborhood snapshotNeighborhood(const Level& level, int chunkX, int sectionIndex, int chunkZ);

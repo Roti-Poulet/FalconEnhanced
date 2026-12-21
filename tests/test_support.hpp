@@ -250,6 +250,7 @@ void test_languages();
 void test_graphics_api_setting();
 void test_gamemode_switcher_logic();
 void test_chunk_cache();
+void test_modest_pc();
 void test_game_options_round_trip();
 void test_select_world_layout();
 void test_level_summary();

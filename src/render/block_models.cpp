@@ -970,6 +970,7 @@ const StateRender* BlockModels::bake(Block block) const {
                 out->type = type2;
             }
         }
+        findMergeableFaces(*out);
     }
     const StateRender* raw = out.get();
     owned_.push_back(std::move(out));

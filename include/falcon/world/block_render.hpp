@@ -100,7 +100,15 @@ struct StateRender {
     bool cullSame = false;
     // Leaves: drawn see-through (Cutout) under Fancy graphics, or solid (Opaque) under Fast, per the "Leaves" video option.
     bool leaves = false;
+    // Model with random variants, for the "Merge Block Variants" option: the faces (bit = Face) that are one full picture, the same in every variant but for how
+    // it is turned or mirrored. With the option on they are drawn unturned and merged like a cube's. Filled by findMergeableFaces.
+    std::uint8_t mergeFaces = 0;
+    std::array<std::uint16_t, kFaceCount> mergeLayer{};
+    std::array<std::int8_t, kFaceCount> mergeTint{};
+    std::array<RenderType, kFaceCount> mergeType{};
 };
+
+void findMergeableFaces(StateRender& state);
 
 // Answers "how do I draw this state" for the mesher. Called from several threads at once.
 class BlockRenderProvider {

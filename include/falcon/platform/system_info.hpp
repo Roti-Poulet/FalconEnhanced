@@ -16,6 +16,10 @@ struct SystemInfo {
 };
 [[nodiscard]] const SystemInfo& systemInfo();
 
+// A PC where the default settings ask too much: 4 hardware threads or fewer, or under 7 GiB of RAM (a "6 GB" PC; an "8 GB" one reports more). A 0 is
+// "unknown" and counts for nothing.
+[[nodiscard]] bool isModestPc(int logicalProcessors, std::uint64_t totalMemory);
+
 // How much of that RAM is in use right now (read from the OS on every call, which is cheap but not for every frame).
 struct SystemMemory {
     std::uint64_t total = 0;
@@ -38,7 +42,7 @@ struct GpuAdapter {
 // "31.9 GB" or "512 MB": bytes in the unit people read them in.
 [[nodiscard]] std::string formatByteSize(std::uint64_t bytes);
 
-// Lets the calling thread run only on time the frame thread and the other programs on the PC leave over (Windows: below-normal priority; elsewhere it does nothing). For the
+// Lets the frame thread and the other programs on the PC go first (Windows: below-normal priority; Linux: a niceness of 5; elsewhere it does nothing). For the
 // worker threads that make chunks: with it there can be many of them while the world loads without taking the frame thread's cores.
 void lowerCurrentThreadPriority();
 

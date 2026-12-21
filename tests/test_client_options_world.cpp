@@ -1,6 +1,15 @@
 // Client tests: options, world.
 #include "test_support.hpp"
 
+void test_modest_pc() {
+    constexpr std::uint64_t GiB = 1ull << 30;
+    CHECK(falcon::isModestPc(2, 16 * GiB));
+    CHECK(falcon::isModestPc(4, 16 * GiB));
+    CHECK(falcon::isModestPc(8, 6 * GiB));
+    CHECK(!falcon::isModestPc(8, 7600ull << 20));  // an "8 GB" PC
+    CHECK(!falcon::isModestPc(0, 0));             // nothing known: left alone
+}
+
 void test_game_options_round_trip() {
     falcon::GameOptions defaults;
     CHECK(defaults.modelParts[0] && defaults.mainHandRight && defaults.chatColors && defaults.bobView);

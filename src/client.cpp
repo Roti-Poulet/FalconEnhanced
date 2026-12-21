@@ -1,3 +1,5 @@
+#include "falcon/platform/system_info.hpp"
+#include "falcon/game/options_video_screens.hpp"
 #include "falcon/client.hpp"
 #include "falcon/util/log.hpp"
 #include "client_internal.hpp"
@@ -364,6 +366,12 @@ int Client::run() {
     OptionsFile optionsFile = OptionsFile::load(optionsPath);
     GameOptions gameOptions;
     gameOptions.load(optionsFile);
+    // The first start on a modest PC begins with the Fast preset. Settings that were saved are never touched, and neither are automated runs.
+    if (persistOptions && !options_.capturePath && !optionsFile.contains("renderDistance") &&
+        isModestPc(systemInfo().logicalProcessors, systemInfo().totalMemory)) {
+        VideoSettingsScreen::applyPreset(gameOptions, GraphicsPreset::Fast);
+        falcon::log::line("first start on a modest PC: using the Fast graphics preset (change it in Video Settings)\n");
+    }
     if (options_.language) gameOptions.language = *options_.language;
     std::string savedOptionsText = optionsFile.toString();
     const auto saveOptions = [&] {
