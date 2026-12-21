@@ -167,6 +167,11 @@ Window::Window(int width, int height, const std::string& title, bool background,
             glfwTerminate();
             throw std::runtime_error("failed to create a window with an OpenGL 3.1 or newer context");
         }
+        // First launch asks for plain OpenGL: OpenGL 4.5 or 3.3 when the driver makes one, and OpenGL 3.1 (the same renderer in its older-shader mode)
+        // when it does not. Say so in the log when that fallback was needed.
+        if (api == GraphicsApi::OpenGL && api_ == GraphicsApi::OpenGL31 && apiNote_.empty()) {
+            apiNote_ = "opengl 3.3 could not be created: drawing with opengl31";
+        }
     }
     useDarkTitleBar(handle_);  // before the window is first shown, so the title bar never flashes light
 #ifdef _WIN32
