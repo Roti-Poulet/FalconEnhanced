@@ -41,6 +41,7 @@ int main() {
     test_mods_layout();
     test_nbt();
     test_options_file();
+    test_modest_pc();
     test_game_options_round_trip();
     test_graphics_api_setting();
     test_gamemode_switcher_logic();

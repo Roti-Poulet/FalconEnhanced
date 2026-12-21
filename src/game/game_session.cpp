@@ -1054,6 +1054,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     renderer_.setGpuTiming(showDebug_ || benchmark_.running || gpuLog);
     renderer_.setSmoothLighting(services_.options.ambientOcclusion);
     renderer_.setCutoutLeaves(services_.options.cutoutLeaves);
+    renderer_.setMergeVariants(services_.options.mergeVariants);
     renderer_.setGraphicsApi(services_.graphicsApi);  // (which shader variants exist: the Vulkan twins are precompiled)
     renderer_.setLods({services_.options.lodsEnabled, services_.options.lodChunkRadius, services_.options.lodDetail, services_.options.lodRealRadius});
     {   // A spyglass, or the zoom key of Falcon Extras, looks far, and what is far is a LOD: the chunks it looks at are made and

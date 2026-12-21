@@ -109,6 +109,7 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("entityDistanceScaling", entityDistanceScaling);
     f.set("cloudRange", cloudRange);
     f.set("cutoutLeaves", cutoutLeaves);
+    f.set("mergeVariants", mergeVariants);
     f.set("improvedTransparency", improvedTransparency);
     f.set("textureFiltering", static_cast<int>(textureFiltering));
     f.set("maxAnisotropyBit", maxAnisotropyBit);
@@ -248,6 +249,7 @@ void GameOptions::load(const OptionsFile& f) {
     entityDistanceScaling = readUnit(f, "entityDistanceScaling", entityDistanceScaling, 0.5, 5.0);
     cloudRange = std::clamp(f.getInt("cloudRange", cloudRange), 2, 128);
     cutoutLeaves = f.getBool("cutoutLeaves", cutoutLeaves);
+    mergeVariants = f.getBool("mergeVariants", mergeVariants);
     improvedTransparency = f.getBool("improvedTransparency", improvedTransparency);
     textureFiltering = readEnum(f, "textureFiltering", textureFiltering, 3);
     maxAnisotropyBit = std::clamp(f.getInt("maxAnisotropyBit", maxAnisotropyBit), 1, 3);

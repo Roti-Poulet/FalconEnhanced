@@ -207,3 +207,29 @@ Profiled with `FALCON_SAMPLE=<file>` on the hidden `--bench 8` flight at render 
 Benchmark (same 8 s flight, VSync off, hidden window): CPU per frame p50 3.2 ms before these changes, 1.4-1.5 ms after; the run made
 4,500 frames instead of 2,100. The `FALCON_SAMPLE` sampler itself slows the measured run (it suspends threads every quarter millisecond),
 so compare unprofiled runs.
+
+## Slow PCs (2026-12-21)
+
+* **Worker priority on Linux.** `lowerCurrentThreadPriority` did nothing outside Windows; the chunk and LOD workers now run at a niceness of 5. Measured with a
+  synthetic load (not the game): a thread needing 6 ms of CPU every 16.7 ms beside busy workers, on 1 CPU (1 worker) and 2 CPUs (3 workers), took 11.9 ms at the
+  median and 15.4 ms at the 95th percentile with equal priority, 7.8 ms and 11.3-11.4 ms with the niceness.
+* **First start.** With 4 hardware threads or fewer, or under 7 GiB of RAM, and no saved render distance, the game starts with the Fast preset (no LODs, render
+  distance 8). Saved settings are never changed. Not measured in the game.
+
+## Merging faces whose light changes one way (2026-12-21)
+
+A cube face whose four corners are not alike used to be drawn alone. When its light changes across one direction only (the occlusion along the foot of a wall), it
+now merges along the other, and the shade and light at every cell corner are the same as before. Opaque quads over 40 synthetic sections of each kind (not game
+terrain): rolling hills 14 227 to 13 089 (-8 %), walls and overhangs 6 760 to 2 800 (-59 %), random noise 213 934 to 212 015 (-1 %). Blocks drawn as models
+(among them those with several random variants) do not take part.
+
+**Merge Block Variants** (Video Settings, off by default and set by no preset; `mergeVariants:true` in `falcon_options.txt`): experimental. The sides of a block with
+random variants that are one full picture, the same in every variant but for its turn, are drawn unturned and merged. A side with a second quad on it (the sides of a
+grass block) stays as it was. Not yet measured in the game.
+
+## Mesher CPU (2026-12-21)
+
+The greedy mask is no longer cleared before every slice (the merge leaves it empty), vertex rounding is inline, and the face loop walks the section by strides.
+`meshSection` over 24 synthetic sections (grass, dirt, stone, water, noisy sky light; not game terrain): 119.6 M to 100.0 M instructions (callgrind, -16 %), about
+430 to 355 us a section in alternated timed runs. The meshes are byte for byte the same. This is worker-thread time: chunks appear sooner, the frame itself is
+not shorter.

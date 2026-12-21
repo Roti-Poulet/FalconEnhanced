@@ -985,6 +985,12 @@ void WorldRenderer::setCutoutLeaves(bool on) {
     remeshAll();
 }
 
+void WorldRenderer::setMergeVariants(bool on) {
+    if (on == mergeVariants_) return;
+    mergeVariants_ = on;
+    remeshAll();
+}
+
 void WorldRenderer::setCarriedLight(int x, int y, int z, int level) {
     level = std::clamp(level, 0, 15);
     if (level == 0) {
@@ -1021,7 +1027,7 @@ void WorldRenderer::requestSectionMesh(const SectionKey& key, float priority) {
         const int far = wantedRadius_.load() + 3;
         if (ddx * ddx + ddz * ddz <= far * far || inZoom({key.x, key.z}, true)) {
             auto started = std::chrono::steady_clock::now();
-            SectionMesh mesh = meshSection(around, models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_);
+            SectionMesh mesh = meshSection(around, models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_, mergeVariants_);
             addStageTime(kStageMesh, started);
             result.visibility = mesh.visibility;
             started = std::chrono::steady_clock::now();

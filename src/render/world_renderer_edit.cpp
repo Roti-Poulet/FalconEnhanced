@@ -33,7 +33,7 @@ void WorldRenderer::meshNow(const SectionKey& key) {
     if (key.y < 0 || key.y >= kSectionCount || level_.chunk(pos) == nullptr || !neighborsLit(pos)) return;
     MeshResult result{key, stampOf(pos), {}, 0, 0, 0, ++meshGen_[key], {}, {}, kVisibilityOpen, {}};
     if (level_.chunk(pos)->sections[static_cast<std::size_t>(key.y)]) {
-        SectionMesh mesh = meshSection(snapshotNeighborhood(level_, key.x, key.y, key.z), models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_);
+        SectionMesh mesh = meshSection(snapshotNeighborhood(level_, key.x, key.y, key.z), models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_, mergeVariants_);
         result.visibility = mesh.visibility;
         packMesh(result, std::move(mesh));
     }
