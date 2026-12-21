@@ -148,6 +148,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     progress_ = smoothedProgress_ = 0.0f;
     renderer_.setActiveWorkers(loadWorkerCount());
     arrival_ = {true, dimension, portal, x, y, z};
+    spawnFixupPending_ = false;
     portalTicks_ = 0;
     portalOverlay_ = 0.0f;
     portalLocked_ = true;

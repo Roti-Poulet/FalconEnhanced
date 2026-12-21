@@ -1081,6 +1081,11 @@ private:
     // opens; this takes each in on the frame it is done. The player's model for F5 is made the first time it is looked at.
     void pollDeferredLoads();
     void ensurePlayerBody();
+    // LevelReader.getRawBrightness(pos, 0): block light, or sky light less the night's darkening (the crops and mushrooms read it).
+    [[nodiscard]] int rawBrightnessAt(int x, int y, int z) const;
+    // A new world starts at the generator's spawn height; if decoration (a tree, a building) put a block where the player
+    // stands, this looks for the nearest free standing place in the loaded chunks and puts them there.
+    void settleSpawn();
     void renderTestMobs(const std::array<double, 3>& camPos);
     // The player or mob (or boat) that the line from the eye along the look meets first within `maxDistance`, or -1 (its entity id): what a click hits.
     // The entity under the crosshair (its number or -1), and how far along the look the ray reaches it.
@@ -1287,6 +1292,8 @@ private:
     int droppedCount_ = 0;
     std::optional<BlockHit> target_;
     bool ready_ = false;
+    bool spawnFixupPending_ = false;  // the spawn position has not been checked against the decorated world yet (a new world)
+    int spawnFixupTries_ = 0;
     bool loadingScreenShown_ = false;  // a loading screen the game asked for itself (a portal, a teleport, a server): shown at once, not after the wait has been noticed
     float progress_ = 0.0f;          // 0..1: the chunks around the spawn and the player's section
     float smoothedProgress_ = 0.0f;  // what the bar shows: eases towards progress_ like the game's (0.2 of the gap per tick)

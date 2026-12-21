@@ -1020,13 +1020,14 @@ void GameSession::interact(double dt, bool active) {
             Block placed = blockStateForPlacement({*registry_, heldBlock, *target_, player_.yaw, player_.pitch, player_.sneaking, cursor});
             // BlockItem.canPlace: a plant needs its soil, and a tall one (DoubleHighBlockItem) the cell above free as well.
             const BlockSupport::Reader at = [this](int bx, int by, int bz) { return renderer_.level().block(bx, by, bz); };
+            const BlockSupport::LightReader light = [this](int lx, int ly, int lz) { return rawBrightnessAt(lx, ly, lz); };
             // RailBlock.updateDir: a rail put down beside another joins it, so a line of them runs the way it is laid.
             placed = railStateForPlacement(*registry_, placed, place[0], place[1], place[2], at);
             // A wall torch with nothing sturdy to hang on (a click on the side of a flower, say) falls back to the standing torch, as StandingAndWallBlockItem does.
-            if (support_ && !support_->canSurvive(placed, place[0], place[1], place[2], at) && registry_->defaultState(heldBlock) != placed) placed = registry_->defaultState(heldBlock);
+            if (support_ && !support_->canSurvive(placed, place[0], place[1], place[2], at, &light) && registry_->defaultState(heldBlock) != placed) placed = registry_->defaultState(heldBlock);
             const bool tall = support_ && support_->isLowerHalf(placed);
             const bool roomAbove = !tall || (place[1] + 1 < kMaxY && registry_->state(at(place[0], place[1] + 1, place[2])).has(kStateReplaceable));
-            const bool stands = !support_ || support_->canSurvive(placed, place[0], place[1], place[2], at);
+            const bool stands = !support_ || support_->canSurvive(placed, place[0], place[1], place[2], at, &light);
             if (registry_->isAir(placed) || !roomAbove || !stands) return false;
             if (tall) {  // a tall plant or a door is two blocks: the upper half first, so the lower one finds its other half
                 renderer_.setBlock(place[0], place[1] + 1, place[2], support_->upperHalf(placed));

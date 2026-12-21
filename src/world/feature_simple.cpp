@@ -31,6 +31,25 @@ bool placeSimpleBlock(Context& context, const nlohmann::json& config, int x, int
                      context.registry.describe(context.world.get(x, y, z)).c_str(), replace ? 1 : 0, survives ? 1 : 0);
     }
     if (!replace || !survives) return false;
+    if (context.support.isDoublePlant(state)) {
+        // SimpleBlockFeature + DoublePlantBlock.placeAt: the cell above must be air, or replaceable with the same fluid (tall
+        // seagrass in water); then both halves go down together.
+        const Block above = context.world.get(x, y + 1, z);
+        const auto fluidOf = [&](Block b) {
+            const StateInfo& info = context.registry.state(b);
+            return static_cast<unsigned>(info.has(kStateWater) ? 1 : 0) | static_cast<unsigned>(info.has(kStateLava) ? 2 : 0);
+        };
+        const bool aboveOk = context.registry.isAir(above) || (fluidOf(state) == fluidOf(above) && replaceable(context.registry, above));
+        if (!aboveOk) return false;
+        if (context.registry.get(state, "half") == "upper") {
+            context.world.set(x, y - 1, z, context.registry.with(state, "half", "lower"));
+            context.world.set(x, y, z, state);
+        } else {
+            context.world.set(x, y, z, state);
+            context.world.set(x, y + 1, z, context.registry.with(state, "half", "upper"));
+        }
+        return true;
+    }
     // A waterlogged block in water is waterlogged.
     const StateInfo& info = context.registry.state(context.world.get(x, y, z));
     Block placed = state;

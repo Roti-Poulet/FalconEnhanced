@@ -12,6 +12,7 @@
 #include "falcon/platform/sampling_profiler.hpp"
 #include "falcon/util/text_util.hpp"
 #include "falcon/world/light.hpp"
+#include "falcon/world/collision_shapes.hpp"
 #include "falcon/world/recipes.hpp"
 #include "falcon/world/water_fog.hpp"
 #include "falcon/worldgen/underground.hpp"
@@ -567,6 +568,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     falcon::log::line("spawn found: %.1f %.1f %.1f (%s)\n", spawn.x, spawn.y, spawn.z, overworld_ ? "game generator" : "simple terrain");
     spawn_ = {spawn.x, spawn.y, spawn.z};
     player_.setPosition(spawn.x, spawn.y, spawn.z);
+    spawnFixupPending_ = !remote_;
     player_.canFly = info.gameType == 1 || info.gameType == 3;  // creative and spectator
     player_.spectator = info.gameType == 3;
     player_.flying = player_.spectator;
@@ -622,6 +624,7 @@ void GameSession::loadSave() {
     falcon::log::line("loaded the save: %zu edited blocks in %zu chunks, %zu items and %zu experience orbs lying about\n", edits_->size(), edits_->chunkCount(),
                       saved.items.size(), saved.orbs.size());
     if (saved.hasPlayer) {
+        spawnFixupPending_ = false;
         const SavedPlayer& p = saved.player;
         if (p.gameType >= 0 && p.gameType != info_.gameType) setGameType(p.gameType);
         player_.setPosition(p.x, p.y, p.z);
@@ -941,10 +944,11 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
         // The game's neighbour updates (updateShape): every block next to a change checks that it can still stand, and a plant that
         // cannot (its soil gone, the other half of a tall plant gone) disappears, which tells ITS neighbours in turn.
         const BlockSupport::Reader at = [this](int bx, int by, int bz) { return renderer_.level().block(bx, by, bz); };
+        const BlockSupport::LightReader light = [this](int lx, int ly, int lz) { return rawBrightnessAt(lx, ly, lz); };
         // The block that was just put down follows its neighbours as well: a bar placed against stone meets it, and one placed in a run
         // joins the bars beside it. The loop below only looks at the blocks AROUND a change.
         if (support_ && !registry_->isAir(block)) {
-            const Block placed = support_->afterNeighborChange(block, x, y, z, at);
+            const Block placed = support_->afterNeighborChange(block, x, y, z, at, &light);
             if (placed != block) renderer_.setBlock(x, y, z, placed);
         }
         std::vector<std::array<int, 3>> pending{{x, y, z}};
@@ -956,7 +960,7 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
                 const int nx = c[0] + d[0], ny = c[1] + d[1], nz = c[2] + d[2];
                 if (ny < kMinY || ny >= kMaxY) continue;
                 const Block neighbour = at(nx, ny, nz);
-                Block now = support_ ? support_->afterNeighborChange(neighbour, nx, ny, nz, at) : neighbour;
+                Block now = support_ ? support_->afterNeighborChange(neighbour, nx, ny, nz, at, &light) : neighbour;
                 if (physics_ && now == neighbour) now = physics_->afterNeighborChange(neighbour, nx, ny, nz, at);  // (a block over a hole falls, fire follows what burns)
                 if (now != neighbour && renderer_.setBlock(nx, ny, nz, now)) {
                     fluids_.blockChanged(renderer_.level(), nx, ny, nz);
@@ -974,6 +978,70 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Health
+
+int GameSession::rawBrightnessAt(int x, int y, int z) const {
+    int sky = 0, block = 0;
+    renderer_.lightAt(x, y, z, sky, block);
+    int dark = 0;
+    if (dimension_ == 0) {
+        const double ticks = static_cast<double>(dayTime_);
+        const daycycle::Sky over = timeline_ ? timeline_->sky(ticks) : daycycle::sky(ticks);
+        dark = static_cast<int>(std::lround(over.darkSteps));
+    }
+    return std::max(block, std::max(0, sky - dark));
+}
+
+void GameSession::settleSpawn() {
+    if (pinnedPose_ || player_.spectator || dimension_ != 0) { spawnFixupPending_ = false; return; }
+    const Level& level = renderer_.level();
+    const BlockRegistry& reg = *registry_;
+    const auto blocked = [&](double px, double py, double pz) {
+        if (Player::collides(level, px, py, pz)) return true;
+        const double half = Player::kWidth * 0.5;
+        const double minX = px - half, maxX = px + half, maxY = py + Player::kHeight, minZ = pz - half, maxZ = pz + half;
+        for (int bz = static_cast<int>(std::floor(minZ)); bz < static_cast<int>(std::ceil(maxZ)); ++bz) {
+            for (int by = static_cast<int>(std::floor(py)); by < static_cast<int>(std::ceil(maxY)); ++by) {
+                for (int bx = static_cast<int>(std::floor(minX)); bx < static_cast<int>(std::ceil(maxX)); ++bx) {
+                    const StateInfo& si = reg.state(level.block(bx, by, bz));
+                    if (si.has(kStateWater) || si.has(kStateLava)) return true;
+                }
+            }
+        }
+        return false;
+    };
+    if (!blocked(player_.x, player_.y, player_.z)) { spawnFixupPending_ = false; return; }
+    const int ox = static_cast<int>(std::floor(spawn_[0])), oz = static_cast<int>(std::floor(spawn_[2]));
+    const int baseY = static_cast<int>(std::lround(spawn_[1]));
+    std::vector<std::array<int, 2>> offsets;
+    constexpr int kRadius = 24;
+    for (int dz = -kRadius; dz <= kRadius; ++dz) {
+        for (int dx = -kRadius; dx <= kRadius; ++dx) offsets.push_back({dx, dz});
+    }
+    std::sort(offsets.begin(), offsets.end(), [](const auto& a, const auto& b) {
+        return a[0] * a[0] + a[1] * a[1] < b[0] * b[0] + b[1] * b[1];
+    });
+    bool unloaded = false;
+    for (const auto& o : offsets) {
+        const int cx = ox + o[0], cz = oz + o[1];
+        const ChunkPos cp{chunkOf(cx), chunkOf(cz)};
+        if (level.chunk(cp) == nullptr) { unloaded = true; continue; }
+        for (int y = std::min(kMaxY - 3, baseY + 32); y >= std::max(kMinY + 1, baseY - 32); --y) {
+            if (blocked(cx + 0.5, y, cz + 0.5)) continue;
+            const Block ground = level.block(cx, y - 1, cz);
+            if (collisionShapes().shape(ground).empty()) continue;
+            const std::string& groundName = reg.type(ground).name;
+            if (groundName.find("leaves") != std::string::npos || groundName.find("_log") != std::string::npos || groundName.find("_wood") != std::string::npos || groundName == "mushroom_stem") continue;  // (ground, not a tree top)
+            falcon::log::line("spawn moved to %.1f %.1f %.1f (the generator's spawn was inside a block)\n", cx + 0.5, static_cast<double>(y), cz + 0.5);
+            spawn_ = {cx + 0.5, static_cast<double>(y), cz + 0.5};
+            player_.setPosition(spawn_[0], spawn_[1], spawn_[2]);
+            player_.vx = player_.vy = player_.vz = 0.0;
+            spawnFixupPending_ = false;
+            return;
+        }
+    }
+    // (a chunk that has not arrived yet may still have the free spot: try again on the next frames, for a second of them)
+    if (!unloaded || ++spawnFixupTries_ > 60) spawnFixupPending_ = false;
+}
 
 void GameSession::pollDeferredLoads() {
     if (!deferred_) return;
@@ -1101,6 +1169,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     // (The old idle call to trimWorkingSet() was removed: SetProcessWorkingSetSize(-1,-1) empties every page out of RAM, so the
     // next frame faults them all back in - a ~0.7 s stall that showed up as a stutter whenever the world went quiet. The memory it
     // saved is not worth the hitch; the working set is only trimmed once, after the initial load, from the client loop.)
+    if (spawnFixupPending_ && ready_) settleSpawn();
     if (!ready_) {
         // The game's LevelLoadTracker: wait for the chunks around the spawn, then for the section the player is in to be on the GPU
         // (nobody should open their eyes in empty space), and give up waiting after 30 seconds so this can never stay for good.
@@ -1128,6 +1197,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         const bool loaded = (quickOpen ? playerSection : (chunks >= 1.0f && playerSection && loadElapsed_ >= minLoadSeconds_)) || (dead_ && remote_);
         const bool timedOut = loadElapsed_ >= (remote_ ? kRemoteLoadTimeoutSeconds : kLoadTimeoutSeconds);
         if (loaded || timedOut) {
+            if (!remote_ && spawnFixupPending_) settleSpawn();
             ready_ = true;
             if (services_.mods && !remote_) {  // the mods are told a world was joined (ClientPlayConnectionEvents.JOIN)
                 services_.mods->setHost(modHostState(modGuiWidth_, modGuiHeight_));
