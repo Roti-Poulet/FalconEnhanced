@@ -739,6 +739,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         }
         if (afterOpaque) {
             afterOpaque();
+            world_.use();  // (the entities leave their own shader bound: the water is drawn with the terrain's)
             bindTerrainState(uni_);
             gl::BindVertexArray(arenaVaoInstanced_);
             gl::Uniform1f(uni_.instanced, 1.0f);
@@ -848,6 +849,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         }
         if (afterOpaque) {
             afterOpaque();
+            world_.use();
             bindTerrainState(uni_);
             gl::BindVertexArray(arenaVao_);
         }
