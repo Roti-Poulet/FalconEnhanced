@@ -339,6 +339,11 @@ void Window::setCursorCaptured(bool captured) {
     captured_ = captured;
     haveLastCursor_ = false;  // the next delta starts from here
     glfwSetInputMode(handle_, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+#ifdef _WIN32
+    // GLFW reports raw motion as supported on every Windows, but Windows 2000 has no Raw Input, and turning it on there would leave the mouse dead.
+    static const bool hasRawInput = GetProcAddress(GetModuleHandleW(L"user32.dll"), "RegisterRawInputDevices") != nullptr;
+    if (!hasRawInput) return;
+#endif
     if (glfwRawMouseMotionSupported() == GLFW_TRUE) glfwSetInputMode(handle_, GLFW_RAW_MOUSE_MOTION, captured ? GLFW_TRUE : GLFW_FALSE);
     // On Wayland, GLFW (3.4 to at least 3.5.1) runs a timer for animated cursors that puts the window's cursor image back every few ms
     // without looking at the cursor mode, and it starts that timer for any theme cursor with a frame delay, even a single frame. With a

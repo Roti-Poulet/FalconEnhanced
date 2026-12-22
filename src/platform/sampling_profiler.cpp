@@ -15,6 +15,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef _WIN64
+#define FALCON_CONTEXT_PC Rip
+#else
+#define FALCON_CONTEXT_PC Eip
+#endif
 #endif
 
 namespace falcon::profiler {
@@ -91,7 +96,7 @@ void start() {
                 if (SuspendThread(h) == static_cast<DWORD>(-1)) continue;  // (a thread that has ended)
                 CONTEXT ctx{};
                 ctx.ContextFlags = CONTEXT_CONTROL;
-                if (GetThreadContext(h, &ctx)) s.samples.emplace_back(static_cast<std::uint64_t>(ctx.Rip), static_cast<std::uint32_t>(i));
+                if (GetThreadContext(h, &ctx)) s.samples.emplace_back(static_cast<std::uint64_t>(ctx.FALCON_CONTEXT_PC), static_cast<std::uint32_t>(i));
                 ResumeThread(h);
             }
             next.QuadPart += freq.QuadPart / 4000;
