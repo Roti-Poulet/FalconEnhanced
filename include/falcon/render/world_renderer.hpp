@@ -136,7 +136,8 @@ public:
         std::function<void(Chunk&, int, int)> build;
         std::shared_ptr<WorldEdits> edits;
         bool skylight = true;
-        bool lods = false;  // levels of detail beyond the chunks (only the Overworld has them)
+        bool lods = false;  // levels of detail beyond the chunks (every generated dimension, not a server's world)
+        int dimension = 0;  // 0 Overworld, 1 Nether, 2 End: the LODs' own store and style
     };
     void enterDimension(DimensionWorld world);
     [[nodiscard]] Level& level() { return level_; }
@@ -244,6 +245,11 @@ public:
     // How many of the worker threads make chunks (the rest sleep): all of them while the world loads, fewer while it is played.
     void setActiveWorkers(unsigned n) { pool_.setActive(n); }
     [[nodiscard]] unsigned activeWorkers() const { return pool_.activeCount(); }
+    // Drops queued work and waits for the jobs running (the session calls this before it lets anything the workers read go, at the end of a world).
+    void shutdownWorkers() {
+        pool_.clear();
+        pool_.waitIdle();
+    }
     void reloadChunks() { remeshAll(); }  // F3 + A: every section is built again
     // The Leaves video option: true draws leaves see-through (Cutout), false solid (Opaque). Re-meshes the world on a change.
     void setCutoutLeaves(bool on);
@@ -588,6 +594,9 @@ private:
     // The world's LOD columns on disk (world/lod_store.hpp): the fill writes what it makes here and reads it back next
     // time, so a place is generated once.
     world::LodStore lodStore_;
+    std::filesystem::path lodRoot_;       // the world folder the store is opened under (the LOD folder of each dimension sits in it)
+    bool lodWritable_ = false;
+    int dimension_ = 0;
     long lodFillRead_ = 0;  // summaries the fill took from the store instead of generating (main thread only)
     // The regions of the LOD folder the fill has already read, this session: a region is read once, whole, and its chunks
     // are then in the LOD store like any other.

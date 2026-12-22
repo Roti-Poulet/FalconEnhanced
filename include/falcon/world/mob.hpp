@@ -181,6 +181,18 @@ struct Mob {
     double flyTargetX = 0.0, flyTargetY = 0.0, flyTargetZ = 0.0;
     int flyTimer = 0;
     int burst = 0;  // blaze: fireballs left in this volley
+    // The Ender Dragon (EnderDragon's phase manager): the phase (0 holding, 1 strafing, 2 landing approach, 3 landing, 4 takeoff, 5 sitting flaming, 6 sitting scanning,
+    // 7 sitting attacking, 8 charging, 9 dying), its clock, the damage taken while perched (25 % of its health sends it back up), the crystal that heals it, the tint of the
+    // breath attack and its wing beat (flapTime, eased from oFlapTime each frame).
+    int dragonPhase = 0;
+    int dragonPhaseTicks = 0;
+    float sittingDamageReceived = 0.0f;
+    int dragonCrystalId = -1;
+    int dragonFlameCount = 0;
+    double dragonTargetX = 0.0, dragonTargetY = 0.0, dragonTargetZ = 0.0;  // the point a charge or the dying flight is heading for
+    double dragonBreathX = 0.0, dragonBreathY = 0.0, dragonBreathZ = 0.0;
+    int dragonXp = 12000;  // EnderDragon.tickDeath: 12000 the first kill, 500 after (hasPreviouslyKilledDragon)
+    float oFlapTime = 0.0f, flapTime = 0.0f;
     double stepDist = 0.0;  // how far it has walked since its last footstep sound
 
     // The animals (world/breeding.hpp). AgeableMob's age counts towards 0: a baby's is negative until it has grown up, and both parents of a baby take
@@ -267,6 +279,7 @@ struct MobTick {
     bool spawnMobs = true, spawnMonsters = true, mobGriefing = true, daylightBurns = true;
     int renderDistance = 12;
     int simulationDistance = 0;      // chunks the entities tick in (0: renderDistance); beyond it they stand still, as Entity.tickInChunk does in the game
+    std::array<double, 3> dragonPerch{0.5, 68.0, 0.5};  // where the dragon comes down to perch (the heightmap position of the exit podium's middle)
     const TradeData* trades = nullptr;  // the game's villager offers; null: villagers keep whatever profession they were saved with and make none
     const EnchantmentRegistry* enchantments = nullptr;  // for the offers that come enchanted (may be null: those offers are not made)
     const AnimalFoods* foods = nullptr;  // what each species eats (world/breeding.hpp); null: nothing is food and no animal breeds

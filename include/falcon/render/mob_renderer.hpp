@@ -38,6 +38,7 @@ struct MobPose {
     int blockLight = 0;                           // gbuffers_entities program reads as the light map
     float hurt = 0.0f;   // 0..1: how red the mob is from a blow (it fades in half a second)
     float death = 0.0f;  // ticks since it died (0: alive): it falls over on its side
+    float flapTime = 0.0f;  // the Ender Dragon's wing beat (EnderDragon.flapTime, eased from oFlapTime)
     float swell = 0.0f;  // a creeper about to go off: how far its fuse has come, 0..1
     // An animal that has not grown up: its own model and picture (<model>_baby) and half the size (AgeableMob's 0.5).
     bool baby = false;

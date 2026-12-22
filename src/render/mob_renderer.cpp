@@ -392,15 +392,15 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
             head->rotation[0] = pose.headPitch * kDegrees;
         }
     }
-    if (loaded.kind == 'D') {  // EnderDragonModel.setupAnim: the wings beat about once a second and a half
-        const float f = static_cast<float>(pose.ageTicks) * 0.075f * 2.0f * kPi * 0.5f / 1.0f;
+    if (loaded.kind == 'D') {  // EnderDragonModel.setupAnim: f is the flap time in turns; the wings beat, the jaw opens with it
+        const float f = pose.flapTime * 2.0f * kPi;
         const float xr = 0.125f - std::cos(f) * 0.2f, wing = -(std::sin(f) + 0.125f) * 0.8f, tip = (std::sin(f + 2.0f) + 0.5f) * 0.75f;
         if (EntityPart* part = model.find("left_wing")) part->rotation = {xr, -0.25f, wing};
         if (EntityPart* part = model.find("left_wing_tip")) part->rotation[2] = tip;
         if (EntityPart* part = model.find("right_wing")) part->rotation = {xr, 0.25f, -wing};
         if (EntityPart* part = model.find("right_wing_tip")) part->rotation[2] = -tip;
         if (EntityPart* part = model.find("head")) part->rotation[0] = pose.headPitch * kDegrees * 0.5f;
-        if (EntityPart* part = model.find("jaw")) part->rotation[0] = (std::sin(f * 0.5f) * 0.5f + 0.5f) * 0.4f;
+        if (EntityPart* part = model.find("jaw")) part->rotation[0] = (std::sin(f) + 1.0f) * 0.2f;
         for (int i = 0; i < 12; ++i) {  // the tail sways, the neck follows the head
             if (EntityPart* part = model.find(("tail" + std::to_string(i)).c_str())) part->rotation[1] = std::sin(f * 0.5f - static_cast<float>(i) * 0.4f) * 0.08f;
         }

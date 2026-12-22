@@ -613,6 +613,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
 GameSession::~GameSession() {
     if (deferred_) deferred_->join();
     entityCullWorker_.stop();  // (the worker reads this session's entity lists: nothing may outlive it)
+    renderer_.shutdownWorkers();  // (the chunk workers read the generators, structures and this session: they stop before any of it is destroyed)
     if (services_.mods && ready_ && !remote_) services_.mods->left();  // (ClientPlayConnectionEvents.DISCONNECT)
     if (services_.wasmMods) services_.wasmMods->setBridge({});  // (nothing of this world may be reached from a mod once it is gone)
     if (remote_) net::setComponentTranslator(nullptr);
@@ -692,6 +693,12 @@ void GameSession::loadSave() {
     }
     dragonStarted_ = saved.dragonState >= 1;
     dragonDead_ = saved.dragonState >= 2;
+    exitPortalY_ = -1;
+    exitPortalBuilt_ = false;
+    dragonEggPlaced_ = false;
+    dragonGatewayOrder_.clear();
+    endGatewayPositions_.clear();
+    gatewayCooldown_ = 0;
     if ((saved.dimension == 1 || saved.dimension == 2) && saved.hasPlayer) travelTo(saved.dimension, saved.player.x, saved.player.y, saved.player.z, false);  // (back in the Nether or the End)
 }
 

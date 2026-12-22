@@ -117,7 +117,8 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
     for (std::size_t mobIndex = 0; mobIndex < mobList.size(); ++mobIndex) {
         const Mob& m = mobList[mobIndex];
         if (!entityCullAllows(mobIndex)) continue;
-        if ((m.dead() && m.deathTime >= 20) || !MobRenderer::supports(m.species->id)) continue;  // (the death fall is drawn for its second)
+        const bool dragon = (m.species->traits & kMobDragon) != 0;
+        if ((m.dead() && m.deathTime >= (dragon ? 200 : 20)) || !MobRenderer::supports(m.species->id)) continue;  // (a mob's fall is a second; the dragon dies over ten)
         const int cx = chunkOf(static_cast<int>(std::floor(m.x)));
         const int cz = chunkOf(static_cast<int>(std::floor(m.z)));
         if (!renderer_.isChunkVisible(cx, cz)) continue;
@@ -144,9 +145,10 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
             const ItemStack& armor = m.equipment[static_cast<std::size_t>(kMobHead) + piece];
             pose.armor[piece] = armor.isEmpty() ? std::string() : armor.type().name;
         }
-        pose.hurt = m.hurtTime > 0 || m.dead() ? (static_cast<float>(m.hurtTime) - partial) / 10.0f : 0.0f;
-        if (m.dead()) pose.hurt = 1.0f;
+        pose.hurt = m.hurtTime > 0 || (m.dead() && !dragon) ? (static_cast<float>(m.hurtTime) - partial) / 10.0f : 0.0f;
+        if (m.dead() && !dragon) pose.hurt = 1.0f;
         pose.death = m.dead() ? static_cast<float>(m.deathTime) + partial + 1.0f : 0.0f;
+        pose.flapTime = m.oFlapTime + (m.flapTime - m.oFlapTime) * partial;
         pose.swell = m.fuse > 0 ? (static_cast<float>(m.fuse) + (m.fuseDir > 0 ? partial : -partial)) / 28.0f : 0.0f;
         int sky = 15, block = 0;
         renderer_.lightAtWithCarried(static_cast<int>(std::floor(pose.position[0])), static_cast<int>(std::floor(pose.position[1] + 1.0)), static_cast<int>(std::floor(pose.position[2])), sky, block);
@@ -204,6 +206,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         }
     }
     if (!fireballs.empty()) hand_.renderGroundItems(renderer_, viewProj, camPos, fireballs, partialTick_);
+    renderDragonBeams(camPos);
 }
 
 void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {

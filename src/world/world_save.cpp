@@ -236,6 +236,15 @@ void WorldEdits::set(int x, int y, int z, Block block) {
     changed_ = true;
 }
 
+Block WorldEdits::get(int x, int y, int z, Block fallback) const {
+    if (y < kMinY || y >= kMaxY) return fallback;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = chunks_.find(ChunkPos{chunkOf(x), chunkOf(z)});
+    if (found == chunks_.end()) return fallback;
+    const auto cell = found->second.find(pack(x, y, z));
+    return cell == found->second.end() ? fallback : static_cast<Block>(cell->second);
+}
+
 void WorldEdits::applyTo(ChunkPos pos, Chunk& chunk) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto found = chunks_.find(pos);

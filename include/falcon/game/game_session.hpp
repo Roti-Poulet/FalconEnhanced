@@ -970,6 +970,7 @@ private:
         // go on a finished chunk. Both null when the dimension decorates the old one-chunk way through `decorate`.
         std::shared_ptr<const Features> features;
         std::function<void(Chunk&, int, int)> build;
+        std::function<void()> activateBeard;  // this dimension's buildings as the generator's beardifier hook (its decorator's)
         std::shared_ptr<WorldEdits> edits;
         NbtTag mobs, containers;
         std::vector<ItemEntity> items;
@@ -1018,6 +1019,13 @@ private:
     void returnFromEnd();
     void startDragonFight();
     void makeExitPortal(bool active);
+    void placeDragonEgg();
+    void spawnNewGateway();
+    void placeEndGatewayAt(int x, int y, int z);
+    void placeEndIslandAt(int x, int y, int z);
+    bool writeEndBlock(int x, int y, int z, Block block);
+    bool endGatewayDestination(int x, int y, int z, std::array<double, 3>& out);
+    void teleportInEnd(double x, double y, double z);
     void drawPortalOverlay(GuiGraphics& g, int guiWidth, int guiHeight);
     void drawSpyglassOverlay(GuiGraphics& g, int guiWidth, int guiHeight);
     // Every boss bar at the top of the screen, the Ender Dragon's own fight among them (BossHealthOverlay.render).
@@ -1037,6 +1045,7 @@ private:
     [[nodiscard]] float attackStrengthScale();
     void mobHitsPlayer(float amount, double fromX, double fromZ, float knockback);
     void renderLocalMobs(const std::array<double, 3>& camPos);
+    void renderDragonBeams(const std::array<double, 3>& camPos);  // the beam from the crystal that heals the dragon to the dragon (EnderDragonRenderer.submitCrystalBeams)
     // The entity visibility cull of this frame (started at the top of renderWorld, taken back before the entities are drawn): the
     // conservative bounding spheres of the local mobs and projectiles (or the server's entities) are tested against the view
     // frustum on a worker thread. Indices are those of the lists rendered, in order: the mobs first, then projectiles, or the
@@ -1209,6 +1218,12 @@ private:
     bool portalEdit_ = false;    // the portal code is changing blocks itself (their changes are not looked at again)
     bool dragonDead_ = false;
     bool dragonStarted_ = false;
+    int exitPortalY_ = -1;                          // the y of the exit portal's podium (the block the bedrock dish sits on)
+    bool exitPortalBuilt_ = false;                  // the podium of this visit is in the world (made once, then the edits hold it)
+    bool dragonEggPlaced_ = false;                  // the egg of the first kill was put on the podium
+    std::vector<int> dragonGatewayOrder_;           // the gateway ring indices not used yet (EnderDragonFight.gateways, shuffled)
+    std::vector<std::array<int, 3>> endGatewayPositions_;  // the gateways placed in this visit (for their particles)
+    int gatewayCooldown_ = 0;                       // the ticks a gateway is dark after carrying the player (TheEndGatewayBlockEntity.teleportCooldown)
     std::unique_ptr<Mobs> mobSim_;  // the mobs that live in this world (singleplayer)
     int sinceAttack_ = 100;         // ticks since the player last swung at a mob (the attack cooldown)
     StepClock stepClock_;
@@ -1434,6 +1449,8 @@ private:
     int beaconTickTimer_ = 0;                       // ticks to the next time every beacon hands its powers out (80, as the game's)
     Texture2D beaconBeamTexture_;                   // textures/entity/beacon/beacon_beam.png, tiled to 16 blocks' length
     bool beaconBeamTried_ = false;
+    Texture2D crystalBeamTexture_;                  // textures/entity/end_crystal/end_crystal_beam.png: the healing beam of the end crystals
+    bool crystalBeamTried_ = false;
     Texture2D lecternBookTexture_;                  // textures/entity/enchantment/enchanting_table_book.png: the book lying on a lectern
     bool lecternBookTried_ = false;
     std::vector<std::string> menuTypeNames_;  // the names of the menu types by their number in the server's registry

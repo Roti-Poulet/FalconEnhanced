@@ -335,6 +335,7 @@ void GameSession::tickMobs() {
     in.dayTime = dayTime_;
     in.gameTime = gameTime_;
     in.dimension = dimension_;
+    if (dimension_ == 2) in.dragonPerch = {0.5, static_cast<double>(exitPortalY_ >= 0 ? exitPortalY_ + 4 : 68), 0.5};  // (the block above the pillar of the exit podium)
     in.darkSteps = dimension_ != 0 ? 0.0f : (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
     in.spawnMobs = gameRuleOn("spawn_mobs");
     in.spawnMonsters = gameRuleOn("spawn_monsters");

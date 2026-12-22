@@ -154,7 +154,7 @@ void GameSession::attackMob(int id) {
         stats_["custom/damage_dealt"] += static_cast<std::int64_t>(std::lround(damage * 10.0f));
         if (wasAlive) {
             for (const Mob& m : mobSim_->mobs()) {
-                if (m.id == id && m.dead()) {
+                if (m.id == id && (m.dead() || ((m.species->traits & kMobDragon) != 0 && m.dragonPhase == 9))) {
                     ++stats_["custom/mob_kills"];
                     ++stats_["killed/" + species];
                 }

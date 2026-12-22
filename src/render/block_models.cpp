@@ -590,10 +590,9 @@ std::shared_ptr<const BlockModels::RawModel> BlockModels::loadModel(const std::s
     if (const auto elements = doc.find("elements"); elements != doc.end() && elements->is_array()) {
         raw->elements = std::make_shared<json>(*elements);
     }
-    // The End's portal is a block the data gives no geometry for at all — the game draws its surface with a renderer of its own — so it
-    // comes out as a hole you can see the sky through. A cube of the starfield stands in for it; seen through, so it glows rather than
-    // hides what is behind it.
-    if (name == "block/end_portal" && !raw->elements) {
+    // The End's portal and its gateway are blocks the data gives no geometry for at all — the game draws their surface with a renderer of its own — so they
+    // come out as holes you can see the sky through. A cube of the starfield stands in for them; seen through, so they glow rather than hide what is behind them.
+    if ((name == "block/end_portal" || name == "block/end_gateway") && !raw->elements) {
         raw->textures["portal"] = "~block/end_portal";
         const char* cube = "[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{"
                            "\"down\":{\"texture\":\"#portal\",\"cullface\":\"down\"},"
