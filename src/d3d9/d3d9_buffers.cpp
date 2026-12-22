@@ -34,14 +34,19 @@ void releaseStorage(GlBuffer& b) {
     b.vbDynamic = false;
     b.ib = nullptr;
     b.ibSize = 0;
-    b.shadow.clear();
+    std::vector<unsigned char>().swap(b.shadow);  // clear() would keep the memory: every arena grow or compaction left its old copy behind
+    b.indexRanges.clear();
+    b.streaming = false;
+    b.discard = false;
     b.size = 0;
 }
 
 bool lockWriteVertex(GlBuffer& b, std::size_t offset, const void* data, std::size_t bytes) {
     if (b.vb == nullptr || bytes == 0 || offset + bytes > static_cast<std::size_t>(b.vbSize)) return false;
     void* p = nullptr;
-    const DWORD flags = (b.vbDynamic && offset == 0 && bytes == static_cast<std::size_t>(b.vbSize)) ? D3DLOCK_DISCARD : 0;
+    const bool whole = offset == 0 && bytes == static_cast<std::size_t>(b.vbSize);
+    const DWORD flags = b.vbDynamic && (whole || b.discard) ? D3DLOCK_DISCARD : 0;
+    b.discard = false;
     if (FAILED(b.vb->Lock(static_cast<UINT>(offset), static_cast<UINT>(bytes), &p, flags)) || p == nullptr) return false;
     std::memcpy(p, data, bytes);
     b.vb->Unlock();
@@ -68,14 +73,21 @@ IDirect3DVertexBuffer9* vertexBufferOf(GLuint id) {
     Device& d = device();
     GlBuffer* b = bufferPtr(id);
     if (b == nullptr || b->size <= 0 || !d.active || d.dev == nullptr) return nullptr;
-    if (b->vb != nullptr && b->vbSize == b->size) return b->vb;
+    // (a streaming buffer may be larger than what it holds now)
+    if (b->vb != nullptr && (b->streaming ? b->vbSize >= b->size : b->vbSize == b->size)) return b->vb;
     if (b->vb != nullptr) {
         b->vb->Release();
         b->vb = nullptr;
     }
     b->vbSize = 0;
-    const auto bytes = static_cast<UINT>(std::max<GLsizeiptr>(b->size, 4));
-    HRESULT hr = d.dev->CreateVertexBuffer(bytes, 0, 0, D3DPOOL_MANAGED, &b->vb, nullptr);
+    auto bytes = static_cast<UINT>(std::max<GLsizeiptr>(b->size, 4));
+    if (b->streaming) {
+        // Room to grow in powers of two, so that a stream whose size changes every frame settles on one buffer.
+        UINT capacity = 4096;
+        while (capacity < bytes && capacity < 0x40000000u) capacity *= 2;
+        bytes = std::max(bytes, capacity);
+    }
+    HRESULT hr = b->streaming ? E_FAIL : d.dev->CreateVertexBuffer(bytes, 0, 0, D3DPOOL_MANAGED, &b->vb, nullptr);
     if (SUCCEEDED(hr)) {
         b->vbDynamic = false;
     } else {
@@ -93,7 +105,8 @@ IDirect3DVertexBuffer9* vertexBufferOf(GLuint id) {
             return nullptr;
         }
     }
-    b->vbSize = b->size;
+    b->vbSize = static_cast<GLsizeiptr>(bytes);
+    b->discard = b->vbDynamic;
     if (!b->shadow.empty()) lockWriteVertex(*b, 0, b->shadow.data(), b->shadow.size());
     return b->vb;
 }
@@ -182,14 +195,37 @@ void BindBuffer(GLenum target, GLuint id) {
     *binding = id;
 }
 
-void BufferData(GLenum target, GLsizeiptr size, const void* data, GLenum) {
+void BufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
     GlBuffer* b = bound(target);
     if (b == nullptr) return;
-    releaseStorage(*b);
-    b->size = size;
+    // STREAM_DRAW buffers are refilled every frame: the D3D9 vertex buffer is kept (when it is large enough) instead of being released here and created again at
+    // the next draw. DYNAMIC_DRAW is not treated so: that is the mesh arena, which is written a part at a time while queued draws read it, and stays managed.
+    const bool streaming = usage == 0x88E0 && target != gl::ELEMENT_ARRAY_BUFFER;
+    if (streaming && b->streaming && b->ib == nullptr && size > 0) {
+        b->indexRanges.clear();
+        b->size = size;
+    } else {
+        releaseStorage(*b);
+        b->streaming = streaming;
+        b->size = size;
+    }
     if (size <= 0) return;
-    b->shadow.assign(static_cast<std::size_t>(size), 0);
-    if (data != nullptr) std::memcpy(b->shadow.data(), data, static_cast<std::size_t>(size));
+    b->discard = true;
+    if (data == nullptr) {
+        // DYNAMIC_DRAW vertex buffers (the mesh arena, the LOD buffers) are filled from the front: only reserve, so that the unused room is neither
+        // cleared (hundreds of MB at once when the arena grows) nor copied into the D3D9 buffer.
+        if (usage == 0x88E8 && target != gl::ELEMENT_ARRAY_BUFFER) b->shadow.reserve(static_cast<std::size_t>(size));
+        else b->shadow.assign(static_cast<std::size_t>(size), 0);
+        return;
+    }
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    b->shadow.assign(bytes, bytes + size);
+    if (b->vb != nullptr && b->vbSize >= size) lockWriteVertex(*b, 0, b->shadow.data(), b->shadow.size());
+    else if (b->vb != nullptr) {
+        b->vb->Release();  // (too small: a larger one is made at the next draw)
+        b->vb = nullptr;
+        b->vbSize = 0;
+    }
 }
 
 void BufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) {
@@ -199,6 +235,7 @@ void BufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void* 
         b->shadow.resize(static_cast<std::size_t>(offset) + static_cast<std::size_t>(size), 0);
     }
     std::memcpy(b->shadow.data() + offset, data, static_cast<std::size_t>(size));
+    b->indexRanges.clear();
     lockWriteVertex(*b, static_cast<std::size_t>(offset), data, static_cast<std::size_t>(size));
     lockWriteIndex(*b, static_cast<std::size_t>(offset), data, static_cast<std::size_t>(size));
 }
@@ -212,8 +249,10 @@ void CopyBufferSubData(GLenum readTarget, GLenum writeTarget, GLintptr readOffse
     const auto from = static_cast<std::size_t>(readOffset);
     const auto to = static_cast<std::size_t>(writeOffset);
     const auto bytes = static_cast<std::size_t>(size);
-    if (from + bytes > src->shadow.size() || to + bytes > dst->shadow.size()) return;
+    if (from + bytes > src->shadow.size() || to + bytes > static_cast<std::size_t>(dst->size)) return;
+    if (to + bytes > dst->shadow.size()) dst->shadow.resize(to + bytes, 0);
     std::memcpy(dst->shadow.data() + to, src->shadow.data() + from, bytes);
+    dst->indexRanges.clear();
     lockWriteVertex(*dst, to, src->shadow.data() + from, bytes);
     lockWriteIndex(*dst, to, src->shadow.data() + from, bytes);
 }

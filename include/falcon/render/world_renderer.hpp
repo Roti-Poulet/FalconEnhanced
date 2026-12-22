@@ -607,6 +607,8 @@ private:
     long lodFillRead_ = 0;  // summaries the fill took from the store instead of generating (main thread only)
     // The regions of the LOD folder the fill has already read, this session: a region is read once, whole, and its chunks
     // are then in the LOD store like any other.
+    int lodFillRest_ = 0;  // frames before the LOD fill scans again
+    std::chrono::steady_clock::time_point lodRegionWritten_{};  // the last LOD region file written during play
     std::unordered_set<long long> lodRegionsRead_;
     std::unordered_set<ChunkPos, ChunkPosHash> lightRequested_;                // light job asked for, not applied yet
     std::unordered_map<ChunkPos, std::uint32_t, ChunkPosHash> lightStamps_;     // latest light request of each chunk

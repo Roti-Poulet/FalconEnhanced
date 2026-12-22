@@ -22,6 +22,14 @@ void resetDeviceCaches(Device& d) {
     d.boundIB = nullptr;
     d.renderTarget = nullptr;
     d.currentIsBackbuffer = true;
+    d.sentVsConstants.clear();
+    d.sentPsConstants.clear();
+    d.streams = {};
+    d.renderStateKnown = {};
+    d.samplerStateKnown = {};
+    d.textureKnown = {};
+    d.viewportKnown = false;
+    d.scissorKnown = false;
 }
 
 void acquireDepthSurface(Device& d) {
@@ -50,6 +58,7 @@ void resyncDepth(Device& d) {
     // (the device's render target is 0 unless a draw bound one: the default one comes back after Reset)
     d.dev->SetRenderTarget(0, nullptr);
     d.dev->SetDepthStencilSurface(d.depthSurface);
+    d.viewportKnown = d.scissorKnown = false;  // (SetRenderTarget resets both)
 }
 
 }  // namespace
@@ -135,8 +144,8 @@ bool createDevice(void* nativeWindow, int width, int height, bool presentable, b
     pp.FullScreen_RefreshRateInHz = 0;
     pp.PresentationInterval = vsync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
 
-    const DWORD behaviours[3] = {D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE | D3DCREATE_MULTITHREADED,
-                                 D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE,
+    // (no D3DCREATE_MULTITHREADED: only the main thread calls the device, and that flag takes a lock in every call)
+    const DWORD behaviours[2] = {D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE,
                                  D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE};
     HRESULT hr = E_FAIL;
     for (const DWORD behaviour : behaviours) {
@@ -282,7 +291,11 @@ void releaseDefaultResources() {
     if (d.dev != nullptr) {
         d.dev->SetRenderTarget(0, nullptr);
         d.dev->SetDepthStencilSurface(nullptr);
+        // (nothing of the default pool may stay bound across a Reset)
+        for (UINT i = 0; i < kMaxAttribs; ++i) d.dev->SetStreamSource(i, nullptr, 0, 0);
+        for (DWORD i = 0; i < 8; ++i) d.dev->SetTexture(i, nullptr);
     }
+    resetDeviceCaches(d);
     releaseRenderTargetTextures();
     releaseDynamicBuffers();
     if (d.depthSurface != nullptr) {
@@ -516,10 +529,10 @@ void Clear(GLbitfield mask) {
         const int sh_ = std::clamp<int>(s.scissor[3], 0, t.height);
         const int sy = std::clamp<int>(t.height - s.scissor[1] - sh_, 0, t.height - sh_);
         RECT rect{sx, sy, sx + sw, sy + sh_};
-        d.dev->SetScissorRect(&rect);
-        d.dev->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+        setScissorRect(d, rect);
+        setRenderState(d, D3DRS_SCISSORTESTENABLE, TRUE);
     } else {
-        d.dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        setRenderState(d, D3DRS_SCISSORTESTENABLE, FALSE);
     }
     d.dev->Clear(0, nullptr, flags, colorValue, 1.0f, 0);
 }

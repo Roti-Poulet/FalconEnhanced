@@ -42,6 +42,8 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace falcon::d3d9 {
@@ -68,6 +70,10 @@ struct GlBuffer {
     std::vector<unsigned char> shadow;  // the contents, as the game gave them
     IDirect3DVertexBuffer9* vb = nullptr;
     GLsizeiptr vbSize = 0;
+    bool streaming = false;  // STREAM / DYNAMIC usage: one default-pool buffer is kept and refilled, not made again for every upload
+    bool discard = false;    // the next write into the dynamic buffer may throw the old contents away (glBufferData orphaned them)
+    // The lowest and highest vertex a range of indices reads (first byte and count -> the pair), so that an index range is scanned once, not at every draw.
+    std::unordered_map<std::uint64_t, std::pair<int, int>> indexRanges;
     bool vbDynamic = false;  // default pool (the managed pool refused the size): made again after a device reset
     IDirect3DIndexBuffer9* ib = nullptr;
     GLsizeiptr ibSize = 0;
@@ -246,6 +252,28 @@ struct Device {
     IDirect3DVertexDeclaration9* boundDecl = nullptr;
     IDirect3DIndexBuffer9* boundIB = nullptr;
 
+    // Every state the draws set is remembered, so that a draw only hands the driver what differs from the draw before it: on an old CPU the thousands of
+    // redundant Set* calls a frame cost more than the draws.
+    struct Stream {
+        IDirect3DVertexBuffer9* vb = nullptr;
+        UINT offset = 0;
+        UINT stride = 0;
+        bool known = false;
+    };
+    std::array<Stream, kMaxAttribs> streams{};
+    std::array<DWORD, 256> renderState{};
+    std::array<bool, 256> renderStateKnown{};
+    std::array<std::array<DWORD, 14>, 8> samplerState{};
+    std::array<std::array<bool, 14>, 8> samplerStateKnown{};
+    std::array<IDirect3DBaseTexture9*, 8> texture{};
+    std::array<bool, 8> textureKnown{};
+    D3DVIEWPORT9 viewportNow{};
+    RECT scissorNow{};
+    bool viewportKnown = false;
+    bool scissorKnown = false;
+    // What the constant registers of each stage hold now: the registers that differ from a program's image are the only ones sent (and only as one run).
+    std::vector<float> sentVsConstants, sentPsConstants;
+
     IDirect3DVertexBuffer9* fullscreenVB = nullptr;  // three vertices (0,0) (1,0) (2,0): the vertex number the sky and blur shaders read
     IDirect3DVertexBuffer9* zeroVB = nullptr;        // one vertex (0,0,0,1): a vertex attribute with no array behind it
     GLuint dummyTextures[4] = {};
@@ -253,6 +281,64 @@ struct Device {
 
 [[nodiscard]] Device& device();
 [[nodiscard]] GlState& gls();
+
+// ---- state set through the cache (every change of these goes through here) ---------------------------------------------------------------------------------
+
+inline void setRenderState(Device& d, D3DRENDERSTATETYPE state, DWORD value) {
+    const auto i = static_cast<std::size_t>(state);
+    if (i < d.renderState.size()) {
+        if (d.renderStateKnown[i] && d.renderState[i] == value) return;
+        d.renderState[i] = value;
+        d.renderStateKnown[i] = true;
+    }
+    d.dev->SetRenderState(state, value);
+}
+
+inline void setSamplerState(Device& d, DWORD sampler, D3DSAMPLERSTATETYPE state, DWORD value) {
+    const auto i = static_cast<std::size_t>(state);
+    if (sampler < d.samplerState.size() && i < d.samplerState[sampler].size()) {
+        if (d.samplerStateKnown[sampler][i] && d.samplerState[sampler][i] == value) return;
+        d.samplerState[sampler][i] = value;
+        d.samplerStateKnown[sampler][i] = true;
+    }
+    d.dev->SetSamplerState(sampler, state, value);
+}
+
+// (the device keeps its own reference to what is bound, so an address cannot come back as a new object while it is remembered here)
+inline void setTexture(Device& d, DWORD stage, IDirect3DBaseTexture9* texture) {
+    if (stage < d.texture.size()) {
+        if (d.textureKnown[stage] && d.texture[stage] == texture) return;
+        d.texture[stage] = texture;
+        d.textureKnown[stage] = true;
+    }
+    d.dev->SetTexture(stage, texture);
+}
+
+inline void setStreamSource(Device& d, UINT stream, IDirect3DVertexBuffer9* vb, UINT offset, UINT stride) {
+    if (stream < d.streams.size()) {
+        Device::Stream& s = d.streams[stream];
+        if (s.known && s.vb == vb && s.offset == offset && s.stride == stride) return;
+        s = {vb, offset, stride, true};
+    }
+    d.dev->SetStreamSource(stream, vb, offset, stride);
+}
+
+inline void setViewport(Device& d, const D3DVIEWPORT9& v) {
+    if (d.viewportKnown && d.viewportNow.X == v.X && d.viewportNow.Y == v.Y && d.viewportNow.Width == v.Width && d.viewportNow.Height == v.Height &&
+        d.viewportNow.MinZ == v.MinZ && d.viewportNow.MaxZ == v.MaxZ) {
+        return;
+    }
+    d.viewportNow = v;
+    d.viewportKnown = true;
+    d.dev->SetViewport(&v);
+}
+
+inline void setScissorRect(Device& d, const RECT& r) {
+    if (d.scissorKnown && d.scissorNow.left == r.left && d.scissorNow.top == r.top && d.scissorNow.right == r.right && d.scissorNow.bottom == r.bottom) return;
+    d.scissorNow = r;
+    d.scissorKnown = true;
+    d.dev->SetScissorRect(&r);
+}
 
 // ---- shared between the d3d9_*.cpp files -----------------------------------------------------------------------------------------------------------------
 

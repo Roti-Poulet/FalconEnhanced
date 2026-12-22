@@ -546,6 +546,7 @@ void bindRenderTarget(const RenderTargetInfo& target, bool withDepth) {
         const HRESULT hb = d.dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
         d.dev->SetDepthStencilSurface(nullptr);
         const HRESULT h1 = SUCCEEDED(hb) && bb != nullptr ? d.dev->SetRenderTarget(0, bb) : E_FAIL;
+        d.viewportKnown = d.scissorKnown = false;  // (SetRenderTarget resets both)
         if (bb != nullptr) bb->Release();
         const HRESULT h2 = d.dev->SetDepthStencilSurface(d.depthSurface);
         if (FAILED(h1) || FAILED(h2)) return;
@@ -557,6 +558,7 @@ void bindRenderTarget(const RenderTargetInfo& target, bool withDepth) {
     endScene();
     d.dev->SetDepthStencilSurface(nullptr);
     const HRESULT h1 = d.dev->SetRenderTarget(0, target.surface);
+    d.viewportKnown = d.scissorKnown = false;
     const HRESULT h2 = d.dev->SetDepthStencilSurface(withDepth ? d.depthSurface : nullptr);
     if (FAILED(h1) || FAILED(h2)) return;
     d.currentIsBackbuffer = false;

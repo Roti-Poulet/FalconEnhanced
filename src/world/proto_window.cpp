@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <iterator>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -66,12 +67,12 @@ struct ProtoWindow::Impl {
     }
 
     // The chunk's terrain, generated here or waited for when another worker is generating it. A generation never waits for
-    // anything, so this wait always ends.
-    void ensureTerrain(const EntryPtr& e) {
+    // anything, so this wait always ends. Without `wait`, a chunk another worker is on is left to it.
+    void ensureTerrain(const EntryPtr& e, bool wait = true) {
         std::unique_lock<std::mutex> lock(e->mutex);
         if (e->terrain) return;
         if (e->generating) {
-            e->cv.wait(lock, [&] { return !e->generating; });
+            if (wait) e->cv.wait(lock, [&] { return !e->generating; });
             return;
         }
         e->generating = true;
@@ -143,11 +144,26 @@ struct ProtoWindow::Impl {
         return chunk;
     }
 
+    // The terrain of every chunk of the window within `radius` of (ix, iz). Workers near each other want the same chunks: first make those that nobody
+    // is making, and only then wait for the others, so that no worker sleeps while there is work of its own left. False: the job is not wanted any more.
+    [[nodiscard]] bool ensureSquare(const std::array<EntryPtr, kCells>& window, int ix, int iz, int radius, const std::function<bool()>* wanted = nullptr) {
+        for (const bool wait : {false, true}) {
+            for (int dz = -radius; dz <= radius; ++dz) {
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    ensureTerrain(window[cell(ix + dx, iz + dz)], wait);
+                    if (wanted != nullptr && *wanted && !(*wanted)()) return false;
+                }
+            }
+        }
+        return true;
+    }
+
     // Runs the features of the chunk at (ix, iz) of the window, once, and then sees whether that pass was the last one any
     // chunk around it was waiting for. Only the inner 3 x 3: a pass needs the nine chunks around its own, which is exactly
     // the window (a chunk two out is run by another job, which holds the window it needs).
-    void runPass(const std::array<EntryPtr, kCells>& window, int ix, int iz, std::vector<Finished>& out) {
-        if (ix < -1 || ix > 1 || iz < -1 || iz > 1) return;
+    // False: another worker is running this pass and `wait` is off (call again later).
+    bool runPass(const std::array<EntryPtr, kCells>& window, int ix, int iz, std::vector<Finished>& out, bool wait = true) {
+        if (ix < -1 || ix > 1 || iz < -1 || iz > 1) return true;
         const EntryPtr centre = window[cell(ix, iz)];
         bool run = false;
         {
@@ -155,6 +171,7 @@ struct ProtoWindow::Impl {
             if (centre->passDone) {
                 // (nothing to do)
             } else if (centre->passRunning) {
+                if (!wait) return false;
                 centre->cv.wait(lock, [&] { return !centre->passRunning; });
             } else {
                 centre->passRunning = true;
@@ -163,9 +180,7 @@ struct ProtoWindow::Impl {
         }
         if (run) {
             // Its nine chunks' terrain: the window the features write into (Features::decorateOnce).
-            for (int dz = -1; dz <= 1; ++dz) {
-                for (int dx = -1; dx <= 1; ++dx) ensureTerrain(window[cell(ix + dx, iz + dz)]);
-            }
+            static_cast<void>(ensureSquare(window, ix, iz, 1));
             Features::Nine nine;
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {
@@ -194,6 +209,7 @@ struct ProtoWindow::Impl {
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dx = -1; dx <= 1; ++dx) tryFinish(window, ix + dx, iz + dz, out);
         }
+        return true;
     }
 
     // Finishes the chunk at (ix, iz) of the window when its own pass and the eight around it have run. Only the inner 3 x 3
@@ -240,28 +256,22 @@ std::vector<ProtoWindow::Finished> ProtoWindow::finish(ChunkPos pos, const std::
     }
     // 1. The chunk that was asked for: its terrain, the eight around it (its pass reads them), then its own features. This is
     //    the near chunk the player is waiting for, so it comes before everything below.
-    self.ensureTerrain(window[cell(0, 0)]);
+    self.ensureTerrain(window[cell(0, 0)], false);
     if (stop()) return out;
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dx = -1; dx <= 1; ++dx) self.ensureTerrain(window[cell(dx, dz)]);
-    }
-    if (stop()) return out;
+    if (!self.ensureSquare(window, 0, 0, 1, &wanted)) return out;
     self.runPass(window, 0, 0, out);
     if (!out.empty()) return out;
     // 2. The eight neighbours' passes: finishing `pos` waits for them, and each needs its own 3 x 3 of terrain, which reaches
     //    two chunks out. They finish the chunks around them on the way, which is the ring the player will walk into next.
-    for (int dz = -2; dz <= 2; ++dz) {
-        for (int dx = -2; dx <= 2; ++dx) {
-            if (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1) continue;
-            self.ensureTerrain(window[cell(dx, dz)]);
-            if (stop()) return out;
-        }
-    }
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            if (dx == 0 && dz == 0) continue;
-            self.runPass(window, dx, dz, out);
-            if (stop()) return out;
+    //    A pass another worker is running is skipped, and waited for once there is nothing else left to do here.
+    if (!self.ensureSquare(window, 0, 0, 2, &wanted)) return out;
+    for (const bool wait : {false, true}) {
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dz == 0) continue;
+                self.runPass(window, dx, dz, out, wait);  // (one that has run already costs next to nothing the second time)
+                if (stop()) return out;
+            }
         }
     }
     return out;

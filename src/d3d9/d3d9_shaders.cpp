@@ -126,18 +126,20 @@ float hash13(float3 p) {
 float4 main(float2 vNdc : TEXCOORD0) : COLOR {
     float3 d = normalize(uForward + uRight * (vNdc.x * uTan.x) + uUp * (vNdc.y * uTan.y));
     float t = clamp(d.y, 0.0, 1.0);
-    float3 color = lerp(uHorizon, uZenith, pow(t, 0.55));
-    if (uStars > 0.0 && d.y > -0.02) {
+    float3 color = lerp(uHorizon, uZenith, sqrt(t));
+    // Most pixels are the plain gradient: no stars, no sunrise, and well away from the sun and the moon.
+    [branch] if (uStars <= 0.0 && uGlow.a <= 0.0 && abs(dot(d, uSunDir)) < 0.9) return float4(color, 1.0);
+    [branch] if (uStars > 0.0 && d.y > -0.02) {
         float3 dr = float3(d.x * uAngle.y + d.y * uAngle.x, -d.x * uAngle.x + d.y * uAngle.y, d.z);
         float3 cell = floor(dr * 160.0);
         float h = hash13(cell);
         if (h > 0.9955) color += clamp(uStars * 2.0 * (0.7 + 0.3 * frac(h * 531.0)), 0.0, 1.0).xxx;
     }
     float sunLength = length(uSunDir);
-    if (sunLength > 0.5) {
+    [branch] if (sunLength > 0.5) {
         float3 hs = float3(uSunDir.x, 0.0, uSunDir.z);
         float hl = length(hs);
-        if (uGlow.a > 0.0 && hl > 1.0e-4) {
+        [branch] if (uGlow.a > 0.0 && hl > 1.0e-4) {
             float3 s = hs / hl;
             float ds = dot(d, s);
             if (ds > 0.05) {
@@ -149,7 +151,7 @@ float4 main(float2 vNdc : TEXCOORD0) : COLOR {
         }
         float3 across = float3(0.0, 0.0, 1.0);
         float toSun = dot(d, uSunDir);
-        if (toSun > 0.0) {
+        [branch] if (toSun > 0.9) {
             float2 q = float2(dot(d, across), dot(d, cross(across, uSunDir))) * (100.0 / toSun) / 30.0;
             if (abs(q.x) < 1.0 && abs(q.y) < 1.0) {
                 float4 t = tex2Dlod(uCelestial, float4(q.x * 0.5 + 0.5, (q.y * 0.5 + 0.5) / 9.0, 0.0, 0.0));
@@ -157,7 +159,7 @@ float4 main(float2 vNdc : TEXCOORD0) : COLOR {
             }
         }
         float toMoon = -toSun;
-        if (toMoon > 0.0) {
+        [branch] if (toMoon > 0.95) {
             float2 q = float2(dot(d, across), dot(d, cross(across, -uSunDir))) * (100.0 / toMoon) / 20.0;
             if (abs(q.x) < 1.0 && abs(q.y) < 1.0) {
                 float4 t = tex2Dlod(uCelestial, float4(0.5 - q.x * 0.5, (0.5 - q.y * 0.5 + 1.0 + uMoon) / 9.0, 0.0, 0.0));

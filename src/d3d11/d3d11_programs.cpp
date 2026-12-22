@@ -271,12 +271,14 @@ ID3D11InputLayout* inputLayoutFor(GlProgram& p, const GlVao& vao, std::uint32_t&
         GLsizei stride;
         GLuint divisor;
     };
-    std::vector<SlotKey> keys;
-    std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
-    std::string key;
-    const auto append = [&key](const void* data, std::size_t bytes) { key.append(static_cast<const char*>(data), bytes); };
-    std::vector<UINT> slotSubresource;
+    // (fixed arrays: this runs for every draw, and must not allocate)
+    std::array<SlotKey, kMaxAttribs> keys{};
+    std::size_t keyCount = 0;
+    std::array<D3D11_INPUT_ELEMENT_DESC, kMaxAttribs> elements{};
+    std::size_t elementCount = 0;
+    GlProgram::LayoutKey key;
     for (const std::uint32_t location : p.inputs) {
+        if (elementCount >= static_cast<std::size_t>(kMaxAttribs)) return nullptr;
         const VertexAttrib* a = location < static_cast<std::uint32_t>(kMaxAttribs) ? &vao.attribs[location] : nullptr;
         const GlBuffer* ab = a != nullptr ? bufferPtr(a->buffer) : nullptr;
         const bool usable = a != nullptr && a->enabled && ab != nullptr && ab->buffer != nullptr;
@@ -290,38 +292,29 @@ ID3D11InputLayout* inputLayoutFor(GlProgram& p, const GlVao& vao, std::uint32_t&
             format = attribFormat(a->type, a->size, a->normalized);
             offset = static_cast<UINT>(a->offset);
         }
-        std::uint32_t slot = 0;
-        for (; slot < keys.size(); ++slot) {
+        std::size_t slot = 0;
+        for (; slot < keyCount; ++slot) {
             if (keys[slot].buffer == slotKey.buffer && keys[slot].stride == slotKey.stride && keys[slot].divisor == slotKey.divisor) break;
         }
-        if (slot == keys.size()) {
-            keys.push_back(slotKey);
-            if (keys.size() > static_cast<std::size_t>(kMaxAttribs)) return nullptr;
-        }
-        D3D11_INPUT_ELEMENT_DESC e = {};
+        if (slot == keyCount) keys[keyCount++] = slotKey;
+        D3D11_INPUT_ELEMENT_DESC& e = elements[elementCount];
         e.SemanticName = "ATTR";
         e.SemanticIndex = location;
         e.Format = format;
-        e.InputSlot = slot;
+        e.InputSlot = static_cast<UINT>(slot);
         e.AlignedByteOffset = offset;
         e.InputSlotClass = slotKey.divisor > 0 ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
         e.InstanceDataStepRate = slotKey.divisor > 0 ? slotKey.divisor : 0;
-        elements.push_back(e);
-        append(&location, sizeof location);
-        append(&format, sizeof format);
-        append(&slot, sizeof slot);
-        append(&offset, sizeof offset);
-        append(&e.InputSlotClass, sizeof e.InputSlotClass);
-        append(&e.InstanceDataStepRate, sizeof e.InstanceDataStepRate);
-    }
-    // (the layout depends on each slot's stride and step rate, not on which buffer object fills it: two tiles with the same format share one layout)
-    for (const SlotKey& k : keys) {
-        append(&k.stride, sizeof k.stride);
-        append(&k.divisor, sizeof k.divisor);
+        // The layout depends on each slot's stride and step rate, not on which buffer object fills it: two tiles with the same format share one layout.
+        // (the program fixes the locations, so they need no place in the key; a format is never 0, so an unused entry differs from a used one)
+        key.words[elementCount * 3] = static_cast<std::uint32_t>(format) | (static_cast<std::uint32_t>(slot) << 16);
+        key.words[elementCount * 3 + 1] = offset;
+        key.words[elementCount * 3 + 2] = (static_cast<std::uint32_t>(slotKey.stride) & 0xFFFFu) | (slotKey.divisor << 16);
+        ++elementCount;
     }
 
-    slotCount = static_cast<std::uint32_t>(keys.size());
-    for (std::size_t i = 0; i < keys.size(); ++i) {
+    slotCount = static_cast<std::uint32_t>(keyCount);
+    for (std::size_t i = 0; i < keyCount; ++i) {
         if (keys[i].buffer != 0) {
             GlBuffer* b = bufferPtr(keys[i].buffer);
             buffers[i] = b != nullptr ? b->buffer : nullptr;
@@ -336,12 +329,14 @@ ID3D11InputLayout* inputLayoutFor(GlProgram& p, const GlVao& vao, std::uint32_t&
         }
     }
 
-    if (const auto it = p.layouts.find(key); it != p.layouts.end()) return it->second;
-    if (elements.empty()) return nullptr;
+    for (const auto& [known, layout] : p.layouts) {
+        if (known == key) return layout;
+    }
+    if (elementCount == 0) return nullptr;
     ID3D11InputLayout* layout = nullptr;
-    const HRESULT hr = device()->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), p.vsBytecode.data(), p.vsBytecode.size(), &layout);
+    const HRESULT hr = device()->CreateInputLayout(elements.data(), static_cast<UINT>(elementCount), p.vsBytecode.data(), p.vsBytecode.size(), &layout);
     if (FAILED(hr) || layout == nullptr) return nullptr;
-    p.layouts.emplace(std::move(key), layout);
+    p.layouts.emplace_back(key, layout);
     return layout;
 }
 

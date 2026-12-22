@@ -1,4 +1,5 @@
 #include "falcon/render/world_renderer.hpp"
+#include "falcon/gfx/gfx_backend.hpp"
 #include "falcon/gfx/iris_pipeline.hpp"
 #include "falcon/util/log.hpp"
 #include "world_renderer_internal.hpp"
@@ -272,7 +273,12 @@ float hash13(vec3 p) {
 void main() {
     vec3 d = normalize(uForward + uRight * (vNdc.x * uTan.x) + uUp * (vNdc.y * uTan.y));
     float t = clamp(d.y, 0.0, 1.0);
-    vec3 color = mix(uHorizon, uZenith, pow(t, 0.55));
+    vec3 color = mix(uHorizon, uZenith, sqrt(t));
+    // Most pixels are the plain gradient: no stars, no sunrise, and well away from the sun and the moon.
+    if (uStars <= 0.0 && uGlow.a <= 0.0 && abs(dot(d, uSunDir)) < 0.9) {
+        frag = vec4(color, 1.0);
+        return;
+    }
     // The stars turn with the sun round the east-west line.
     if (uStars > 0.0 && d.y > -0.02) {
         vec3 dr = vec3(d.x * uAngle.y + d.y * uAngle.x, -d.x * uAngle.x + d.y * uAngle.y, d.z);
@@ -300,7 +306,7 @@ void main() {
         // is x cross y with y towards the body, and the moon's picture is turned half round (so is its uv).
         vec3 across = vec3(0.0, 0.0, 1.0);
         float toSun = dot(d, uSunDir);
-        if (toSun > 0.0) {
+        if (toSun > 0.9) {
             vec2 q = vec2(dot(d, across), dot(d, cross(across, uSunDir))) * (100.0 / toSun) / 30.0;
             if (abs(q.x) < 1.0 && abs(q.y) < 1.0) {
                 vec4 t = textureLod(uCelestial, vec2(q.x * 0.5 + 0.5, (q.y * 0.5 + 0.5) / 9.0), 0.0);  // (inside an if: no derivatives wanted)
@@ -308,7 +314,7 @@ void main() {
             }
         }
         float toMoon = -toSun;
-        if (toMoon > 0.0) {
+        if (toMoon > 0.95) {
             vec2 q = vec2(dot(d, across), dot(d, cross(across, -uSunDir))) * (100.0 / toMoon) / 20.0;
             if (abs(q.x) < 1.0 && abs(q.y) < 1.0) {
                 vec4 t = textureLod(uCelestial, vec2(0.5 - q.x * 0.5, (0.5 - q.y * 0.5 + 1.0 + uMoon) / 9.0), 0.0);
@@ -840,7 +846,9 @@ void WorldRenderer::arenaGrow(std::size_t needed) {
     // A quarter more each time (and at least what is needed, in steps of 40 MB), not twice as much: the buffer is a big part of the
     // game's memory and a doubled one is half empty.
     constexpr std::size_t kStep = 2u * 1024u * 1024u;
-    std::size_t newCapacity = std::max<std::size_t>(arenaCapacity_ + arenaCapacity_ / 4, arenaUsed_ + needed);
+    // (on Direct3D 9 a grow copies everything on this thread and uploads it again, so it grows by half, to do it less often)
+    const std::size_t extra = arenaCapacity_ / (gfxActiveApi() == GraphicsApi::Direct3D9 ? 2 : 4);
+    std::size_t newCapacity = std::max<std::size_t>(arenaCapacity_ + extra, arenaUsed_ + needed);
     newCapacity = (newCapacity + kStep - 1) / kStep * kStep;
     gl::GLuint bigger = 0;
     gl::GenBuffers(1, &bigger);
@@ -927,11 +935,13 @@ void WorldRenderer::collectPipelineStats() {
 }
 
 void WorldRenderer::requestChunk(ChunkPos pos, float priority, bool forTheLods) {
+    static_cast<void>(priority);  // (the pool works it out from the place, again each time the player moves)
     chunkRequested_.insert(pos);
     ++generating_;
     // (read here, on the main thread: a fill chunk is how far the LODs ask beyond the chunks)
     const int fillRadius = lodFillRadius_.load();
-    pool_.submit(priority, [this, pos, forTheLods, fillRadius] {
+    // (a fill chunk keeps its place behind every chunk the player needs)
+    pool_.submitAt(pos.x, pos.z, playerChunkX_.load(), playerChunkZ_.load(), forTheLods ? 1.0e6f : 0.0f, [this, pos, forTheLods, fillRadius] {
         std::shared_ptr<Chunk> chunk;
         const int dx = pos.x - playerChunkX_.load();
         const int dz = pos.z - playerChunkZ_.load();
@@ -1034,7 +1044,7 @@ void WorldRenderer::requestLight(ChunkPos pos, bool force) {
     ++lighting_;
     LightInput snapshot = snapshotLightInput(level_, pos.x, pos.z);
     snapshot.skylight = skylight_;
-    pool_.submit(priority, [this, pos, stamp, input = std::move(snapshot)] {
+    auto job = [this, pos, stamp, input = std::move(snapshot)] {
         const auto started = std::chrono::steady_clock::now();
         LightResult result{pos, stamp, computeChunkLight(input)};
         addStageTime(kStageLight, started);
@@ -1043,7 +1053,9 @@ void WorldRenderer::requestLight(ChunkPos pos, bool force) {
             lightResults_.push_back(std::move(result));
         }
         --lighting_;
-    });
+    };
+    if (force) pool_.submit(priority, std::move(job));
+    else pool_.submitAt(pos.x, pos.z, playerChunkX_.load(), playerChunkZ_.load(), -0.5f, std::move(job));
 }
 
 void WorldRenderer::remeshAll() {
@@ -1104,7 +1116,7 @@ void WorldRenderer::requestSectionMesh(const SectionKey& key, float priority) {
     const std::uint32_t gen = ++meshGen_[key];
     ++meshing_;
     meshPending_.insert(key);  // until its result is applied (uploadMesh): what sectionReady() looks at
-    pool_.submit(priority, [this, key, gen, stamp = stampOf({key.x, key.z}), around = snapshotNeighborhood(level_, key.x, key.y, key.z)] {
+    auto job = [this, key, gen, stamp = stampOf({key.x, key.z}), around = snapshotNeighborhood(level_, key.x, key.y, key.z)] {
         MeshResult result{key, stamp, {}, 0, 0, 0, gen, {}, {}, kVisibilityOpen, {}};
         const int ddx = key.x - playerChunkX_.load();
         const int ddz = key.z - playerChunkZ_.load();
@@ -1123,7 +1135,10 @@ void WorldRenderer::requestSectionMesh(const SectionKey& key, float priority) {
             meshResults_.push_back(std::move(result));
         }
         --meshing_;
-    });
+    };
+    // (a negative priority is a redo after a new light: it stays in front wherever the player goes)
+    if (priority < 0.0f) pool_.submit(priority, std::move(job));
+    else pool_.submitAt(key.x, key.z, playerChunkX_.load(), playerChunkZ_.load(), 0.0f, std::move(job));
 }
 
 void WorldRenderer::requestMeshes(ChunkPos pos) {
@@ -1281,8 +1296,12 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     const auto verts = static_cast<std::uint32_t>(result.vertices.size());
     // Reuse the section's arena space if it still fits; otherwise free it and take a fresh (bigger) region. A mesh that became much
     // smaller (a section that went far away lost its inner leaf faces) gives the extra room back too.
-    if (s.arenaVerts < verts || (s.arenaVerts > 256 && verts + verts / 2 < s.arenaVerts)) {
+    // Direct3D 9: always append. A managed buffer remembers one single "dirty" range, from the lowest byte written to the highest: rewriting an old
+    // region and appending at the end in the same frame sends everything in between to the card again (tens or hundreds of MB).
+    const bool appendOnly = gfxActiveApi() == GraphicsApi::Direct3D9;
+    if (appendOnly || s.arenaVerts < verts || (s.arenaVerts > 256 && verts + verts / 2 < s.arenaVerts)) {
         if (s.arenaVerts > 0) arenaFree(s.arenaBase, s.arenaVerts);
+        s.arenaVerts = 0;  // (so that a compaction inside arenaAllocate() does not move the region just freed)
         s.arenaBase = arenaAllocate(verts);
         s.arenaVerts = verts;
     }
@@ -1292,7 +1311,7 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     const auto bytes = static_cast<gl::GLsizeiptr>(verts) * static_cast<gl::GLsizeiptr>(sizeof(MeshVertex));
     static const bool directUpload = std::getenv("FALCON_DIRECT_UPLOAD") != nullptr;  // (the old way, to compare)
     gl::BindBuffer(gl::ARRAY_BUFFER, arenaBuffer_);
-    if (directUpload) {
+    if (directUpload || appendOnly) {  // (Direct3D 9 has no GPU copy between buffers: a staging buffer only adds a CPU copy)
         gl::BufferSubData(gl::ARRAY_BUFFER, static_cast<gl::GLintptr>(s.arenaBase) * static_cast<gl::GLintptr>(sizeof(MeshVertex)), bytes, result.vertices.data());
     } else {
         if (stagingBuffer_ == 0) gl::GenBuffers(1, &stagingBuffer_);
@@ -1406,7 +1425,14 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         std::lock_guard<std::mutex> lock(resultsMutex_);
         done.swap(chunkResults_);
     }
-    for (ChunkResult& r : done) {
+    // Taking a chunk in (and a light, below) queues more work from this thread: no more of it in one frame than the upload budget, at least one.
+    auto acceptStarted = std::chrono::steady_clock::now();
+    const auto overBudget = [&](std::size_t handled) {
+        return handled > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acceptStarted).count() >= uploadBudgetMs;
+    };
+    std::size_t handled = 0;
+    for (; handled < done.size() && !overBudget(handled); ++handled) {
+        ChunkResult& r = done[handled];
         chunkRequested_.erase(r.pos);
         if (r.chunk == nullptr) {
             if (lodFill_.erase(r.pos) > 0) ++fillDone;  // (a fill chunk the worker dropped counts as done)
@@ -1438,6 +1464,11 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
             // the passes around it are probably still in the window, so that costs a handful of blocks, not a chunk).
             pipeline_->forget(r.pos);
         }
+    }
+
+    if (handled < done.size()) {  // the rest waits for the next frame, in front of what came since
+        std::lock_guard<std::mutex> lock(resultsMutex_);
+        chunkResults_.insert(chunkResults_.begin(), std::make_move_iterator(done.begin() + static_cast<std::ptrdiff_t>(handled)), std::make_move_iterator(done.end()));
     }
 
     // A server's chunks that came (and the ones it says to forget).
@@ -1479,7 +1510,13 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         std::lock_guard<std::mutex> lock(resultsMutex_);
         lit.swap(lightResults_);
     }
-    for (LightResult& r : lit) applyLight(std::move(r));
+    acceptStarted = std::chrono::steady_clock::now();
+    std::size_t relitCount = 0;
+    for (; relitCount < lit.size() && !overBudget(relitCount); ++relitCount) applyLight(std::move(lit[relitCount]));
+    if (relitCount < lit.size()) {
+        std::lock_guard<std::mutex> lock(resultsMutex_);
+        lightResults_.insert(lightResults_.begin(), std::make_move_iterator(lit.begin() + static_cast<std::ptrdiff_t>(relitCount)), std::make_move_iterator(lit.end()));
+    }
 
     // A few real summaries that an edit (or turning the LODs on) made stale are built again each frame: the scan is
     // cheap but not free, and a batch of edits must not make one frame do hundreds of them.
@@ -1493,6 +1530,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         }
     }
 
+    if (moved) pool_.reprioritize(pcx, pcz);
     if (moved && !remote_) {
         // Ask for every missing chunk in range (a ring wider than the drawn one, so the drawn chunks have their
         // neighbours), nearest first; the pool keeps them in that order.
@@ -1551,7 +1589,9 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         const int fillRadius = lodFillRadius_.load();
         // (At the Low strength no tile reads real columns (LodRenderer::snapshotReal wants the finest cell to be one block), so the
         // fill would generate chunks that nothing keeps: it is off until the strength is Medium or Full, like the summaries.)
-        if (fillRadius > 0 && lod_ != nullptr && lodSettings_.enabled && lodRealWanted_.load() && !remote_) {
+        // (a scan walks up to thousands of places: after one that found nothing to do, the next few frames skip it)
+        if (lodFillRest_ > 0) --lodFillRest_;
+        else if (fillRadius > 0 && lod_ != nullptr && lodSettings_.enabled && lodRealWanted_.load() && !remote_) {
             const int generateRadius = streamRadius(renderDistance);
             // A tile needs a window of its own, so the fill only tiles when the game's model is available; without the feature
             // table a chunk is made on its own, the old way (requestChunk's `forTheLods`).
@@ -1559,6 +1599,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
             const std::shared_ptr<const worldgen::OverworldGenerator> generator = overworld_;
             const bool tiled = features != nullptr && generator != nullptr;
             int asked = 0, read = 0;
+            bool regionRead = false;
             // Whether the fill wants this chunk, and the store's part of it: a region is read whole the first time one of its
             // chunks is asked for, and what it holds goes into the LOD store, so those chunks are not made again.
             const auto wantedFillChunk = [&](const ChunkPos& pos) {
@@ -1566,7 +1607,10 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
                 if (lod_->hasRealChunk(pos)) return false;  // its columns are already in the LOD store
                 const auto [regionX, regionZ] = world::LodStore::regionOfChunk(pos);
                 const long long regionKey = (static_cast<long long>(regionX) << 32) | static_cast<unsigned int>(regionZ);
-                if (lodRegionsRead_.insert(regionKey).second) {
+                if (!lodRegionsRead_.contains(regionKey)) {
+                    if (regionRead) return false;  // one region file a frame: it is read and decoded on this thread
+                    regionRead = true;
+                    lodRegionsRead_.insert(regionKey);
                     bool hadFile = false;
                     for (auto& stored : lodStore_.readRegionOf(pos, hadFile)) {
                         const ChunkPos at = stored->pos;
@@ -1630,10 +1674,12 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
                             if (slot != wanted.end()) made[slot->second] = std::move(f.chunk);
                         }
                     }
-                    std::lock_guard<std::mutex> lock(resultsMutex_);
+                    // Finished off outside the lock: the main thread takes it every frame, and used to wait for all of this.
+                    std::vector<ChunkResult> results;
+                    results.reserve(positions.size());
                     for (std::size_t i = 0; i < positions.size(); ++i) {
                         if (!made[i]) {  // (not finished after all: the main thread lets the fill ask for it again)
-                            chunkResults_.push_back(ChunkResult{positions[i], nullptr, nullptr});
+                            results.push_back(ChunkResult{positions[i], nullptr, nullptr});
                             continue;
                         }
                         if (build) build(*made[i], positions[i].x, positions[i].z);  // the buildings, as every other chunk
@@ -1643,7 +1689,11 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
                             summary = std::make_shared<worldgen::LodChunkSummary>(
                                 worldgen::buildLodChunkSummary(*made[i], positions[i], static_cast<std::uint32_t>(++gLodRealVersion)));
                         }
-                        chunkResults_.push_back(ChunkResult{positions[i], std::move(made[i]), std::move(summary)});
+                        results.push_back(ChunkResult{positions[i], std::move(made[i]), std::move(summary)});
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(resultsMutex_);
+                        for (ChunkResult& r : results) chunkResults_.push_back(std::move(r));
                     }
                     --generating_;
                     --lodFillTileJobs_;
@@ -1651,6 +1701,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
             }
             // How fast the fill goes: the chunks are made by the same workers (behind every real chunk), so this is the
             // machine's own rate; the store's share is a file read a chunk. Printed every few seconds and once at the end.
+            if (asked == 0 && !regionRead) lodFillRest_ = 15;
             fillAsked += asked;
             fillRead += read;
             const double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - fillLogged).count();
@@ -1674,7 +1725,9 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     // The LOD folder: what the fill has made goes to disk, one region a frame at most and on this thread, so a region is
     // never written by two jobs at once (a region file is rewritten whole, so the last writer would win). A region holds
     // 256 chunks; the fill touches one every few seconds, so this costs a few milliseconds now and then.
-    if (lodStore_.pendingRegions() > 0) {
+    // A region is rewritten whole (and read back at the next chunk that falls in it), so not every frame: the changes of two seconds go out together.
+    if (lodStore_.pendingRegions() > 0 && std::chrono::steady_clock::now() - lodRegionWritten_ >= std::chrono::seconds(2)) {
+        lodRegionWritten_ = std::chrono::steady_clock::now();
         if (auto region = lodStore_.takeRegion()) world::LodStore::writeRegionFile(*region);
     }
     if (statTick_ % 90 == 0) arenaMaybeShrink();  // (every second or two: after a lower render distance the buffer gets smaller)
