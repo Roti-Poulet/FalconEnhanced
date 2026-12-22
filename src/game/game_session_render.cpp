@@ -534,7 +534,7 @@ std::vector<std::string> GameSession::debugLines() const {
     return lines;
 }
 
-// The graphics lines are read once (the OpenGL strings and the card's own memory never change); the rest is cheap.
+// The graphics lines are read once (the OpenGL strings and the card's own memory never change); the window's size is not one of them.
 void GameSession::refreshSystemLines() {
     if (systemMemory_.total == 0) systemMemory_ = systemMemory();
     if (!gpuLines_.empty()) return;
@@ -542,8 +542,8 @@ void GameSession::refreshSystemLines() {
         const char* text = reinterpret_cast<const char*>(gl::GetString(name));
         return std::string(text != nullptr ? text : "");
     };
-    const std::string vendor = glString(gl::VENDOR), renderer = glString(gl::RENDERER), version = glString(gl::VERSION);
-    gpuLines_.push_back(format("Display: %dx%d (%s)", framebufferWidth_, framebufferHeight_, vendor.c_str()));
+    gpuVendor_ = glString(gl::VENDOR);
+    const std::string renderer = glString(gl::RENDERER), version = glString(gl::VERSION);
     gpuLines_.push_back(renderer);
     if (const auto adapter = findGpuAdapter(renderer); adapter && adapter->dedicatedBytes > 0) gpuLines_.push_back("Video memory: " + formatByteSize(adapter->dedicatedBytes));
     gpuLines_.push_back(version.rfind("Vulkan", 0) == 0 ? version : "OpenGL " + version);
@@ -561,6 +561,7 @@ std::vector<std::string> GameSession::debugLinesRight() const {
     if (!pc.cpu.empty()) lines.push_back(format("CPU: %dx %s", pc.logicalProcessors, pc.cpu.c_str()));
     lines.push_back("OS: " + pc.os);
     lines.push_back("");
+    lines.push_back(format("Display: %dx%d (%s)", framebufferWidth_, framebufferHeight_, gpuVendor_.c_str()));
     lines.insert(lines.end(), gpuLines_.begin(), gpuLines_.end());
     if (target_ && !services_.options.reducedDebugInfo) {
         const Block b = renderer_.level().block(target_->x, target_->y, target_->z);

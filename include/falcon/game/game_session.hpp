@@ -1304,8 +1304,10 @@ private:
     float bodyYaw_ = 0.0f, bodyYawOld_ = 0.0f;
     double hudTickAccumulator_ = 0.0;
     int framebufferWidth_ = 0, framebufferHeight_ = 0;
-    // The right-hand side of the debug screen: the graphics lines never change (read once), the memory of the PC is read once a second.
+    // The right-hand side of the debug screen: the card's lines never change (read once), the memory of the PC is read once a second.
+    // The "Display:" line is not cached: the window can be resized or go fullscreen at any time (only the vendor in it is kept).
     std::vector<std::string> gpuLines_;
+    std::string gpuVendor_;
     SystemMemory systemMemory_;
     double systemMemoryAge_ = 1.0e9;
     bool advancedTooltips_ = false;
