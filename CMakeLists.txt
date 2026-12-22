@@ -228,6 +228,14 @@ if(NOT MSVC)
     endif()
 endif()
 
+# Windows 2000 (NT 5.0) exists only in 32 bits. The imports its DLLs lack are replaced by src/compat/win2k_imports.cpp, which uses the system's function
+# when there is one, and the exe's header asks for version 5.0 (its loader refuses a higher one).
+set(_falcon_win2000_default OFF)
+if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(_falcon_win2000_default ON)
+endif()
+option(FALCON_WIN2000 "Make the client start on Windows 2000 (32-bit MinGW)" ${_falcon_win2000_default})
+
 # PE header: OS and subsystem version 4.0, so that the Windows XP loader accepts the exe (a higher version than the running
 # system's gives "is not a valid Win32 application"). src/compat/winxp.c replaces the imports XP does not have. A fixed
 # timestamp lets the same sources be built twice to the same bytes. MSVC is left to the SDK defaults.
@@ -235,8 +243,14 @@ function(falcon_windows_link_options target)
     if(NOT WIN32 OR MSVC)
         return()
     endif()
-    target_link_options(${target} PRIVATE -Wl,--major-os-version,4 -Wl,--minor-os-version,0)
-    target_link_options(${target} PRIVATE -Wl,--major-subsystem-version,4 -Wl,--minor-subsystem-version,0)
+    set(_major 4)
+    set(_minor 0)
+    if(FALCON_WIN2000)
+        set(_major 5)
+        set(_minor 0)
+    endif()
+    target_link_options(${target} PRIVATE -Wl,--major-os-version,${_major} -Wl,--minor-os-version,${_minor})
+    target_link_options(${target} PRIVATE -Wl,--major-subsystem-version,${_major} -Wl,--minor-subsystem-version,${_minor})
     # A direct object of the exe, so that its symbols win over the import libraries.
     target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/compat/winxp.c")
     if(FALCON_REPRODUCIBLE)
@@ -880,6 +894,14 @@ if(WIN32 AND NOT FALCON_CONSOLE)
 endif()
 if(TARGET falcon_rc)
     target_sources(falcon_client_licensed PRIVATE $<TARGET_OBJECTS:falcon_rc>)
+endif()
+
+# Linked as an object file into each exe, so that its symbols win over those of the import libraries.
+if(FALCON_WIN2000 AND MINGW)
+    add_library(falcon_win2k OBJECT src/compat/win2k_imports.cpp)
+    target_link_libraries(falcon_win2k PRIVATE falcon_warnings)
+    target_sources(falcon_client PRIVATE $<TARGET_OBJECTS:falcon_win2k>)
+    target_sources(falcon_client_licensed PRIVATE $<TARGET_OBJECTS:falcon_win2k>)
 endif()
 
 # ---------------------------------------------------------------------------
