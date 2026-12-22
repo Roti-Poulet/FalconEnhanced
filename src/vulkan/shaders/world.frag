@@ -12,6 +12,7 @@ layout(location = 5) in vec3 vPos;
 layout(location = 6) in float vDist;
 layout(location = 7) in float vFade;
 layout(location = 8) flat in float vAlphaCut;
+layout(location = 9) in vec4 vTexProj;
 layout(std140, set = 0, binding = 0) uniform Block {
     mat4 uViewProj;
     vec3 uOffset;
@@ -24,10 +25,15 @@ layout(std140, set = 0, binding = 0) uniform Block {
     float uFade;
     vec3 uHeldOrigin;
     float uHeldOn;
+    float uEndTime;
+    float uEndPortalLayer;
+    float uEndGatewayLayer;
 } u;
 layout(set = 1, binding = 0) uniform sampler2DArray uTex;
 layout(set = 1, binding = 1) uniform sampler3D uHeldLight;
 layout(set = 1, binding = 2) uniform sampler2D uLightmap;
+layout(set = 1, binding = 3) uniform sampler2D uEndSky;
+layout(set = 1, binding = 4) uniform sampler2D uEndPortal;
 layout(location = 0) out vec4 frag;
 
 vec3 lightColor(float sky, float blk) {
@@ -54,7 +60,46 @@ vec3 faceNormal(int f) {
     return f < 2 ? vec3(s, 0.0, 0.0) : (f < 4 ? vec3(0.0, s, 0.0) : vec3(0.0, 0.0, s));
 }
 
+const vec3 kEndPortalColors[16] = vec3[16](
+    vec3(0.022087, 0.098399, 0.110818), vec3(0.011892, 0.095924, 0.089485), vec3(0.027636, 0.101689, 0.100326),
+    vec3(0.046564, 0.109883, 0.114838), vec3(0.064901, 0.117696, 0.097189), vec3(0.063761, 0.086895, 0.123646),
+    vec3(0.084817, 0.111994, 0.166380), vec3(0.097489, 0.154120, 0.091064), vec3(0.106152, 0.131144, 0.195191),
+    vec3(0.097721, 0.110188, 0.187229), vec3(0.133516, 0.138278, 0.148582), vec3(0.070006, 0.243332, 0.235792),
+    vec3(0.196766, 0.142899, 0.214696), vec3(0.047281, 0.315338, 0.321970), vec3(0.204675, 0.390010, 0.302066),
+    vec3(0.080955, 0.314821, 0.661491));
+mat4 endPortalLayer(float layer) {
+    mat4 translate = mat4(
+        1.0, 0.0, 0.0, 17.0 / layer,
+        0.0, 1.0, 0.0, (2.0 + layer / 1.5) * (u.uEndTime * 1.5),
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0);
+    float angle = (layer * layer * 4321.0 + layer * 9.0) * 2.0 * 0.017453292519943295;
+    mat2 rotate = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
+    mat2 scale = mat2((4.5 - layer / 4.0) * 2.0);
+    mat4 scaleTranslate = mat4(
+        0.5, 0.0, 0.0, 0.25,
+        0.0, 0.5, 0.0, 0.25,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0);
+    return mat4(scale * rotate) * translate * scaleTranslate;
+}
+vec3 endPortalColor(vec4 texProj, int layers) {
+    vec3 color = textureProj(uEndSky, texProj).rgb * kEndPortalColors[0];
+    for (int i = 0; i < 16; ++i) {
+        if (i >= layers) break;
+        color += textureProj(uEndPortal, texProj * endPortalLayer(float(i + 1))).rgb * kEndPortalColors[i];
+    }
+    return color;
+}
+
 void main() {
+    if (u.uEndPortalLayer >= 0.0 && (abs(vLayer - u.uEndPortalLayer) < 0.5 || abs(vLayer - u.uEndGatewayLayer) < 0.5)) {
+        int layers = abs(vLayer - u.uEndPortalLayer) < 0.5 ? 15 : 16;
+        vec3 starfield = endPortalColor(vTexProj, layers);
+        float fog = max(clamp((vDist - u.uFogRange.x) * u.uFogRange.y, 0.0, 1.0), clamp((vDist - u.uEnvFog.x) * u.uEnvFog.y, 0.0, 1.0));
+        frag = vec4(mix(starfield, u.uFogColor, fog), vFade);
+        return;
+    }
     vec4 c = texture(uTex, vec3(vUv, vLayer));
     if (c.a < vAlphaCut) discard;
     float blockLight = vLight.y;

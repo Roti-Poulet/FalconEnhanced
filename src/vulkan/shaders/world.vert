@@ -18,6 +18,9 @@ layout(std140, set = 0, binding = 0) uniform Block {
     float uFade;
     vec3 uHeldOrigin;
     float uHeldOn;
+    float uEndTime;
+    float uEndPortalLayer;
+    float uEndGatewayLayer;
 } u;
 layout(location = 0) out vec2 vUv;
 layout(location = 1) flat out float vLayer;
@@ -28,11 +31,16 @@ layout(location = 5) out vec3 vPos;
 layout(location = 6) out float vDist;
 layout(location = 7) out float vFade;
 layout(location = 8) flat out float vAlphaCut;
+layout(location = 9) out vec4 vTexProj;
 void main() {
     vFace = floor(aLight.z * 255.0 + 0.5);
     vec3 p = aPos.xyz * (1.0 / 1024.0) + (u.uInstanced > 0.5 ? aSectionOffset.xyz : u.uOffset);
     gl_Position = u.uViewProj * vec4(p, 1.0);
     gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;
+    vec4 projection = gl_Position * 0.5;
+    projection.xy = vec2(projection.x + projection.w, projection.y + projection.w);
+    projection.zw = gl_Position.zw;
+    vTexProj = projection;
     vUv = aUv * (1.0 / 1024.0);
     vLayer = aPos.w;
     vTint = aColor.rgb * aColor.a;

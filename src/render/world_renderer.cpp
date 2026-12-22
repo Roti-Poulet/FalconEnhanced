@@ -81,10 +81,15 @@ out vec3 vTint;    // the tint colour times the shade of the face's direction (a
 out vec2 vLight;   // sky light, block light: interpolated as levels, turned into a colour per pixel (as the game's light map is)
 out vec3 vPos;     // where this is, relative to the camera
 out float vDist;
+out vec4 vTexProj; // projection_from_position(gl_Position), for the End portals' screen-space starfield
 void main() {
     vFace = floor(aLight.z * 255.0 + 0.5);
     vec3 p = aPos.xyz * (1.0 / 1024.0) + (uInstanced > 0.5 ? aSectionOffset.xyz : uOffset);
     gl_Position = uViewProj * vec4(p, 1.0);
+    vec4 projection = gl_Position * 0.5;
+    projection.xy = vec2(projection.x + projection.w, projection.y + projection.w);
+    projection.zw = gl_Position.zw;
+    vTexProj = projection;
     vUv = aUv * (1.0 / 1024.0);
     vLayer = aPos.w;
     vTint = aColor.rgb * aColor.a;
@@ -106,6 +111,7 @@ in vec3 vTint;
 in vec2 vLight;
 in vec3 vPos;
 in float vDist;
+in vec4 vTexProj;
 uniform sampler2DArray uTex;
 uniform vec3 uFogColor;
 uniform vec2 uFogRange;               // the render distance's fog: start, end (distance from the camera)
@@ -119,6 +125,14 @@ uniform sampler3D uHeldLight;
 uniform vec3 uHeldOrigin;
 uniform float uHeldOn;
 uniform sampler2D uLightmap;          // LIGHT_LUT: the light map, sky light across and block light down, one texel per level
+// The End's portal and gateway (TheEndPortalRenderer / TheEndGatewayRenderer and rendertype_end_portal.fsh): two textures from the game's
+// assets, the game time, and the atlas layers that mark the blocks the starfield is painted on. The layers are -1 when the assets are missing
+// (the atlas stand-in is drawn instead).
+uniform sampler2D uEndSky;
+uniform sampler2D uEndPortal;
+uniform float uEndTime;
+uniform float uEndPortalLayer;
+uniform float uEndGatewayLayer;
 // The game's own light map (assets/shaders/core/lightmap.fsh), with the values the overworld has by day:
 // ambient black, sky light white at factor 1, block light tinted #FFD88C at factor 1.4 (its flicker averages 0), and
 // "notGamma" (which lifts the dark end without changing the hue) mixed in by the Brightness option.
@@ -150,8 +164,48 @@ vec3 faceNormal(int f) {
     return f < 2 ? vec3(s, 0.0, 0.0) : (f < 4 ? vec3(0.0, s, 0.0) : vec3(0.0, 0.0, s));
 }
 #endif
+// rendertype_end_portal.fsh: 16 dark colours over the sky picture and fifteen layers of end_portal.png, each rotated, scaled and scrolled by
+// the game time, sampled by the fragment's projected screen position.
+const vec3 kEndPortalColors[16] = vec3[16](
+    vec3(0.022087, 0.098399, 0.110818), vec3(0.011892, 0.095924, 0.089485), vec3(0.027636, 0.101689, 0.100326),
+    vec3(0.046564, 0.109883, 0.114838), vec3(0.064901, 0.117696, 0.097189), vec3(0.063761, 0.086895, 0.123646),
+    vec3(0.084817, 0.111994, 0.166380), vec3(0.097489, 0.154120, 0.091064), vec3(0.106152, 0.131144, 0.195191),
+    vec3(0.097721, 0.110188, 0.187229), vec3(0.133516, 0.138278, 0.148582), vec3(0.070006, 0.243332, 0.235792),
+    vec3(0.196766, 0.142899, 0.214696), vec3(0.047281, 0.315338, 0.321970), vec3(0.204675, 0.390010, 0.302066),
+    vec3(0.080955, 0.314821, 0.661491));
+mat4 endPortalLayer(float layer) {
+    mat4 translate = mat4(
+        1.0, 0.0, 0.0, 17.0 / layer,
+        0.0, 1.0, 0.0, (2.0 + layer / 1.5) * (uEndTime * 1.5),
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0);
+    float angle = (layer * layer * 4321.0 + layer * 9.0) * 2.0 * 0.017453292519943295;
+    mat2 rotate = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
+    mat2 scale = mat2((4.5 - layer / 4.0) * 2.0);
+    mat4 scaleTranslate = mat4(
+        0.5, 0.0, 0.0, 0.25,
+        0.0, 0.5, 0.0, 0.25,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0);
+    return mat4(scale * rotate) * translate * scaleTranslate;
+}
+vec3 endPortalColor(vec4 texProj, int layers) {
+    vec3 color = textureProj(uEndSky, texProj).rgb * kEndPortalColors[0];
+    for (int i = 0; i < 16; ++i) {
+        if (i >= layers) break;
+        color += textureProj(uEndPortal, texProj * endPortalLayer(float(i + 1))).rgb * kEndPortalColors[i];
+    }
+    return color;
+}
 out vec4 frag;
 void main() {
+    if (uEndPortalLayer >= 0.0 && (abs(vLayer - uEndPortalLayer) < 0.5 || abs(vLayer - uEndGatewayLayer) < 0.5)) {
+        int layers = abs(vLayer - uEndPortalLayer) < 0.5 ? 15 : 16;
+        vec3 starfield = endPortalColor(vTexProj, layers);
+        float fog = max(clamp((vDist - uFogRange.x) * uFogRange.y, 0.0, 1.0), clamp((vDist - uEnvFog.x) * uEnvFog.y, 0.0, 1.0));
+        frag = vec4(mix(starfield, uFogColor, fog), vFade);
+        return;
+    }
     vec4 c = texture(uTex, vec3(vUv, vLayer));
 #ifndef NO_ALPHA_TEST
     if (c.a < vAlphaCut) discard;
@@ -380,6 +434,11 @@ WorldRenderer::TerrainUniforms WorldRenderer::queryUniforms(const ShaderProgram&
     u.heldOn = program.uniform("uHeldOn");
     u.instanced = program.uniform("uInstanced");
     u.lightmap = program.uniform("uLightmap");
+    u.endSky = program.uniform("uEndSky");
+    u.endPortal = program.uniform("uEndPortal");
+    u.endTime = program.uniform("uEndTime");
+    u.endPortalLayer = program.uniform("uEndPortalLayer");
+    u.endGatewayLayer = program.uniform("uEndGatewayLayer");
     return u;
 }
 
@@ -463,6 +522,25 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
     }
     if (const auto bytes = models.resources().readBytes(ResourceLocation("minecraft", "textures/environment/snow.png"))) {
         if (auto image = decodePng(*bytes); image && !image->empty()) snowTexture_ = Texture2D(*image, FilterMode::Nearest);
+    }
+    // The End portals' starfield: the game's two textures (TheEndPortalRenderer.END_SKY_LOCATION / END_PORTAL_LOCATION), repeating because
+    // each of the fifteen layers translates and scales the screen into them. The blocks are found by their atlas layer in the world shader.
+    const auto loadEndTexture = [&](const char* path) -> Texture2D {
+        const auto bytes = models.resources().readBytes(ResourceLocation("minecraft", path));
+        if (!bytes) return {};
+        auto image = decodePng(*bytes);
+        if (!image || image->empty()) return {};
+        Texture2D texture(*image, FilterMode::Linear);
+        gl::BindTexture(gl::TEXTURE_2D, texture.id());
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<gl::GLint>(gl::REPEAT));
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<gl::GLint>(gl::REPEAT));
+        return texture;
+    };
+    endSky_ = loadEndTexture("textures/environment/end_sky.png");
+    endPortal_ = loadEndTexture("textures/entity/end_portal/end_portal.png");
+    if (endSky_.id() != 0 && endPortal_.id() != 0) {
+        endPortalLayer_ = static_cast<int>(models_.layerFor("block/end_portal"));
+        endGatewayLayer_ = static_cast<int>(models_.layerFor("block/end_gateway"));
     }
     lineViewProj_ = lines_.uniform("uViewProj");
     crackViewProj_ = cracks_.uniform("uViewProj");
@@ -624,6 +702,12 @@ void WorldRenderer::ensurePackCelestial() {
         packMoon_ = Texture2D(slotImage(1 + moon), FilterMode::Nearest);
         packMoonSlot_ = moon;
     }
+}
+
+void WorldRenderer::setGameTime(double ticks) {
+    double phase = std::fmod(ticks, 24000.0);
+    if (phase < 0.0) phase += 24000.0;
+    endPortalTime_ = static_cast<float>(phase / 24000.0);
 }
 
 void WorldRenderer::setBlockTextureMipmaps(int levels) {

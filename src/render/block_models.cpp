@@ -333,7 +333,7 @@ std::uint16_t BlockModels::layerFor(const std::string& texture) const {
     if (layers_.size() >= 4000) return 0;
     Image tile;
     Image strip;  // the whole picture, when it is a strip of animation frames
-    if (name == "block/end_portal") {  // (no picture in the data: see endPortalTile)
+    if (name == "block/end_portal" || name == "block/end_gateway") {  // (no picture in the data: the game draws their starfield with a shader; this is the fallback)
         tile = endPortalTile(tile_);
     } else if (const auto bytes = resources_.readBytes(locationOf(name, "textures/", ".png"))) {
         if (auto image = decodePng(*bytes); image && !image->empty()) {
@@ -590,10 +590,18 @@ std::shared_ptr<const BlockModels::RawModel> BlockModels::loadModel(const std::s
     if (const auto elements = doc.find("elements"); elements != doc.end() && elements->is_array()) {
         raw->elements = std::make_shared<json>(*elements);
     }
-    // The End's portal and its gateway are blocks the data gives no geometry for at all — the game draws their surface with a renderer of its own — so they
-    // come out as holes you can see the sky through. A cube of the starfield stands in for them; seen through, so they glow rather than hide what is behind them.
-    if ((name == "block/end_portal" || name == "block/end_gateway") && !raw->elements) {
-        raw->textures["portal"] = "~block/end_portal";
+    // The End's portal and its gateway are blocks the data gives no geometry for at all — the game draws their surface with a renderer of its own.
+    // TheEndPortalRenderer draws only the two faces of a slab from y 0.375 to 0.75 (shouldRenderFace: the Y faces), and the gateway a full cube;
+    // the world shader sees their layer and paints the starfield (the cube is only the geometry the depth and outline use).
+    if (name == "block/end_portal" && !raw->elements) {
+        raw->textures["portal"] = "block/end_portal";
+        const char* slab = "[{\"from\":[0,6,0],\"to\":[16,12,16],\"faces\":{"
+                           "\"down\":{\"texture\":\"#portal\"},"
+                           "\"up\":{\"texture\":\"#portal\"}}}]";
+        raw->elements = std::make_shared<json>(json::parse(slab, nullptr, false));
+        raw->ambientOcclusion = false;
+    } else if (name == "block/end_gateway" && !raw->elements) {
+        raw->textures["portal"] = "block/end_gateway";
         const char* cube = "[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{"
                            "\"down\":{\"texture\":\"#portal\",\"cullface\":\"down\"},"
                            "\"up\":{\"texture\":\"#portal\",\"cullface\":\"up\"},"

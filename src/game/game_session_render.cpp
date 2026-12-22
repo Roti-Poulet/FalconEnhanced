@@ -257,6 +257,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     }
     renderer_.setEnvironmentFog(fogStart, fogEnd);
     renderer_.setSky(skyNow);
+    renderer_.setGameTime(skyTime);
     renderer_.setSkyElements(services_.options.skyEnabled, services_.options.sunEnabled, services_.options.moonEnabled, services_.options.starsEnabled);
     // (the Nether and the End have no sky to hang clouds in: the game draws them only under an open Overworld sky)
     renderer_.setClouds(dimension_ == 0 && services_.options.cloudStatus != CloudStatus::Off, services_.options.cloudStatus == CloudStatus::Fancy, services_.options.cloudRange);

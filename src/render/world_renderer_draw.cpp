@@ -356,6 +356,19 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         gl::BindTexture(gl::TEXTURE_2D, lightmapTex_);
         gl::ActiveTexture(gl::TEXTURE0);
         gl::Uniform1i(u.lightmap, 2);
+        // The End portals' two textures (units 3 and 4) and the game time that scrolls their layers.
+        if (endSky_.id() != 0 && endPortal_.id() != 0) {
+            gl::ActiveTexture(gl::TEXTURE0 + 3);
+            gl::BindTexture(gl::TEXTURE_2D, endSky_.id());
+            gl::ActiveTexture(gl::TEXTURE0 + 4);
+            gl::BindTexture(gl::TEXTURE_2D, endPortal_.id());
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::Uniform1i(u.endSky, 3);
+            gl::Uniform1i(u.endPortal, 4);
+        }
+        gl::Uniform1f(u.endTime, endPortalTime_);
+        gl::Uniform1f(u.endPortalLayer, static_cast<float>(endPortalLayer_));
+        gl::Uniform1f(u.endGatewayLayer, static_cast<float>(endGatewayLayer_));
         gl::Uniform1f(u.instanced, 0.0f);
         if (u.alphaCut >= 0) gl::Uniform1f(u.alphaCut, 0.0f);  // (the discard-free variant has no such uniform)
         gl::Uniform1f(u.gamma, brightness_);

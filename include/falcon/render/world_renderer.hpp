@@ -177,6 +177,8 @@ public:
     }
     // The sky of this moment (world/day_cycle.hpp): its colours, the sun, the moon, the stars, and how much of the sky's light the night takes away. Call every frame.
     void setSky(const daycycle::Sky& sky) { skyState_ = sky; }
+    // The level's game time in ticks (GlobalSettingsUniform: GameTime = (ticks % 24000) / 24000): scrolls the End portal's starfield.
+    void setGameTime(double ticks);
     // Which parts of the sky are drawn (the Sky page of Video Settings). With the sky off nothing above the horizon is drawn at all, and the world is drawn over the clear
     // colour. The sun and the moon are two pictures in one texture that the sky samples: turning one off rebuilds that texture without it, so the sky's shader (and its Vulkan
     // twin) is the same either way. Call whenever an option changes; a call with the same values does nothing.
@@ -495,6 +497,10 @@ private:
     Texture2D celestial_;     // the sun and the eight faces of the moon, one under another (each 32 x 32): the sky draws them from it
     Image celestialImage_;    // the atlas the texture above was made from: setSkyElements puts the sun or the moon back into it
     bool celestialSun_ = true, celestialMoon_ = true;
+    Texture2D endSky_;        // environment/end_sky.png and entity/end_portal/end_portal.png: the End portals' starfield
+    Texture2D endPortal_;
+    float endPortalTime_ = 0.0f;  // GameTime, 0..1
+    int endPortalLayer_ = -1, endGatewayLayer_ = -1;  // the atlas layers the starfield is painted on (-1: the atlas stand-in)
     bool skyVisible_ = true, skyStarsOn_ = true;
     gl::GLint crackViewProj_ = -1, crackTex_ = -1;
     gl::GLuint crackVao_ = 0, crackVbo_ = 0;
@@ -503,6 +509,7 @@ private:
     struct TerrainUniforms {
         gl::GLint viewProj = -1, offset = -1, fogColor = -1, fogRange = -1, alphaCut = -1, tex = -1, gamma = -1, fade = -1;
         gl::GLint envFog = -1, heldLight = -1, heldOrigin = -1, heldOn = -1, instanced = -1, lightmap = -1;
+        gl::GLint endSky = -1, endPortal = -1, endTime = -1, endPortalLayer = -1, endGatewayLayer = -1;
     };
     TerrainUniforms uni_, uniSolid_;
     TerrainUniforms queryUniforms(const ShaderProgram& program) const;
