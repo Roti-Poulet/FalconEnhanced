@@ -36,6 +36,11 @@ public:
     // `dimension` is 1 for the Nether and 2 for the End; `dataRoot` is the folder that holds the game's `data/` (the
     // features and structures of the dimension are read from it).
     NetherDecorator(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::int64_t seed, int dimension, std::filesystem::path dataRoot = {});
+    ~NetherDecorator();
+    NetherDecorator(const NetherDecorator&) = delete;
+    NetherDecorator& operator=(const NetherDecorator&) = delete;
+    // Makes this dimension's buildings the generator's beardifier hook (the world has one at a time).
+    void activateBeard();
     // The dimension decorated the old one-chunk way (nine passes into one chunk; world/features.hpp). The client finishes its
     // chunks through world/proto_window.hpp instead, with the two steps below.
     void decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras) const;
@@ -55,6 +60,7 @@ private:
     int dimension_;
     std::shared_ptr<const Features> features_;  // the dimension's placed features, read from the game's data
     Structures structures_;                     // the dimension's own buildings (the fortress, the end city), placed after its features
+    int beardToken_ = 0;
 };
 
 }  // namespace falcon

@@ -1,6 +1,7 @@
 #include "falcon/world/nether_decoration.hpp"
 
 #include "falcon/util/log.hpp"
+#include "falcon/worldgen/beardifier.hpp"
 #include "falcon/worldgen/random.hpp"
 
 #include <algorithm>
@@ -47,6 +48,12 @@ NetherDecorator::NetherDecorator(const worldgen::OverworldGenerator& generator, 
     if (!features_) {
         log::line("the %s's placed features cannot be read (%s): it will have only its structures\n", dimension_ == 2 ? "End" : "Nether", error.c_str());
     }
+}
+
+NetherDecorator::~NetherDecorator() { worldgen::clearBeardProvider(beardToken_); }
+
+void NetherDecorator::activateBeard() {
+    beardToken_ = worldgen::setBeardProvider([this](int cx, int cz) { return structures_.beardFor(cx, cz); });
 }
 
 void NetherDecorator::decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras) const {

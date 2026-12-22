@@ -42,6 +42,8 @@ public:
     void build(Chunk& chunk, int chunkX, int chunkZ) const;
 
     // The feature table, for the probe tool and the window (null when the game's data was not there).
+    // Makes this decorator's buildings the generator's beardifier hook (the world has one at a time: travelling back from another dimension reinstalls the Overworld's).
+    void activateBeard();
     [[nodiscard]] const Features* features() const { return features_.get(); }
     [[nodiscard]] std::shared_ptr<const Features> featureTable() const { return features_; }
 

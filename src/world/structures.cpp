@@ -123,6 +123,7 @@ Structures::Structures(std::filesystem::path dataRoot, const worldgen::Overworld
         {"fortress", "nether_complexes", kNether, 72},
         {"bastion_remnant", "nether_complexes", kJigsaw, 84},
         {"nether_fossil", "nether_fossils", kNetherFossil, 21},
+        {"ruined_portal_nether", "ruined_portals", kPortal, 32},
     };
     // The End's: the city stands on the ground of an outer island, a tower plus the bridges out of it (and the ship at the end of one).
     const Entry end[] = {

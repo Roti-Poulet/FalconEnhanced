@@ -45,7 +45,8 @@ bool GameSession::prepareDimension(int dimension) {
     }
     dim.generator = std::move(generator);
     const worldgen::OverworldGenerator* self = dim.generator.get();
-    auto decoration = std::make_shared<const NetherDecorator>(*self, *registry_, info_.seed, dimension, dataRoot_);
+    auto decoration = std::make_shared<NetherDecorator>(*self, *registry_, info_.seed, dimension, dataRoot_);
+    dim.activateBeard = [decoration] { decoration->activateBeard(); };
     // The game's own model again (world/proto_window.hpp): one decoration pass a chunk, into the eight around it, and the
     // dimension's buildings on the chunk they belong to. The one-chunk `decorate` is kept for the tools that want a chunk on
     // its own; the client no longer calls it (it ran the nine passes of a chunk, at 116 ms against 36).
@@ -133,7 +134,13 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     world.build = dim.build;
     world.edits = dim.edits;
     world.skylight = dimension != 1;
-    world.lods = dimension == 0;
+    world.lods = true;  // (the Nether and the End too: every generated dimension has LODs beyond its chunks)
+    world.dimension = dimension;
+    if (dimension == 0) {  // the generator's beardifier hook is the buildings of the dimension being played
+        if (dims_[0].decorator) const_cast<Decorator&>(*dims_[0].decorator).activateBeard();
+    } else if (dim.activateBeard) {
+        dim.activateBeard();
+    }
     renderer_.enterDimension(std::move(world));
     particles_.clear();  // (they belonged to the dimension that was just left)
     renderer_.setEdits(dim.edits);

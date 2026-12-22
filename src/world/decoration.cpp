@@ -21,7 +21,7 @@ Decorator::Decorator(const worldgen::OverworldGenerator& generator, const BlockR
     : generator_(generator), registry_(registry), seed_(seed), featureLoader_(generator, registry, dataRoot), structures_(dataRoot, generator, registry, seed) {
     // The structures carve the noise they stand in (the ancient city's cavern): the generator asks the buildings for the
     // beardifier of each chunk before it fills it (worldgen/beardifier.hpp, worldgen/density_build.cpp).
-    beardToken_ = worldgen::setBeardProvider([this](int cx, int cz) { return structures_.beardFor(cx, cz); });
+    activateBeard();
     featureLoader_.thread.join();
     features_ = std::move(featureLoader_.features);
     if (!features_) {
@@ -33,6 +33,10 @@ Decorator::Decorator(const worldgen::OverworldGenerator& generator, const BlockR
 }
 
 Decorator::~Decorator() { worldgen::clearBeardProvider(beardToken_); }
+
+void Decorator::activateBeard() {
+    beardToken_ = worldgen::setBeardProvider([this](int cx, int cz) { return structures_.beardFor(cx, cz); });
+}
 
 worldgen::LodTrees Decorator::treeFacts(worldgen::BiomeId biome) const {
     worldgen::LodTrees out;

@@ -108,6 +108,8 @@ What a singleplayer world does beyond its terrain, how it is built, and what was
     drawn, none) at y 64: two bridges of nether bricks crossing over the lava sea on arches down to the ground, railings of nether brick fence, rooms at the ends of the bridges, a blaze spawner
     on a fenced platform in one of them, and chests. **This is this client's own approximation, not the game's layout**: the fortress has no templates (NetherFortressPieces is code) and its
     bytecode was not at hand when it was written. The spawner is the block alone: the mob it spawns lives in a block entity, which is not written, so nothing spawns from it.
+  - **Bastions and nether fossils** are read from the game's data (`structure/bastion/*.nbt` jigsaw, `nether_fossil` templates) on their own grids, and `ruined_portal_nether` on
+    `ruined_portals` at material `nether`.
   - **The end city and its ship** on `end_cities` (spacing 20, separation 11, triangular spread, salt 10387313) on the outer islands (`end_highlands`/`end_midlands`). The pieces are the game's
     own templates (`structure/end_city/*.nbt`: base_floor, tower_base/piece/floor/top, second_floor_1/2, fat_tower_*, bridge_*, ship, the roofs) applied with the jigsaw port's own rotation
     rules, so the blocks are the game's; the ASSEMBLY (which tower, how many floors, the bridges out of it and the one ship at the end of a bridge) is this client's reading of EndCityPieces.
@@ -123,12 +125,15 @@ What a singleplayer world does beyond its terrain, how it is built, and what was
   coordinates. `FALCON_STRUCTURE_DENSE` shrinks the rings as well as the grids, so a screenshot run finds one near the spawn.
 - The End: the obsidian platform at 100, 48, 0, the ten pillars (two caged) and the chorus plants are the game's placed features now (`end_platform`, `end_spike`, `end_gateway_return`,
   `chorus_plant` over the End's own island terrain, through `world/features.cpp`); the dragon and a crystal on each pillar the first time the player arrives, the boss bar, the crystals healing the
-  dragon, the exit portal with the egg once it is dead. A crystal that is hit blows up (power 6). A gateway's exit position (the block entity) is not written, and `end_island` (the small outer
-  islands) and `end_podium`/`dragon_egg` are not ported.
+  dragon, the exit portal with the egg once it is dead. A crystal that is hit blows up (power 6). The fight follows `EnderDragon`'s phases (holding, strafing, landing on the portal, sitting,
+  taking off, charging, dying), the healing, the death flight and rise, the 12000 XP split and the first-kill egg; the exit podium (`EndPodiumFeature`) and the portal ring are built when the
+  dragon dies, a new gateway is opened in the ring at radius 96 (y 75), the gateway block entity's destination (hub at 1024 blocks out, creating its `END_ISLAND` if needed, or the matching
+  return gateway) is written, and `end_island` is placed for the hub island. The dragon body still takes full damage rather than vanilla's body/neck reduction.
 - Test aids: `FALCON_START_DIMENSION=1` (Nether) or `=2` (End) starts there; `falcon_dim_probe --dim nether|end [--chunk X Z] [--slice Z] [--map N]` prints what a generator makes without the game
   (`cmake --build build --target falcon_dim_probe`).
 - Checked: hidden screenshots of the Nether (soul sand valley, wastes with fungi), the portal (made by commands, entered by `/tp`), the End (pillars, boss bar, models), the logic tests, and
-  all test suites. Not checked: the dragon's fight from start to end by hand, saving and loading in the Nether and the End, the End portal by eyes, returning from the End.
+  all test suites. Not checked by eye: the active exit portal and egg, the crystal beams, the dragon's death particles and rise, saving and loading in the Nether and the End, the End portal by
+  eyes, returning from the End.
 
 ## World generation: what is the game's and what is not
 
