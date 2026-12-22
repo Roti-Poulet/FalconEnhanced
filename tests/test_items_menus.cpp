@@ -42,6 +42,7 @@ void test_inventory_add() {
     Inventory inv;
     ItemStack s = S("stone", 70);
     CHECK(inv.add(s) && s.isEmpty());
+    CHECK(inv.item(0).popTime == 5 && inv.item(1).popTime == 5 && inv.item(2).popTime == 0);
     CHECK(describe(inv.item(0)) == "stonex64" && describe(inv.item(1)) == "stonex6");
     ItemStack more = S("stone", 60);
     CHECK(inv.add(more) && more.isEmpty());
@@ -80,6 +81,7 @@ void test_inventory_add() {
     ItemStack wornPick = S("diamond_pickaxe");
     wornPick.damage = 10;
     CHECK(tools.add(wornPick) && wornPick.isEmpty() && tools.item(0).damage == 10);
+    CHECK(tools.item(0).popTime == 5);
     ItemStack pick2 = S("diamond_pickaxe");
     CHECK(tools.add(pick2) && tools.item(1).type().name == "diamond_pickaxe");
 

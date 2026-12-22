@@ -37,7 +37,8 @@ struct Pose2D {
 
     Pose2D& translate(float x, float y);
     Pose2D& rotate(float radians);
-    Pose2D& scale(float s);
+    Pose2D& scale(float s) { return scale(s, s); }
+    Pose2D& scale(float x, float y);
     void apply(float x, float y, float& outX, float& outY) const;
 };
 

@@ -181,8 +181,9 @@ void GameSession::renderDisplays(const std::array<double, 3>& camPos) {
                 // turns its model by its own yaw and scales it, and takes no display context at all.
                 const Matrix4f place = mod ? rotationY(d.modelYaw) * scaleMatrix(d.modelScale, d.modelScale, d.modelScale) : itemTransformMatrix(model.transform);
                 renderer_.drawHeld(viewProj * (base * place * translationMatrix(-0.5, -0.5, -0.5)), base * place * translationMatrix(-0.5, -0.5, -0.5), IrisObject::Entities,
-                                   lit(model.vertices), fogColor, fogRange, envFog);
+                                   lit(model.vertices), fogColor, fogRange, envFog, model.texture);
             }
+
         }
     }
 

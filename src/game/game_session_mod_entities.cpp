@@ -190,7 +190,7 @@ void GameSession::renderModEntities(const std::array<double, 3>& camPos) {
         }
         const Matrix4f base = translationMatrix(dx, dy, dz) * yawMatrix(yaw) * scaleMatrix(entity.scale, entity.scale, entity.scale);
         const Matrix4f place = entity.modelKind == ModEntityModelKind::Item ? itemTransformMatrix(model.transform) : Matrix4f::identity();
-        renderer_.drawHeld(viewProj * (base * place * translationMatrix(-0.5, -0.5, -0.5)), base * place * translationMatrix(-0.5, -0.5, -0.5), IrisObject::Entities, model.vertices, fogColor, fogRange, envFog);
+        renderer_.drawHeld(viewProj * (base * place * translationMatrix(-0.5, -0.5, -0.5)), base * place * translationMatrix(-0.5, -0.5, -0.5), IrisObject::Entities, model.vertices, fogColor, fogRange, envFog, model.texture);
     }
 }
 

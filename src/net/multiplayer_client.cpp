@@ -1248,7 +1248,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 const ItemStack stack = readItemStack(r, componentIds_, known);
                 if (container == 0) {
                     const int slot = inventorySlotOfMenu(i);
-                    if (slot >= 0 && h.inventorySlot) h.inventorySlot(slot, stack);
+                    if (slot >= 0 && h.inventorySlot) h.inventorySlot(slot, stack, false);
                 } else {
                     items.push_back(stack);
                 }
@@ -1267,7 +1267,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             bool known = true;
             const ItemStack stack = readItemStack(r, componentIds_, known);
             const int slot = inventorySlotOfMenu(menuSlot);
-            if (r.ok && container == 0 && slot >= 0 && h.inventorySlot) h.inventorySlot(slot, stack);
+            if (r.ok && container == 0 && slot >= 0 && h.inventorySlot) h.inventorySlot(slot, stack, true);
             if (r.ok && container > 0 && h.containerSlot) h.containerSlot(container, menuSlot, stack);
             break;
         }
@@ -1275,7 +1275,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             const int slot = r.varint();
             bool known = true;
             const ItemStack stack = readItemStack(r, componentIds_, known);
-            if (r.ok && slot >= 0 && slot <= 40 && h.inventorySlot) h.inventorySlot(slot, stack);
+            if (r.ok && slot >= 0 && slot <= 40 && h.inventorySlot) h.inventorySlot(slot, stack, false);
             break;
         }
         case 107: {  // set_held_slot
@@ -1962,9 +1962,15 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             if (id == selfEntity_ && r.ok && h.velocity) h.velocity(vx, vy, vz);  // (the player's own body: the server moved it)
             break;
         }
-        case 127: {  // take_item_entity: an item was picked up (by anyone): it is gone
-            const int item = r.varint();
-            if (r.ok) items_.erase(item);
+        case 127: {  // take_item_entity: render the original stack, then remove only what was taken
+            const int id = r.varint();
+            const int target = r.varint();
+            const int amount = r.varint();
+            const auto item = items_.find(id);
+            if (!r.ok || amount <= 0 || item == items_.end() || item->second.stack.isEmpty()) break;
+            if (h.pickup) h.pickup(item->second, target);
+            if (amount >= item->second.stack.count) items_.erase(item);
+            else item->second.stack.count -= amount;
             break;
         }
         case 54:

@@ -489,6 +489,16 @@ void test_item_entities() {
     CHECK(std::abs(landed.vy) < 0.2 && landed.pickupDelay == 0);  // (resting, it only moves every fourth tick, so gravity builds up a little in between)
     CHECK(landed.age == 41);
 
+    // The snapshot outlives the entity. Halfway through the three ticks it has covered a quarter of the way to the moving target.
+    falcon::ItemPickup pickup(landed, 7, {1.5, -59.0, 0.5});
+    items.clear();
+    CHECK(pickup.item.stack.item == stone && pickup.position(0.0)[0] == 0.5);
+    pickup.tick({3.5, -59.0, 0.5});
+    const auto mid = pickup.position(0.5);
+    CHECK(mid[0] == 1.0 && mid[1] == -59.75 && mid[2] == 0.5);
+    pickup.tick({4.5, -59.0, 1.5});
+    CHECK(pickup.position(1.0) == pickup.pos && pickup.item.age == 41);
+
     // Two stacks of the same kind side by side become one (the bigger stays), and a different kind stays apart.
     falcon::ItemEntities pile;
     pile.spawn(falcon::ItemStack(stone, 5), 3.5, -60.0, 3.5, 0.0, 0.0, 0.0, 0, 0.0f);

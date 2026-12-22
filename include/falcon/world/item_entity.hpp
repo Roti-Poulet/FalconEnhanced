@@ -4,6 +4,7 @@
 #include "falcon/world/collision_shapes.hpp"
 #include "falcon/world/item_stack.hpp"
 
+#include <array>
 #include <functional>
 #include <vector>
 
@@ -31,6 +32,28 @@ struct ItemEntity {
     float bobOffset = 0.0f;  // radians: where in its bobbing and spinning this item starts
 
     [[nodiscard]] Aabb box() const { return {x - kSize / 2.0, y, z - kSize / 2.0, x + kSize / 2.0, y + kSize, z + kSize / 2.0}; }
+};
+
+// A visual snapshot, never part of the world's saved or collectible items.
+struct ItemPickup {
+    static constexpr int kLifetime = 3;
+    ItemEntity item;
+    int target;
+    std::array<double, 3> pos, oldPos;
+    int age = 0;
+
+    ItemPickup(const ItemEntity& source, int id, const std::array<double, 3>& to) : item(source), target(id), pos(to), oldPos(to) {}
+    void tick(const std::array<double, 3>& to) {
+        oldPos = pos;
+        pos = to;
+        ++age;
+    }
+    [[nodiscard]] std::array<double, 3> position(double partialTick) const {
+        const double t = (age + partialTick) / kLifetime;
+        std::array<double, 3> p{item.x, item.y, item.z};
+        for (std::size_t i = 0; i < p.size(); ++i) p[i] += (oldPos[i] + (pos[i] - oldPos[i]) * partialTick - p[i]) * t * t;
+        return p;
+    }
 };
 
 class ItemEntities {

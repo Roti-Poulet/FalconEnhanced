@@ -1106,6 +1106,39 @@ void test_chunk_batch() {
     }
 }
 
+void test_item_pickup() {
+    MultiplayerClient client(blockRegistry());
+    client.setItemEntityType(7);
+    RemoteHandler h;
+    Writer spawn;
+    spawn.varint(19);
+    spawn.uuid({});
+    spawn.varint(7);
+    spawn.f64(1.5);
+    spawn.f64(63.0);
+    spawn.f64(2.5);
+    for (int i = 0; i < 5; ++i) spawn.u8(0);  // zero velocity, three angles and data
+    client.injectPlayPacket(1, spawn.data, h);
+    Writer meta;
+    meta.varint(19);
+    meta.u8(8);
+    meta.varint(7);
+    writeItemStack(meta, ItemStack(static_cast<Item>(9), 5));
+    meta.u8(0xFF);
+    client.injectPlayPacket(101, meta.data, h);
+    int shown = 0;
+    h.pickup = [&](const RemoteItem& item, int target) {
+        CHECK(target == 42 && item.entityId == 19 && item.x == 1.5);
+        shown = item.stack.count;
+    };
+    client.injectPlayPacket(127, Bytes{19, 42}, h);  // missing amount
+    CHECK(shown == 0 && client.items().count(19) == 1);
+    client.injectPlayPacket(127, Bytes{19, 42, 2}, h);
+    CHECK(shown == 5 && client.items().count(19) == 1 && client.items().at(19).stack.count == 3);
+    client.injectPlayPacket(127, Bytes{19, 42, 3}, h);
+    CHECK(shown == 3 && client.items().empty());
+}
+
 void test_teleport_resolution() {
     const auto close = [](double a, double b) { return std::abs(a - b) < 1.0E-4; };
     PlayerAfterTeleport current;
@@ -1574,6 +1607,7 @@ int main() {
     test_chunk_light();
     test_chunk_batch();
     test_boss_bars();
+    test_item_pickup();
     test_teleport_resolution();
     test_explode_knockback();
     test_server_world_state();

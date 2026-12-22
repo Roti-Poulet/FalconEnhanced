@@ -1618,7 +1618,7 @@ void meshToStream(const Matrix4f& model, const MeshVertex* vertices, std::size_t
 }  // namespace
 
 void WorldRenderer::drawHeld(const Matrix4f& mvp, const Matrix4f& model, IrisObject packKind, const std::vector<MeshVertex>& vertices,
-                             const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog) {
+                             const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog, const TextureArray2D* texture) {
     const std::size_t quads = std::min(vertices.size() / 4, kMaxQuadsPerSection);
     if (quads == 0) return;
     // A pack that draws this kind of geometry itself is handed the model in its own vertex stream:
@@ -1648,7 +1648,7 @@ void WorldRenderer::drawHeld(const Matrix4f& mvp, const Matrix4f& model, IrisObj
     }
     models_.uploadPending();
     world_.use();
-    gl::UniformMatrix4fv(uni_.viewProj, 1, 0, mvp.m.data());
+gl::UniformMatrix4fv(uni_.viewProj, 1, 0, mvp.m.data());
     gl::Uniform3f(uni_.offset, 0.0f, 0.0f, 0.0f);
     gl::Uniform3f(uni_.fogColor, fogColor[0], fogColor[1], fogColor[2]);
     gl::Uniform2f(uni_.fogRange, fogRange[0], fogRange[1] > fogRange[0] ? 1.0f / (fogRange[1] - fogRange[0]) : 0.0f);
@@ -1656,16 +1656,20 @@ void WorldRenderer::drawHeld(const Matrix4f& mvp, const Matrix4f& model, IrisObj
     gl::Uniform1f(uni_.gamma, brightness_);
     gl::Uniform1f(uni_.alphaCut, 0.1f);
     gl::Uniform1f(uni_.fade, 1.0f);
-    models_.bindTextures(0);
+    if (texture) texture->bind(0);
+    else models_.bindTextures(0);
     gl::Uniform1i(uni_.tex, 0);
     gl::Uniform1i(uni_.heldLight, 1);      // (the sampler must not share unit 0 with the block textures, used or not)
     gl::Uniform1f(uni_.heldOn, 0.0f);      // the held item is lit by its own vertices, not by the volume (its positions are model space)
+
     if (lightmapStale()) updateLightmap();
     gl::ActiveTexture(gl::TEXTURE0 + 2);
     gl::BindTexture(gl::TEXTURE_2D, lightmapTex_);
     gl::ActiveTexture(gl::TEXTURE0);
-    gl::Uniform1i(uni_.lightmap, 2);
+gl::Uniform1i(uni_.lightmap, 2);
     gl::Uniform1f(uni_.instanced, 0.0f);
+    // The array sampler clamps the pack's atlas index to layer zero for a single-layer entity sheet.
+
     gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(quads * 4 * sizeof(MeshVertex)), vertices.data(), gl::STREAM_DRAW);
     gl::DrawElements(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr);
     gl::BindVertexArray(0);

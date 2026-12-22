@@ -496,6 +496,8 @@ private:
     void consumeEffectsOf(const ItemType& type);  // what eating or drinking an item applies (its consumable component's on_consume_effects)
     void causeExhaustion(float amount);  // The food bar goes down as the player does things
     void pickUpItems();
+    void startPickup(const ItemEntity& item, int target);
+    [[nodiscard]] std::optional<std::array<double, 3>> pickupTarget(int id) const;
     // ---- the experience orbs (world/xp_orb.hpp) ----
     // A tick of every orb: the pull towards the player, the fall, and the taking of what touches them (ExperienceOrb.tick), a taken orb's
     // points going through addExperience, the one place experience reaches the bar.
@@ -1198,6 +1200,7 @@ private:
     double lastSaveTicks_ = 0.0;
     std::mt19937 rng_{std::random_device{}()};
     ItemEntities itemEntities_;
+    std::vector<ItemPickup> pickups_;
     XpOrbs xpOrbs_;
     Displays displays_;
     // A 1x1 white picture, made the first time a text display needs a background: the sprite pass draws quads with a picture, and a plain
