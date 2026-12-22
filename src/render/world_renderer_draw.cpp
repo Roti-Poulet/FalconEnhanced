@@ -1,3 +1,4 @@
+#include "falcon/gfx/gfx_backend.hpp"
 #include "falcon/render/world_renderer.hpp"
 #include "falcon/gfx/iris_pipeline.hpp"
 #include "falcon/jvm/vm.hpp"
@@ -84,7 +85,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     // horizon is drawn at all: the world is drawn over the clear colour. Without LODs or a shader pack (the common path) it is drawn AFTER the opaque
     // terrain with the depth test on instead, so the pixels the terrain covers never shade it (only the visible sky is drawn).
     const bool lodsOn = lod_ != nullptr && lodSettings_.enabled;
-    const bool deferSky = skyVisible_ && !lodsOn && iris_ == nullptr && useMultiDraw_;
+    // (every path without a shader pack: the sky shader is not cheap, and on a card without multi-draw it was run on every pixel of the screen)
+    const bool deferSky = skyVisible_ && !lodsOn && iris_ == nullptr;
     const auto drawSky = [&] {
     if (skyVisible_ && !(iris_ != nullptr && iris_->active() && iris_->drawSky(framebufferWidth, framebufferHeight))) {
     sky_.use();
@@ -116,7 +118,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     gl::DrawArrays(gl::TRIANGLES, 0, 3);
     }
     };
-    if (!deferSky) {
+    const bool skyAfterLods = skyVisible_ && lodsOn && iris_ == nullptr;
+    if (!deferSky && !skyAfterLods) {
         gl::Disable(gl::DEPTH_TEST);
         gl::Disable(gl::CULL_FACE);
         gl::Disable(gl::BLEND);
@@ -302,6 +305,14 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         // (The chunks that are drawn: the circle of the render distance, and a ring round it while a zoom is up, see drawable(); the LODs are left out of as much of it as is really there.)
         lod_->render(view, camera.fov, aspect, camera.x, camera.y, camera.z, renderDistance, fogColor, envFog, lightmapTex_, drawRadius(renderDistance), playerChunkX_.load(), playerChunkZ_.load(),
                      chunkCircleReady(zoomReach_ > 0 ? renderDistance + 2 : renderDistance));
+        if (skyAfterLods) {
+            gl::Enable(gl::DEPTH_TEST);
+            gl::DepthFunc(gl::LEQUAL);
+            gl::DepthMask(gl::FALSE_);
+            gl::Disable(gl::CULL_FACE);
+            gl::Disable(gl::BLEND);
+            drawSky();
+        }
         gl::DepthMask(1);
         gl::Clear(gl::DEPTH_BUFFER_BIT);
     }
@@ -504,6 +515,14 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     const auto reorderSection = [&](GpuSection& s, unsigned mask, bool mergeParts) {
         const int total = s.opaqueVertices + s.cutoutVertices;
         if (total <= 0 || static_cast<int>(s.cpuVerts.size()) < total) {
+            s.facingMask = mask;
+            return;
+        }
+        // Direct3D 9: no rewriting in place while the camera moves (see uploadMesh: it sends most of the arena to the card again). The section is
+        // drawn whole, and the card culls the back faces.
+        if (gfxActiveApi() == GraphicsApi::Direct3D9) {
+            s.visibleOpaqueVertices = s.opaqueVertices;
+            s.visibleCutoutVertices = s.cutoutVertices;
             s.facingMask = mask;
             return;
         }
@@ -783,9 +802,9 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             bindTerrainState(uni_);
             gl::BindVertexArray(arenaVao_);
             gl::Uniform1f(uni_.alphaCut, 0.5f);
-            for (const VisibleSection& v : visible_) {
+            const auto drawWhole = [&](const VisibleSection& v) {
                 const int visibleVertices = v.section->visibleOpaqueVertices + v.section->visibleCutoutVertices;
-                if (visibleVertices == 0) continue;
+                if (visibleVertices == 0) return;
                 gl::Uniform3f(uni_.offset, v.ox, v.oy, v.oz);
                 const bool fadingIn = v.section->fade < 1.0f;
                 if (fadingIn) {
@@ -803,61 +822,99 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                     gl::Uniform1f(uni_.fade, 1.0f);
                     gl::Disable(gl::BLEND);
                 }
+            };
+            // The sections that are fading in blend over what is behind them, so they come after the sky.
+            for (const VisibleSection& v : visible_) {
+                if (!deferSky || v.section->fade >= 1.0f) drawWhole(v);
+            }
+            if (deferSky) {
+                gl::Enable(gl::DEPTH_TEST);
+                gl::DepthFunc(gl::LEQUAL);
+                gl::DepthMask(gl::FALSE_);
+                gl::Disable(gl::CULL_FACE);
+                gl::Disable(gl::BLEND);
+                drawSky();
+                if (cloudCellsBegun) {
+                    gl::Enable(gl::DEPTH_TEST);
+                    gl::DepthFunc(gl::LEQUAL);
+                    sprites_.end(true);
+                }
+                gl::DepthMask(gl::TRUE_);
+                world_.use();
+                bindTerrainState(uni_);
+                gl::BindVertexArray(arenaVao_);
+                gl::Uniform1f(uni_.alphaCut, 0.5f);
+                for (const VisibleSection& v : visible_) {
+                    if (v.section->fade < 1.0f) drawWhole(v);
+                }
             }
         } else {
             const TerrainUniforms* opaqueU = &uni_;
-            if (solidReady_) {
-                worldSolid_.use();
-                bindTerrainState(uniSolid_);
-                gl::BindVertexArray(arenaVao_);
-                opaqueU = &uniSolid_;
-            } else {
-                gl::Uniform1f(uni_.alphaCut, 0.0f);
-            }
-            for (const VisibleSection& v : visible_) {  // opaque, nearest first: hidden pixels are rejected early
-                if (v.section->opaqueVertices == 0) continue;
-                gl::Uniform3f(opaqueU->offset, v.ox, v.oy, v.oz);
+            const auto drawRuns = [&](const VisibleSection& v, const TerrainUniforms& u, const std::array<int, kFacingGroups>& groups, std::uint32_t base) {
+                gl::Uniform3f(u.offset, v.ox, v.oy, v.oz);
                 const bool fadingIn = v.section->fade < 1.0f;
                 if (fadingIn) {
-                    gl::Uniform1f(opaqueU->fade, v.section->fade);
+                    gl::Uniform1f(u.fade, v.section->fade);
                     gl::Enable(gl::BLEND);
                     gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
                 }
-                forEachRun(v, v.section->opaqueGroups, [&](std::uint32_t first, std::uint32_t length) {
-                    drawArenaElements(static_cast<gl::GLsizei>(length / 4 * 6), static_cast<gl::GLint>(v.section->arenaBase + first), arenaBuffer_);
+                forEachRun(v, groups, [&](std::uint32_t first, std::uint32_t length) {
+                    drawArenaElements(static_cast<gl::GLsizei>(length / 4 * 6), static_cast<gl::GLint>(base + first), arenaBuffer_);
                     quads += length / 4;
                     ++drawCalls;
                     ++drawCommands;
                 });
                 if (fadingIn) {
-                    gl::Uniform1f(opaqueU->fade, 1.0f);
+                    gl::Uniform1f(u.fade, 1.0f);
                     gl::Disable(gl::BLEND);
                 }
-            }
-            // The cutout pass keeps its alpha test (a leaf pixel has to be thrown away, not blended): its program is bound again
-            // here, since the opaque pass above drew with the discard-free one.
-            world_.use();
-            bindTerrainState(uni_);
-            gl::BindVertexArray(arenaVao_);
-            gl::Uniform1f(uni_.alphaCut, 0.5f);
-            for (const VisibleSection& v : visible_) {
-                if (v.section->cutoutVertices == 0) continue;
-                gl::Uniform3f(uni_.offset, v.ox, v.oy, v.oz);
-                if (v.section->fade < 1.0f) {
-                    gl::Uniform1f(uni_.fade, v.section->fade);
-                    gl::Enable(gl::BLEND);
-                    gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+            };
+            // With the deferred sky, the sections that are fading in wait for it: they blend over what is behind them.
+            const auto passes = [&](bool fadingTurn) {
+                const auto mine = [&](const VisibleSection& v) { return !deferSky || (v.section->fade < 1.0f) == fadingTurn; };
+                if (solidReady_) {
+                    worldSolid_.use();
+                    bindTerrainState(uniSolid_);
+                    gl::BindVertexArray(arenaVao_);
+                    opaqueU = &uniSolid_;
+                } else {
+                    world_.use();
+                    bindTerrainState(uni_);
+                    gl::BindVertexArray(arenaVao_);
+                    gl::Uniform1f(uni_.alphaCut, 0.0f);
                 }
-                forEachRun(v, v.section->cutoutGroups, [&](std::uint32_t first, std::uint32_t length) {
-                    drawArenaElements(static_cast<gl::GLsizei>(length / 4 * 6), static_cast<gl::GLint>(v.section->arenaBase + static_cast<std::uint32_t>(v.section->opaqueVertices) + first), arenaBuffer_);
-                    quads += length / 4;
-                    ++drawCalls;
-                    ++drawCommands;
-                });
-                if (v.section->fade < 1.0f) {
-                    gl::Uniform1f(uni_.fade, 1.0f);
-                    gl::Disable(gl::BLEND);
+                for (const VisibleSection& v : visible_) {  // opaque, nearest first: hidden pixels are rejected early
+                    if (v.section->opaqueVertices != 0 && mine(v)) drawRuns(v, *opaqueU, v.section->opaqueGroups, v.section->arenaBase);
                 }
+                // The cutout pass keeps its alpha test (a leaf pixel has to be thrown away, not blended): its program is bound again
+                // here, since the opaque pass above drew with the discard-free one.
+                world_.use();
+                bindTerrainState(uni_);
+                gl::BindVertexArray(arenaVao_);
+                gl::Uniform1f(uni_.alphaCut, 0.5f);
+                for (const VisibleSection& v : visible_) {
+                    if (v.section->cutoutVertices != 0 && mine(v))
+                        drawRuns(v, uni_, v.section->cutoutGroups, v.section->arenaBase + static_cast<std::uint32_t>(v.section->opaqueVertices));
+                }
+            };
+            passes(false);
+            if (deferSky) {
+                gl::Enable(gl::DEPTH_TEST);
+                gl::DepthFunc(gl::LEQUAL);
+                gl::DepthMask(gl::FALSE_);
+                gl::Disable(gl::CULL_FACE);
+                gl::Disable(gl::BLEND);
+                drawSky();
+                if (cloudCellsBegun) {
+                    gl::Enable(gl::DEPTH_TEST);
+                    gl::DepthFunc(gl::LEQUAL);
+                    sprites_.end(true);
+                }
+                gl::DepthMask(gl::TRUE_);
+                if (std::any_of(visible_.begin(), visible_.end(), [](const VisibleSection& v) { return v.section->fade < 1.0f; })) passes(true);
+                world_.use();
+                bindTerrainState(uni_);
+                gl::BindVertexArray(arenaVao_);
             }
         }
         if (afterOpaque) {

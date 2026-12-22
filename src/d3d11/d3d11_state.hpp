@@ -194,7 +194,12 @@ struct GlProgram {
     bool fsDirty = true;
     ID3D11Buffer* vsCb = nullptr;
     ID3D11Buffer* fsCb = nullptr;
-    std::unordered_map<std::string, ID3D11InputLayout*> layouts;
+    // The input layouts made for this program, one per arrangement of its attributes. A few at most: found by comparing a fixed-size key.
+    struct LayoutKey {
+        std::array<std::uint32_t, kMaxAttribs * 3> words{};  // per input: format, offset, and the slot it reads (with the slot's stride and step rate)
+        bool operator==(const LayoutKey&) const = default;
+    };
+    std::vector<std::pair<LayoutKey, ID3D11InputLayout*>> layouts;
 };
 
 // ---- the state ----------------------------------------------------------------------------------------------------------------------------------------------

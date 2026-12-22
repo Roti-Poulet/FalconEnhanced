@@ -43,7 +43,9 @@ void writeUniform(GlProgram& p, GLint location, const float* data, int count) {
     const int n = std::min(count, width);
     const int base = def.reg * 4;
     if (base + n > static_cast<int>(p.regs.size())) return;
-    std::memcpy(p.regs.data() + base, data, static_cast<std::size_t>(n) * sizeof(float));
+    const std::size_t bytes = static_cast<std::size_t>(n) * sizeof(float);
+    if (std::memcmp(p.regs.data() + base, data, bytes) == 0) return;  // (most uniforms are set to what they already are)
+    std::memcpy(p.regs.data() + base, data, bytes);
 }
 
 bool compileShader(const ShaderPair& pair, bool vertex, std::uint32_t specMask, GlShader& sh) {

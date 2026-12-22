@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <map>
+#include <array>
+#include <utility>
+#include <vector>
 
 namespace falcon::d3d9 {
 
@@ -71,9 +73,18 @@ D3DBLEND blendOf(GLenum factor) {
     }
 }
 
-// The vertex declarations made so far, by program inputs and attribute layouts.
-std::map<std::string, IDirect3DVertexDeclaration9*>& declarationCache() {
-    static std::map<std::string, IDirect3DVertexDeclaration9*> cache;
+// The vertex declarations made so far, by program inputs and attribute layouts. A handful exist, so they are found by comparing a small fixed-size key: a draw
+// builds no string and allocates nothing.
+constexpr std::size_t kMaxInputs = 16;
+
+struct LayoutKey {
+    const ShaderPair* pair = nullptr;
+    std::array<std::uint32_t, kMaxInputs> inputs{};  // per input: 0 when nothing is behind it, else (declaration type + 1) << 16 | element offset
+    bool operator==(const LayoutKey&) const = default;
+};
+
+std::vector<std::pair<LayoutKey, IDirect3DVertexDeclaration9*>>& declarationCache() {
+    static std::vector<std::pair<LayoutKey, IDirect3DVertexDeclaration9*>> cache;
     return cache;
 }
 
@@ -88,24 +99,24 @@ int elementOffsetOf(const VertexAttrib& a) {
     return stride > 0 ? static_cast<int>(a.offset % static_cast<std::uintptr_t>(stride)) : 0;
 }
 
-std::string layoutKey(const ShaderPair& pair, const GlVao& vao) {
-    std::string key = pair.fullscreen ? "F" : pair.name;
-    key += ':';
-    if (!pair.fullscreen) {
-        for (const char* d = pair.inputs; *d != '\0'; ++d) {
-            const int location = *d - '0';
-            const VertexAttrib& a = vao.attribs[location];
-            const bool usable = a.enabled && bufferPtr(a.buffer) != nullptr;
-            key += usable ? std::to_string(static_cast<int>(declTypeOf(a))) + "@" + std::to_string(elementOffsetOf(a)) : std::string("z");
-            key += ',';
+LayoutKey layoutKey(const ShaderPair& pair, const GlVao& vao) {
+    LayoutKey key;
+    key.pair = &pair;
+    if (pair.fullscreen) return key;
+    for (std::size_t i = 0; i < kMaxInputs && pair.inputs[i] != '\0'; ++i) {
+        const VertexAttrib& a = vao.attribs[pair.inputs[i] - '0'];
+        if (a.enabled && bufferPtr(a.buffer) != nullptr) {
+            key.inputs[i] = (static_cast<std::uint32_t>(declTypeOf(a)) + 1u) << 16 | (static_cast<std::uint32_t>(elementOffsetOf(a)) & 0xFFFFu);
         }
     }
     return key;
 }
 
-IDirect3DVertexDeclaration9* declarationFor(const ShaderPair& pair, const GlVao& vao, const std::string& key) {
+IDirect3DVertexDeclaration9* declarationFor(const ShaderPair& pair, const GlVao& vao, const LayoutKey& key) {
     auto& cache = declarationCache();
-    if (const auto it = cache.find(key); it != cache.end()) return it->second;
+    for (const auto& [known, declaration] : cache) {
+        if (known == key) return declaration;
+    }
     Device& d = device();
     D3DVERTEXELEMENT9 elements[16] = {};
     int count = 0;
@@ -137,7 +148,7 @@ IDirect3DVertexDeclaration9* declarationFor(const ShaderPair& pair, const GlVao&
     elements[count++] = D3DDECL_END();
     IDirect3DVertexDeclaration9* declaration = nullptr;
     if (FAILED(d.dev->CreateVertexDeclaration(elements, &declaration)) || declaration == nullptr) return nullptr;
-    cache.emplace(key, declaration);
+    cache.emplace_back(key, declaration);
     return declaration;
 }
 
@@ -148,11 +159,11 @@ void releaseDeclarations() {
     declarationCache().clear();
 }
 
-void applyRenderStates(IDirect3DDevice9* dev, const RenderTargetInfo& target, const GlState& s) {
+void applyRenderStates(Device& d, const RenderTargetInfo& target, const GlState& s) {
     const bool hasDepth = target.backbuffer;
-    dev->SetRenderState(D3DRS_ZENABLE, s.depthTest && hasDepth ? D3DZB_TRUE : D3DZB_FALSE);
-    dev->SetRenderState(D3DRS_ZWRITEENABLE, s.depthTest && hasDepth && s.depthMask ? TRUE : FALSE);
-    dev->SetRenderState(D3DRS_ZFUNC, compareOf(s.depthFunc));
+    setRenderState(d, D3DRS_ZENABLE, s.depthTest && hasDepth ? D3DZB_TRUE : D3DZB_FALSE);
+    setRenderState(d, D3DRS_ZWRITEENABLE, s.depthTest && hasDepth && s.depthMask ? TRUE : FALSE);
+    setRenderState(d, D3DRS_ZFUNC, compareOf(s.depthFunc));
 
     DWORD cull = D3DCULL_NONE;
     if (s.cullFace) {
@@ -162,28 +173,28 @@ void applyRenderStates(IDirect3DDevice9* dev, const RenderTargetInfo& target, co
         if (s.cullMode == 0x0404) cull = frontIsCw ? D3DCULL_CCW : D3DCULL_CW;  // GL_FRONT
         else cull = frontIsCw ? D3DCULL_CW : D3DCULL_CCW;                      // GL_BACK
     }
-    dev->SetRenderState(D3DRS_CULLMODE, cull);
+    setRenderState(d, D3DRS_CULLMODE, cull);
 
-    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, s.blend ? TRUE : FALSE);
-    dev->SetRenderState(D3DRS_SRCBLEND, blendOf(s.blendSrcRgb));
-    dev->SetRenderState(D3DRS_DESTBLEND, blendOf(s.blendDstRgb));
+    setRenderState(d, D3DRS_ALPHABLENDENABLE, s.blend ? TRUE : FALSE);
+    setRenderState(d, D3DRS_SRCBLEND, blendOf(s.blendSrcRgb));
+    setRenderState(d, D3DRS_DESTBLEND, blendOf(s.blendDstRgb));
     const bool separate = s.blendSrcRgb != s.blendSrcAlpha || s.blendDstRgb != s.blendDstAlpha;
-    if (separate && device().separateAlphaBlend) {
-        dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
-        dev->SetRenderState(D3DRS_SRCBLENDALPHA, blendOf(s.blendSrcAlpha));
-        dev->SetRenderState(D3DRS_DESTBLENDALPHA, blendOf(s.blendDstAlpha));
+    if (separate && d.separateAlphaBlend) {
+        setRenderState(d, D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
+        setRenderState(d, D3DRS_SRCBLENDALPHA, blendOf(s.blendSrcAlpha));
+        setRenderState(d, D3DRS_DESTBLENDALPHA, blendOf(s.blendDstAlpha));
     } else {
-        dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+        setRenderState(d, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
     }
-    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-    dev->SetRenderState(D3DRS_LIGHTING, FALSE);
-    dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
-    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-    dev->SetRenderState(D3DRS_DITHERENABLE, FALSE);
-    dev->SetRenderState(D3DRS_COLORWRITEENABLE,
+    setRenderState(d, D3DRS_ALPHATESTENABLE, FALSE);
+    setRenderState(d, D3DRS_LIGHTING, FALSE);
+    setRenderState(d, D3DRS_FOGENABLE, FALSE);
+    setRenderState(d, D3DRS_STENCILENABLE, FALSE);
+    setRenderState(d, D3DRS_DITHERENABLE, FALSE);
+    setRenderState(d, D3DRS_COLORWRITEENABLE,
                         D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE | D3DCOLORWRITEENABLE_ALPHA);
-    dev->SetRenderState(D3DRS_ANTIALIASEDLINEENABLE, FALSE);
-    dev->SetRenderState(D3DRS_CLIPPING, TRUE);
+    setRenderState(d, D3DRS_ANTIALIASEDLINEENABLE, FALSE);
+    setRenderState(d, D3DRS_CLIPPING, TRUE);
 
     // Viewport and scissor: OpenGL measures both from the bottom-left corner and D3D9 from the top-left.
     D3DVIEWPORT9 viewport{};
@@ -198,7 +209,7 @@ void applyRenderStates(IDirect3DDevice9* dev, const RenderTargetInfo& target, co
     }
     viewport.MinZ = 0.0f;
     viewport.MaxZ = 1.0f;
-    dev->SetViewport(&viewport);
+    setViewport(d, viewport);
 
     if (s.scissorTest) {
         const int sx = std::clamp<int>(s.scissor[0], 0, target.width);
@@ -206,10 +217,10 @@ void applyRenderStates(IDirect3DDevice9* dev, const RenderTargetInfo& target, co
         const int sh = std::clamp<int>(s.scissor[3], 0, target.height);
         const int sy = std::clamp<int>(target.height - s.scissor[1] - sh, 0, target.height - sh);
         RECT rect{static_cast<LONG>(sx), static_cast<LONG>(sy), static_cast<LONG>(sx + sw), static_cast<LONG>(sy + sh)};
-        dev->SetScissorRect(&rect);
-        dev->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+        setScissorRect(d, rect);
+        setRenderState(d, D3DRS_SCISSORTESTENABLE, TRUE);
     } else {
-        dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        setRenderState(d, D3DRS_SCISSORTESTENABLE, FALSE);
     }
 }
 
@@ -238,10 +249,10 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
     if (!currentRenderTarget(target)) return false;
     bindRenderTarget(target, target.backbuffer);
     if (!ensureInScene()) return false;
-    applyRenderStates(d.dev, target, s);
+    applyRenderStates(d, target, s);
 
     // Vertex declaration and streams.
-    const std::string key = layoutKey(pair, vao);
+    const LayoutKey key = layoutKey(pair, vao);
     IDirect3DVertexDeclaration9* declaration = declarationFor(pair, vao, key);
     if (declaration == nullptr) return false;
     if (d.boundDecl != declaration) {
@@ -249,14 +260,14 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
         d.boundDecl = declaration;
     }
     if (pair.fullscreen) {
-        d.dev->SetStreamSource(0, d.fullscreenVB, 0, 2 * sizeof(float));
+        setStreamSource(d, 0, d.fullscreenVB, 0, 2 * sizeof(float));
     } else {
         for (const char* q = pair.inputs; *q != '\0'; ++q) {
             const int location = *q - '0';
             const VertexAttrib& a = vao.attribs[location];
             const bool usable = a.enabled && bufferPtr(a.buffer) != nullptr;
             if (!usable) {
-                d.dev->SetStreamSource(static_cast<UINT>(location), d.zeroVB, 0, 0);
+                setStreamSource(d, static_cast<UINT>(location), d.zeroVB, 0, 0);
                 continue;
             }
             IDirect3DVertexBuffer9* vb = vertexBufferOf(a.buffer);
@@ -265,7 +276,7 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
             const int elementOffset = elementOffsetOf(a);
             const std::uintptr_t offset = a.offset - static_cast<std::uintptr_t>(elementOffset) +
                                           static_cast<std::uintptr_t>(firstVertex) * static_cast<std::uintptr_t>(stride);
-            d.dev->SetStreamSource(static_cast<UINT>(location), vb, static_cast<UINT>(offset), static_cast<UINT>(stride));
+            setStreamSource(d, static_cast<UINT>(location), vb, static_cast<UINT>(offset), static_cast<UINT>(stride));
         }
     }
 
@@ -285,21 +296,30 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
         const std::size_t first = static_cast<std::size_t>(indexOffset);
         const std::size_t bytes = static_cast<std::size_t>(count) * static_cast<std::size_t>(isize);
         if (first + bytes > buffer->shadow.size()) return false;
+        const std::uint64_t rangeKey = static_cast<std::uint64_t>(first) | (static_cast<std::uint64_t>(static_cast<std::uint32_t>(count)) << 32) |
+                                       (indexType == gl::UNSIGNED_INT ? 0x8000000000000000ull : 0ull);
         int lo = 0x7FFFFFFF, hi = -1;
-        if (indexType == gl::UNSIGNED_INT) {
-            const auto* idx = reinterpret_cast<const std::uint32_t*>(buffer->shadow.data() + first);
-            for (GLsizei i = 0; i < count; ++i) {
-                const int v = static_cast<int>(idx[i]);
-                if (v < lo) lo = v;
-                if (v > hi) hi = v;
-            }
+        if (const auto known = buffer->indexRanges.find(rangeKey); known != buffer->indexRanges.end()) {
+            lo = known->second.first;
+            hi = known->second.second;
         } else {
-            const auto* idx = reinterpret_cast<const std::uint16_t*>(buffer->shadow.data() + first);
-            for (GLsizei i = 0; i < count; ++i) {
-                const int v = idx[i];
-                if (v < lo) lo = v;
-                if (v > hi) hi = v;
+            if (indexType == gl::UNSIGNED_INT) {
+                const auto* idx = reinterpret_cast<const std::uint32_t*>(buffer->shadow.data() + first);
+                for (GLsizei i = 0; i < count; ++i) {
+                    const int v = static_cast<int>(idx[i]);
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
+                }
+            } else {
+                const auto* idx = reinterpret_cast<const std::uint16_t*>(buffer->shadow.data() + first);
+                for (GLsizei i = 0; i < count; ++i) {
+                    const int v = idx[i];
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
+                }
             }
+            if (buffer->indexRanges.size() >= 65536) buffer->indexRanges.clear();
+            buffer->indexRanges.emplace(rangeKey, std::make_pair(lo, hi));
         }
         if (hi < lo) return false;
         out.minVertex = lo;
@@ -326,13 +346,13 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
         SamplerBinding binding;
         samplerFor(unit, kind, binding);
         if (binding.texture == nullptr) return false;
-        d.dev->SetTexture(static_cast<DWORD>(def.reg), binding.texture);
-        d.dev->SetSamplerState(static_cast<DWORD>(def.reg), D3DSAMP_MINFILTER, binding.minFilter);
-        d.dev->SetSamplerState(static_cast<DWORD>(def.reg), D3DSAMP_MAGFILTER, binding.magFilter);
-        d.dev->SetSamplerState(static_cast<DWORD>(def.reg), D3DSAMP_MIPFILTER, binding.mipFilter);
-        d.dev->SetSamplerState(static_cast<DWORD>(def.reg), D3DSAMP_ADDRESSU, binding.addrU);
-        d.dev->SetSamplerState(static_cast<DWORD>(def.reg), D3DSAMP_ADDRESSV, binding.addrV);
-        d.dev->SetSamplerState(static_cast<DWORD>(def.reg), D3DSAMP_ADDRESSW, binding.addrW);
+        setTexture(d, static_cast<DWORD>(def.reg), binding.texture);
+        setSamplerState(d, static_cast<DWORD>(def.reg), D3DSAMP_MINFILTER, binding.minFilter);
+        setSamplerState(d, static_cast<DWORD>(def.reg), D3DSAMP_MAGFILTER, binding.magFilter);
+        setSamplerState(d, static_cast<DWORD>(def.reg), D3DSAMP_MIPFILTER, binding.mipFilter);
+        setSamplerState(d, static_cast<DWORD>(def.reg), D3DSAMP_ADDRESSU, binding.addrU);
+        setSamplerState(d, static_cast<DWORD>(def.reg), D3DSAMP_ADDRESSV, binding.addrV);
+        setSamplerState(d, static_cast<DWORD>(def.reg), D3DSAMP_ADDRESSW, binding.addrW);
         if (binding.flattenedArray) {
             arrayStorage = binding;
             arrayBinding = &arrayStorage;
@@ -351,8 +371,21 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
         d.dev->SetPixelShader(p->ps);
         d.boundPS = p->ps;
     }
-    d.dev->SetVertexShaderConstantF(0, p->regs.data(), static_cast<UINT>(p->regCount));
-    d.dev->SetPixelShaderConstantF(0, p->regs.data(), static_cast<UINT>(p->regCount));
+    // The registers that differ from what the device has, as one run (between two sections of the world only the offset does). The constant registers are the
+    // device's, shared by every program, so what is remembered is what the device holds, not which program put it there.
+    const auto send = [&](std::vector<float>& sent, auto set) {
+        const auto registers = static_cast<std::size_t>(p->regCount);
+        const auto differs = [&](std::size_t r) { return (r + 1) * 4 > sent.size() || std::memcmp(sent.data() + r * 4, p->regs.data() + r * 4, 4 * sizeof(float)) != 0; };
+        std::size_t first = 0, end = registers;
+        while (first < end && !differs(first)) ++first;
+        while (end > first && !differs(end - 1)) --end;
+        if (first == end) return;
+        set(static_cast<UINT>(first), p->regs.data() + first * 4, static_cast<UINT>(end - first));
+        if (sent.size() < end * 4) sent.resize(end * 4);
+        std::memcpy(sent.data() + first * 4, p->regs.data() + first * 4, (end - first) * 4 * sizeof(float));
+    };
+    send(d.sentVsConstants, [&](UINT at, const float* data, UINT count) { d.dev->SetVertexShaderConstantF(at, data, count); });
+    send(d.sentPsConstants, [&](UINT at, const float* data, UINT count) { d.dev->SetPixelShaderConstantF(at, data, count); });
     return true;
 }
 

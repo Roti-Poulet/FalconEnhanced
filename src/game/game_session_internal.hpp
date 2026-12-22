@@ -44,14 +44,14 @@ inline std::string format(const char* pattern, ...) {
 inline unsigned logicalCores() { return std::max(1u, std::thread::hardware_concurrency()); }
 // The Highest FPS Test (falcon/game/fps_test.hpp) makes every job the game hands out use every core of the PC, where it otherwise leaves one or two free.
 inline unsigned everyCore() { return std::max(2u, logicalCores()); }
-// Chunk generation and meshing scale with the processor: every logical processor but two (one on a small
-// PC) takes jobs while the game is played. The rest is left to the frame thread, the driver and whatever
+// Chunk generation and meshing scale with the processor: every logical processor but two (but one on a small
+// PC, a dual core included: the frame thread and the Direct3D 9 driver need a whole one) takes jobs while the game is played. The rest is left to the frame thread, the driver and whatever
 // else runs; the workers are below-normal priority, so the frame thread takes its core back at once when it
 // needs it. The cap only keeps a very wide PC from oversubscribing memory bandwidth.
 inline unsigned workerCount() {
     const unsigned cores = logicalCores();
     if (fps_test::useAllCores()) return std::clamp(cores, 3u, 32u);
-    const unsigned leave = cores >= 6 ? 2u : (cores >= 3 ? 1u : 0u);
+    const unsigned leave = cores >= 6 ? 2u : (cores >= 2 ? 1u : 0u);
     return std::clamp(cores - leave, 1u, 24u);
 }
 // ... and while the world loads (the loading screen: nothing else is going on) every processor but one,
@@ -59,7 +59,7 @@ inline unsigned workerCount() {
 inline unsigned loadWorkerCount() {
     const unsigned cores = logicalCores();
     if (fps_test::useAllCores()) return std::clamp(cores, 3u, 32u);
-    return std::clamp(cores > 1 ? cores - 1 : 1u, workerCount(), 32u);
+    return std::clamp(std::max(cores > 1 ? cores - 1 : 1u, std::min(cores, 2u)), workerCount(), 32u);
 }
 // ... and while LOD tiles are being made (just arrived, or flying fast): the same, until the tiles are there. One tile is shared out over those
 // threads (render/lod_renderer.cpp hands each a band of its rows), so the horizon fills in at the rate of the slowest band rather than of one tile. The threads run at
