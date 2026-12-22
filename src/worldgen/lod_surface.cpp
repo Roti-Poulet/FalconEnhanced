@@ -10,6 +10,38 @@
 #include <string_view>
 #include <unordered_map>
 
+#if defined(__x86_64__) || defined(__i386__)
+// One row of the LOD surface's bilinear blend, eight columns at a time in AVX2 (native assembly): out[i] = a[i] * (1 - t) + b[i] * t,
+// with the same two multiplies and one add the scalar C++ does (no FMA, so the heights are the same bits). Selected at run time so
+// that an x86 machine without AVX2 (old Windows) keeps the scalar path.
+[[nodiscard]] bool lodHasAvx2() {
+    static const bool has = [] {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx2");
+    }();
+    return has;
+}
+__attribute__((target("avx2"))) void lodBlendRowAvx2(int count, const float* a, const float* b, float t, float oneMinusT, float* out) {
+    const int blocks = count / 8;
+    for (int block = 0; block < blocks; ++block) {
+        const int i = block * 8;
+        asm volatile(
+            "vbroadcastss %[t], %%ymm2\n\t"
+            "vbroadcastss %[omt], %%ymm3\n\t"
+            "vmovups (%[a]), %%ymm0\n\t"
+            "vmovups (%[b]), %%ymm1\n\t"
+            "vmulps %%ymm3, %%ymm0, %%ymm0\n\t"
+            "vmulps %%ymm2, %%ymm1, %%ymm1\n\t"
+            "vaddps %%ymm1, %%ymm0, %%ymm0\n\t"
+            "vmovups %%ymm0, (%[out])\n\t"
+            :
+            : [a] "r"(a + i), [out] "r"(out + i), [b] "r"(b + i), [t] "m"(t), [omt] "m"(oneMinusT)
+            : "memory", "ymm0", "ymm1", "ymm2", "ymm3");
+    }
+    for (int i = blocks * 8; i < count; ++i) out[i] = a[i] * oneMinusT + b[i] * t;
+}
+#endif
+
 namespace falcon::worldgen {
 
 namespace {
@@ -29,6 +61,12 @@ bool has(std::string_view name, std::string_view part) { return name.find(part) 
 // The kind of ground a real top block is drawn as (the wall bands under it, render/lod_renderer.cpp): the same
 // families the predicted surface uses.
 LodGround groundOf(std::string_view name) {
+    if (has(name, "end_stone")) return LodGround::EndStone;
+    if (has(name, "crimson_nylium")) return LodGround::CrimsonNylium;
+    if (has(name, "warped_nylium")) return LodGround::WarpedNylium;
+    if (has(name, "soul_sand") || has(name, "soul_soil")) return LodGround::SoulSand;
+    if (has(name, "basalt") || has(name, "blackstone")) return LodGround::Basalt;
+    if (has(name, "netherrack")) return LodGround::Netherrack;
     if (has(name, "grass") || has(name, "dirt") || has(name, "podzol") || has(name, "moss") || has(name, "path")) return LodGround::Grass;
     if (has(name, "sand")) return LodGround::Sand;
     if (has(name, "terracotta") || has(name, "badlands")) return LodGround::Terracotta;
@@ -71,6 +109,11 @@ Rgb foliageOf(float temperature, float downfall) {
 
 LodSurface::LodSurface(std::shared_ptr<const OverworldGenerator> generator, std::vector<LodTrees> trees, LodColourMaps maps, std::int64_t seed)
     : generator_(std::move(generator)), trees_(std::move(trees)), seed_(seed) {
+    const std::string& noise = generator_->options().noiseSettings;
+    if (noise.find("nether") != std::string::npos) dimension_ = 1;
+    else if (noise.find("end") != std::string::npos) dimension_ = 2;
+    seaLevel_ = generator_->seaLevel();
+    minY_ = dimension_ == 0 ? kMinY : 0;  // (the Nether and the End start at y 0; the Overworld at -64)
     const BiomeRegistry& registry = generator_->biomes();
     looks_.resize(registry.size());
     for (std::size_t i = 0; i < registry.size(); ++i) {
@@ -79,10 +122,16 @@ LodSurface::LodSurface(std::shared_ptr<const OverworldGenerator> generator, std:
         if (name.rfind("minecraft:", 0) == 0) name.remove_prefix(10);
         Look& look = looks_[i];
         look.temperature = info.temperature;
-        // What the top of the ground is made of, from the biome's name (the surface rules choose it by the same families of biome).
-        // Only grass is tinted (by the biome); the other tops are drawn with their texture as it is.
         Rgb ground{255.0f, 255.0f, 255.0f};
-        if (has(name, "ocean") || has(name, "river")) {
+        if (dimension_ == 1) {  // the Nether's biomes, by the blocks the game's surface rules put on them
+            if (has(name, "crimson")) look.kind = Kind::CrimsonNylium;
+            else if (has(name, "warped")) look.kind = Kind::WarpedNylium;
+            else if (has(name, "soul_sand")) look.kind = Kind::SoulSand;
+            else if (has(name, "basalt")) look.kind = Kind::Basalt;
+            else look.kind = Kind::Netherrack;
+        } else if (dimension_ == 2) {  // the End: end stone everywhere
+            look.kind = Kind::EndStone;
+        } else if (has(name, "ocean") || has(name, "river")) {
             look.kind = Kind::Water;
         } else if (has(name, "desert") || has(name, "beach")) {
             look.kind = Kind::Sand;
@@ -116,8 +165,61 @@ LodSurface::LodSurface(std::shared_ptr<const OverworldGenerator> generator, std:
     }
 }
 
+int LodSurface::surfaceHeight(int x, int z) const {
+    // The Nether and the End have no aquifers to give a predicted height, so the ground is the top of the density below the Nether's roof (or the End's sky).
+    // A gallop from the middle of the terrain's range: a column of open void (most of the End) or open lava sea halving its way down takes a handful of
+    // probes instead of one per block from the top.
+    const worldgen::DensityFunction& density = generator_->router().finalDensity();
+    const int top = dimension_ == 1 ? 100 : 120;
+    const auto solid = [&](int y) { return density.compute(x, y, z) > 0.0f; };
+    const int start = 64;
+    if (solid(start)) {
+        int lastSolid = start, step = 1, firstAir = top + 1;
+        bool found = false;
+        while (!found) {
+            const int y = std::min(lastSolid + step, top + 1);
+            if (y > top) {
+                firstAir = top + 1;
+                found = true;
+            } else if (solid(y)) {
+                lastSolid = y;
+                step *= 2;
+            } else {
+                firstAir = y;
+                found = true;
+            }
+        }
+        while (firstAir - lastSolid > 1) {
+            const int mid = lastSolid + (firstAir - lastSolid) / 2;
+            if (solid(mid)) lastSolid = mid;
+            else firstAir = mid;
+        }
+        return std::min(lastSolid, top);
+    }
+    int lastAir = start, step = 1, firstSolid = 0;
+    bool found = false;
+    while (!found) {
+        const int y = lastAir - step;
+        if (y < minY_) return minY_;
+        if (solid(y)) {
+            firstSolid = y;
+            found = true;
+        } else {
+            lastAir = y;
+            step *= 2;
+        }
+    }
+    while (lastAir - firstSolid > 1) {
+        const int mid = firstSolid + (lastAir - firstSolid) / 2;
+        if (solid(mid)) firstSolid = mid;
+        else lastAir = mid;
+    }
+    return firstSolid;
+}
+
 LodColumn LodSurface::column(int x, int z, LodPredictor how) const {
     const auto height = [&](int cx, int cz) {
+        if (dimension_ != 0) return surfaceHeight(cx, cz);
         return how == LodPredictor::Density ? generator_->surfaceHeightQuickAt(cx, cz) : generator_->preliminarySurfaceAt(cx, cz);
     };
     const int top = height(x, z);
@@ -150,6 +252,41 @@ void LodSurface::BiomeCache::begin(std::size_t columns) {
         for (Entry& e : slots) e.stamp = 0;
         generation = 1;
     }
+    // The tree hash table: a tile's cells read the same candidate columns over and over (a crown reaches 2-4 blocks, and a
+    // whole tile's cells all ask about the columns in their reach). Four slots a painted column is enough for every
+    // candidate of the tile including the ring round it; the cap only keeps a very large test grid from growing it.
+    std::size_t treeWant = 1024;
+    while (treeWant < columns * 4 && treeWant < (1u << 16)) treeWant *= 2;
+    if (treeSlots.size() < treeWant) {
+        treeSlots.assign(treeWant, TreeEntry{});
+        treeGeneration = 0;
+    }
+    if (++treeGeneration == 0) {
+        for (TreeEntry& e : treeSlots) e.stamp = 0;
+        treeGeneration = 1;
+    }
+}
+
+std::uint64_t LodSurface::BiomeCache::treeHash(std::int64_t seed, int x, int z) {
+    if (treeSlots.empty()) return lodTreeHash(seed, x, z);
+    const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(z);
+    const std::uint64_t stored = key ^ 0x9E3779B97F4A7C15ull;
+    const auto mask = static_cast<std::uint64_t>(treeSlots.size() - 1);
+    const auto shift = 64 - std::countr_zero(treeSlots.size());
+    auto slot = static_cast<std::uint64_t>((stored * 0x9E3779B97F4A7C15ull) >> shift) & mask;
+    for (std::size_t probe = 0; probe < treeSlots.size(); ++probe) {
+        TreeEntry& e = treeSlots[slot];
+        if (e.stamp != treeGeneration) {
+            const std::uint64_t h = lodTreeHash(seed, x, z);
+            e.key = key;
+            e.hash = h;
+            e.stamp = treeGeneration;
+            return h;
+        }
+        if (e.key == key) return e.hash;
+        slot = (slot + 1) & mask;
+    }
+    return lodTreeHash(seed, x, z);
 }
 
 BiomeId LodSurface::BiomeCache::at(const OverworldGenerator& generator, int x, int y, int z, int stride) {
@@ -189,16 +326,42 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
     const BiomeId biome = biomes != nullptr ? biomes->at(*generator_, x, floor, z, biomeStride) : generator_->biomeAt(x, floor, z);
     const Look& look = looks_[biome < looks_.size() ? biome : 0];
 
-    if (floor < kSeaLevel) {  // under the sea: the top is the water, with a subtle depth gradient
+    if (dimension_ == 1) {  // the Nether: netherrack and its biomes, with the lava sea at y 32 in the hollows
+        out.floor = static_cast<std::int16_t>(floor);
+        if (floor < seaLevel_) {
+            out.water = true;
+            out.lava = true;
+            out.height = static_cast<std::int16_t>(seaLevel_);
+            out.ground = LodGround::Water;
+            out.r = 255;
+            out.g = 150;
+            out.b = 50;
+            return out;
+        }
+        out.height = static_cast<std::int16_t>(floor);
+        out.ground = look.kind;
+        out.r = out.g = out.b = 255;
+        return out;
+    }
+    if (dimension_ == 2) {  // the End: islands of end stone over the void (a column with no ground is empty)
+        out.floor = static_cast<std::int16_t>(floor);
+        out.height = static_cast<std::int16_t>(floor);
+        out.ground = LodGround::EndStone;
+        out.r = out.g = out.b = 255;
+        out.empty = floor <= minY_;
+        return out;
+    }
+
+    if (floor < seaLevel_) {  // under the sea: the top is the water, with a subtle depth gradient
         out.water = true;
-        out.height = kSeaLevel;
+        out.height = static_cast<std::int16_t>(seaLevel_);
         if (look.frozen) {  // an ice sheet on the sea
             out.ice = true;
             out.r = out.g = out.b = 255;
             return out;
         }
         // (Measured against the real sea in the same view, the opaque colour was about a quarter too bright: the real water lets the dark sea floor show through it. x 0.78.)
-        const float deep = 0.78f * (1.0f - 0.15f * std::clamp(static_cast<float>(kSeaLevel - floor) / 32.0f, 0.0f, 1.0f));
+        const float deep = 0.78f * (1.0f - 0.15f * std::clamp(static_cast<float>(seaLevel_ - floor) / 32.0f, 0.0f, 1.0f));
         out.r = byteOf(look.waterR * deep);
         out.g = byteOf(look.waterG * deep);
         out.b = byteOf(look.waterB * deep);
@@ -225,11 +388,32 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
         const LodTrees trees = look.kind != Kind::Water && biome < trees_.size() ? trees_[biome] : LodTrees{};
         if (trees.kind != 0 && out.height > kSeaLevel && look.kind != Kind::Sand && look.kind != Kind::Stone && look.kind != Kind::Terracotta && out.ground != Kind::Stone) {
             const double density = static_cast<double>(trees.perChunk) / 256.0 * 1.7;  // (the same density, and the same rule of beating, as the decoration)
-            const bool fine = cell <= 8;  // (a cell wider than a crown is a share of a forest, not a column of one)
+            // Every cell round a tree asks about the same few candidate columns (its crown and their neighbours): keep each candidate's hash for the tile.
+            const auto hashAt = [&](int hx, int hz) { return biomes != nullptr && cell <= 2 ? biomes->treeHash(seed_, hx, hz) : lodTreeHash(seed_, hx, hz); };
+            const auto unbeaten = [&](int ux, int uz, double u) {
+                for (int dz = -2; dz <= 2; ++dz) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        if ((dx != 0 || dz != 0) && lodTreeUnit(hashAt(ux + dx, uz + dz)) < u) return false;
+                    }
+                }
+                return true;
+            };
+            const bool fine = cell <= 2;  // (a cell wider than a crown is a share of a forest, not a column of one)
             int reach = 0;
             for (std::uint8_t kind : trees.kinds) reach = std::max(reach, kind == 0 ? 0 : lodTreeCrownRadius(kind));
             int bestTop = -1;
             std::uint8_t bestKind = trees.kind;
+            if (cell > 2) {
+                // A cell wider than a crown is a share of a forest, not a column of one: one seeded draw for the share of the ground its canopy covers (the near columns
+                // below are the exact crowns; this is the far LOD's scatter, the same density and kinds).
+                const std::uint64_t h = hashAt(x, z);
+                if (lodTreeUnit(h) < static_cast<double>(lodTreeCoverage(trees.perChunk))) {
+                    const std::uint8_t kind = lodTreeKind(h, trees.kinds);
+                    const std::uint8_t use = kind == kLodTreeNone ? static_cast<std::uint8_t>(trees.kind) : kind;
+                    bestKind = use;
+                    bestTop = floor + lodTreeTop(use, h);
+                }
+            } else {
             for (int tz = z - reach; tz <= z + reach; ++tz) {
                 for (int tx = x - reach; tx <= x + reach; ++tx) {
                     double u = 0.0;
@@ -237,9 +421,10 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                     if (fine) {
                         // (the density first: it turns down about nine candidates in ten with the one hash the candidate needs
                         // anyway, before the 24 hashes of its neighbourhood are spent)
-                        u = lodTreeChance(seed_, tx, tz, h);
+                        h = hashAt(tx, tz);
+                        u = lodTreeUnit(h);
                         if (u >= density) continue;
-                        if (!lodTreeUnbeaten(seed_, tx, tz, u)) continue;
+                        if (!unbeaten(tx, tz, u)) continue;
                         const std::uint8_t kind = lodTreeKind(h, trees.kinds);
                         if (kind == kLodTreeNone || std::abs(tx - x) > lodTreeCrownRadius(kind) || std::abs(tz - z) > lodTreeCrownRadius(kind)) continue;
                         LodCrownColumn crown[64];
@@ -262,7 +447,8 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                     // A far cell is wider than a crown, and only every eighth of its rows reads a column: the trees of the place come to the share of the ground they cover
                     // with leaves (a canopy the size of the near cells' crowns). A column that falls in it is leaves, of the kind its hash gives, at a height of the tree's own:
                     // the forest's edge, its shape and its density stay instead of a thin scatter of single trees.
-                    u = lodTreeChance(seed_, tx, tz, h);
+                    h = hashAt(tx, tz);
+                    u = lodTreeUnit(h);
                     if (u >= static_cast<double>(lodTreeCoverage(trees.perChunk))) continue;
                     const std::uint8_t kind = lodTreeKind(h, trees.kinds);
                     const std::uint8_t use = kind == kLodTreeNone ? static_cast<std::uint8_t>(trees.kind) : kind;
@@ -272,6 +458,7 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                         bestKind = use;
                     }
                 }
+            }
             }
             if (bestTop > 0) {
                 // The leaf texture is multiplied by the foliage tint of the biome (oak, acacia, jungle, dark oak); birch and spruce leaves have a colour of their own, cherry leaves none.
@@ -428,6 +615,7 @@ struct LodSurface::Workspace {
     std::vector<float> along;             // how far along that pair the column is
     std::vector<std::uint8_t> isNode;     // a side's flags: is this index one of the sparse grid's nodes
     std::vector<float> smooth;            // the interpolation of the node heights, at every column (Direct)
+    std::vector<float> blendA, blendB, blendOut;  // one row's two interpolated values and their blend (the AVX2 kernel's input and output)
     std::vector<std::vector<float>> rows; // the heights of each node row, made once
     std::vector<std::uint8_t> rowMade;
     BiomeCache biomes;
@@ -511,7 +699,8 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
                 ws.rowMade[static_cast<std::size_t>(b)] = 1;
                 for (int a = 0; a < n; ++a) {
                     row[static_cast<std::size_t>(a)] = static_cast<float>(
-                        generator_->surfaceHeightQuickAt(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)])));
+                        dimension_ != 0 ? surfaceHeight(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)]))
+                                        : generator_->surfaceHeightQuickAt(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)])));
                 }
             }
             return row;
@@ -549,7 +738,8 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
                 ws.rowMade[static_cast<std::size_t>(b)] = 1;
                 for (int a = 0; a < n; ++a) {
                     row[static_cast<std::size_t>(a)] = static_cast<float>(
-                        generator_->preliminarySurfaceAt(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)])));
+                        dimension_ != 0 ? surfaceHeight(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)]))
+                                        : generator_->preliminarySurfaceAt(xOf(nodes[static_cast<std::size_t>(a)]), zOf(nodes[static_cast<std::size_t>(b)])));
                 }
             }
             return row;
@@ -568,8 +758,40 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
             }
         }
     } else {
-        for (int gj = g0; gj <= g1; ++gj) {
-            for (int gi = 0; gi < side; ++gi) floors[at(gi, gj)] = generator_->preliminarySurfaceAt(xOf(gi), zOf(gj));
+        if (mode == LodMode::Residual && dimension_ != 0) {
+            // (the Nether and the End read the real ground directly at the residual nodes below: there is no preliminary surface to add them to)
+            floors.assign(count, 0);
+        } else if (mode == LodMode::Residual && cell >= 16) {
+            // A far cell's preliminary surface is smooth: read it every fourth column and interpolate between (the correction below is still read every node).
+            buildNodes(4);
+            const int n = static_cast<int>(nodes.size());
+            for (int b = 0; b < n; ++b) {
+                std::vector<float>& row = ws.rows[static_cast<std::size_t>(b)];
+                for (int a = 0; a < n; ++a) {
+                    const int x = xOf(nodes[static_cast<std::size_t>(a)]), z = zOf(nodes[static_cast<std::size_t>(b)]);
+                    row[static_cast<std::size_t>(a)] = static_cast<float>(generator_->preliminarySurfaceAt(x, z));
+                }
+            }
+            for (int gj = g0; gj <= g1; ++gj) {
+                const int sj = ws.segment[static_cast<std::size_t>(gj)];
+                const float fj = ws.along[static_cast<std::size_t>(gj)];
+                const std::vector<float>& lowRow = ws.rows[static_cast<std::size_t>(sj)];
+                const std::vector<float>& highRow = ws.rows[static_cast<std::size_t>(sj + 1)];
+                for (int gi = 0; gi < side; ++gi) {
+                    const int si = ws.segment[static_cast<std::size_t>(gi)];
+                    const float fi = ws.along[static_cast<std::size_t>(gi)];
+                    const float low = lowRow[static_cast<std::size_t>(si)] * (1.0f - fi) + lowRow[static_cast<std::size_t>(si + 1)] * fi;
+                    const float high = highRow[static_cast<std::size_t>(si)] * (1.0f - fi) + highRow[static_cast<std::size_t>(si + 1)] * fi;
+                    floors[at(gi, gj)] = static_cast<int>(std::lround(low * (1.0f - fj) + high * fj));
+                }
+            }
+        } else {
+            for (int gj = g0; gj <= g1; ++gj) {
+                for (int gi = 0; gi < side; ++gi) {
+                    const int x = xOf(gi), z = zOf(gj);
+                    floors[at(gi, gj)] = dimension_ != 0 ? surfaceHeight(x, z) : generator_->preliminarySurfaceAt(x, z);
+                }
+            }
         }
     }
     const int nodeStride = cell <= 8 ? 8 : 16;  // (a far cell is wide: every sixteenth column is plenty of correction for it)
@@ -587,11 +809,16 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
                 for (int a = 0; a < n; ++a) {
                     const int gi = nodes[static_cast<std::size_t>(a)], gj = nodes[static_cast<std::size_t>(b)];
                     // (the node's preliminary surface is already in `floors`: asking for it again was one more evaluation of the climate per node)
-                    row[static_cast<std::size_t>(a)] = static_cast<float>(generator_->surfaceHeightQuickAt(xOf(gi), zOf(gj)) - floors[at(gi, gj)]);
+                    const int x = xOf(gi), z = zOf(gj);
+                    const int height = dimension_ != 0 ? surfaceHeight(x, z) : generator_->surfaceHeightNear(x, z, floors[at(gi, gj)]);
+                    row[static_cast<std::size_t>(a)] = static_cast<float>(height - floors[at(gi, gj)]);
                 }
             }
             return row;
         };
+        ws.blendA.resize(static_cast<std::size_t>(side));
+        ws.blendB.resize(static_cast<std::size_t>(side));
+        ws.blendOut.resize(static_cast<std::size_t>(side));
         for (int gj = g0; gj <= g1; ++gj) {
             const int sj = ws.segment[static_cast<std::size_t>(gj)];
             const float fj = ws.along[static_cast<std::size_t>(gj)];
@@ -600,10 +827,17 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
             for (int gi = 0; gi < side; ++gi) {
                 const int si = ws.segment[static_cast<std::size_t>(gi)];
                 const float fi = ws.along[static_cast<std::size_t>(gi)];
-                const float low = lowRow[static_cast<std::size_t>(si)] * (1.0f - fi) + lowRow[static_cast<std::size_t>(si + 1)] * fi;
-                const float high = highRow[static_cast<std::size_t>(si)] * (1.0f - fi) + highRow[static_cast<std::size_t>(si + 1)] * fi;
-                floors[at(gi, gj)] += static_cast<int>(std::lround(low * (1.0f - fj) + high * fj));
+                ws.blendA[static_cast<std::size_t>(gi)] = lowRow[static_cast<std::size_t>(si)] * (1.0f - fi) + lowRow[static_cast<std::size_t>(si + 1)] * fi;
+                ws.blendB[static_cast<std::size_t>(gi)] = highRow[static_cast<std::size_t>(si)] * (1.0f - fi) + highRow[static_cast<std::size_t>(si + 1)] * fi;
             }
+#if defined(__x86_64__) || defined(__i386__)
+            if (lodHasAvx2()) lodBlendRowAvx2(side, ws.blendA.data(), ws.blendB.data(), fj, 1.0f - fj, ws.blendOut.data());
+            else
+#endif
+            {
+                for (int gi = 0; gi < side; ++gi) ws.blendOut[static_cast<std::size_t>(gi)] = ws.blendA[static_cast<std::size_t>(gi)] * (1.0f - fj) + ws.blendB[static_cast<std::size_t>(gi)] * fj;
+            }
+            for (int gi = 0; gi < side; ++gi) floors[at(gi, gj)] += static_cast<int>(std::lround(ws.blendOut[static_cast<std::size_t>(gi)]));
         }
     }
     // Near the chunks the biome is needed for almost every block; further out the same biome covers a

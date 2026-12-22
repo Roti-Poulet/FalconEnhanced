@@ -33,7 +33,7 @@ struct LodTrees {
 };
 
 // What the top of the ground is made of, which says what lies under it: the side of a cliff shows the grass, then the dirt, then the stone (render/lod_renderer.cpp).
-enum class LodGround : std::uint8_t { Grass, Sand, Terracotta, Snow, Stone, Mycelium, Gravel, Water };
+enum class LodGround : std::uint8_t { Grass, Sand, Terracotta, Snow, Stone, Mycelium, Gravel, Water, Netherrack, SoulSand, Basalt, CrimsonNylium, WarpedNylium, EndStone };
 
 // The game's colour maps (the grass and the foliage picture of the resource pack), asked by temperature and downfall for 0xRRGGBB; empty: the corners of the maps, interpolated.
 struct LodColourMaps {
@@ -68,6 +68,7 @@ struct LodColumn {
     // instead of the flat sea level, and that `shade` is the column's real light.
     bool real = false;
     bool lava = false;  // a real fluid that is lava: the orange picture, not the sea's
+    bool empty = false; // no ground at all (the End's void between its islands): no top and no wall is drawn for this column
     std::uint16_t topBlock = 0;
     std::uint16_t topLayer = 0;
     std::uint16_t sideLayer = 0;
@@ -143,14 +144,25 @@ private:
         };
         std::vector<Entry> slots;
         std::uint32_t generation = 0;
+        // The tree hash of each column a tile's forest test reads: the same few columns are asked about by every cell within a crown's reach, so a tile keeps them per call.
+        struct TreeEntry {
+            std::uint64_t key = 0;
+            std::uint64_t hash = 0;
+            std::uint32_t stamp = 0;
+        };
+        std::vector<TreeEntry> treeSlots;
+        std::uint32_t treeGeneration = 0;
         // A new call painting `columns` columns: a stamp per slot, so nothing is cleared, and the table is grown when
         // the columns outnumber it (a test grid of 44 000 columns has more than one place a slot).
         void begin(std::size_t columns);
         [[nodiscard]] BiomeId at(const OverworldGenerator& generator, int x, int y, int z, int stride);
+        [[nodiscard]] std::uint64_t treeHash(std::int64_t seed, int x, int z);
     };
     // The colour and the sea of a column whose ground is at `floor`; `varied`: trees and shades.
     // `cell`: how wide the column is drawn (a cell of a far LOD is wider than a tree, and only some of its columns read: see the trees below).
     [[nodiscard]] LodColumn paint(int x, int z, int floor, bool varied, int cell = 1, BiomeCache* biomes = nullptr, int biomeStride = 1) const;
+    // The ground's top at a column of the Nether or the End (there is no aquifer surface to stand in for it): scanned down from below the Nether's roof (or the End's sky).
+    [[nodiscard]] int surfaceHeight(int x, int z) const;
     // Per-thread scratch for one tile: the heights, the node rows, the interpolation tables and the biome cache, kept
     // and reused so that a tile allocates nothing (a worker makes thousands of tiles, each of which used to build and
     // throw away a handful of vectors and a hash map, the allocator lock included).
@@ -160,6 +172,9 @@ private:
     // neighbours stand higher; a cell that is the highest of its neighbours is open to the sky. 255 is fully lit, as the game counts 0..3 of occlusion over four corners.
     [[nodiscard]] static std::uint8_t shadeOf(int top, int north, int south, int west, int east);
     std::shared_ptr<const OverworldGenerator> generator_;
+    int dimension_ = 0;   // 0 Overworld, 1 Nether, 2 End (from the generator's noise settings)
+    int seaLevel_ = 63;
+    int minY_ = 0;
     std::vector<Look> looks_;  // by biome id
     std::vector<LodTrees> trees_;
     std::int64_t seed_ = 0;

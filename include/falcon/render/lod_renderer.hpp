@@ -79,6 +79,9 @@ struct LodStats {
 struct LodTextures {
     std::uint16_t grassTop = 0, grassSide = 0, dirt = 0, stone = 0, deepslate = 0, sand = 0, sandstone = 0, snow = 0, snowSide = 0, terracotta = 0, mycelium = 0, myceliumSide = 0,
                   gravel = 0, water = 0, ice = 0, lava = 0, log = 0;
+    // The Nether's and the End's predicted ground (the real columns carry their own pictures).
+    std::uint16_t netherrack = 0, soulSand = 0, basalt = 0, basaltSide = 0, blackstone = 0, crimsonNylium = 0, crimsonNyliumSide = 0, warpedNylium = 0, warpedNyliumSide = 0,
+                  endStone = 0;
     std::array<std::uint16_t, 8> leaves{};  // by LodTrees::kind (0 is not used)
     bool operator==(const LodTextures&) const = default;
 };
@@ -275,6 +278,7 @@ private:
     bool allocate(std::uint32_t count, int& buffer, std::uint32_t& first);
     void release(int buffer, std::uint32_t first, std::uint32_t count);
 
+    int dimension_ = 0;  // 0 Overworld, 1 Nether, 2 End: which ground the predicted columns are drawn as
     std::shared_ptr<const worldgen::LodSurface> surface_;
     PriorityPool& pool_;
     std::shared_ptr<Shared> shared_;

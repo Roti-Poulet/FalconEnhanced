@@ -1243,8 +1243,10 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
 }
 
 void WorldRenderer::setLodStore(const std::filesystem::path& worldDirectory) {
+    lodRoot_ = worldDirectory;
     std::string error;
-    if (!lodStore_.open(worldDirectory, lodStore_.writable(), error)) {
+    lodStore_.close();
+    if (!lodStore_.open(worldDirectory, lodWritable_, error)) {
         falcon::log::line("lod store: %s\n", error.c_str());
         return;
     }
@@ -1252,6 +1254,7 @@ void WorldRenderer::setLodStore(const std::filesystem::path& worldDirectory) {
 }
 
 void WorldRenderer::setLodStoreWritable(bool writable) {
+    lodWritable_ = writable;
     lodStore_.setWritable(writable && lodStore_.readable());
 }
 
@@ -1693,14 +1696,18 @@ void WorldRenderer::enterDimension(DimensionWorld world) {
     edits_ = std::move(world.edits);
     skylight_ = world.skylight;
     lodsAllowed_ = world.lods;
+    dimension_ = world.dimension;
     realSummaries_.clear();
     realDirty_.clear();
     lodRealWanted_ = false;
-    if (lod_) lod_->clearRealChunks();
-    if (!lodsAllowed_) {
-        lod_.reset();
-        lodSettings_.enabled = false;
+    lod_.reset();  // (another dimension's generator, ground and LOD store: the tiles are made again)
+    if (!lodRoot_.empty() && lodsAllowed_) {
+        lodStore_.close();
+        const std::filesystem::path dir = lodRoot_ / (dimension_ == 1 ? "nether" : dimension_ == 2 ? "end" : "");
+        std::string lodError;
+        if (!lodStore_.open(dir, lodWritable_, lodError)) falcon::log::line("lod store: %s\n", lodError.c_str());
     }
+    if (!lodsAllowed_) lodSettings_.enabled = false;
     lastChunkX_ = 1 << 30;  // (the next update() loads round the player again)
     lastChunkZ_ = 1 << 30;
 }

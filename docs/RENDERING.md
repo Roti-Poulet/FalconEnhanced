@@ -130,6 +130,14 @@ Medium or Full Detail). The three are saved as lodsEnabled, lodChunkRadius and l
   (more than 8 blocks wide) is wider than a crown: it is leaves where its own place falls inside the share of ground the trees cover (`lodTreeCoverage`), so the canopy's edge, its
   clearings and its density stay at a distance without a walk over forty crown columns a cell. `falcon_worldgen_chunk_tests` holds the two together: every leaf column of 9 decorated
   chunks (1879) is under a crown the LODs draw, and 98% of the LODs' crown centres stand on the decoration's leaves.
+* **The Nether and the End.** `LodSurface` reads the dimension's own noise router (`final_density`) instead of the Overworld's aquifers: the Nether's ground is netherrack, soul sand,
+  basalt and the crimson/warped nylium with the lava sea at y 32, and the End's is end stone over the void (an empty column of the End draws nothing, and its wall only follows the edge
+  down 8 blocks). A Nether or End column's height is a gallop from y 64 in the density (a handful of probes for open void or lava, instead of one per block from the top). The LOD
+  renderer keeps its own LOD store per dimension (`lod`, `nether/lod`, `end/lod`), and the Residual correction is blended a row at a time with an AVX2 native assembly kernel
+  (`lodBlendRowAvx2`, selected at run time, scalar fallback on machines without AVX2), the same two multiplies and add as the scalar path so heights are bit-identical. The coarse
+  far cells use one seeded tree hash per cell (`cell > 2`) and the fine cells a per-tile tree hash cache; the exact-height nodes are spaced on the cell width (8/16 columns). On the
+  12-thread dev machine, `--lod-bench 16` at Low detail (detail 0, 56 tiles, 68 600 columns) is about 0.12 s Overworld, 0.03 s Nether and 0.09 s End on 12 threads (0.36 / 0.08 /
+  0.13 s on one thread).
 * **No cracks.** Quads of different sizes meet along T-junctions, and the rounding of their edges left pinholes through which the sky showed. Every vertex says which corner of its quad it is (Vertex::face, from bit 3) and the vertex shader grows the quad by a sub-pixel margin (`min(0.04, 0.005 + 0.00002 * dist)`) in its own plane without distorting mountain silhouettes.
 * **Ambient occlusion & cliff shading.** The vertex shader darkens the base of cliff walls (corners 0 and 3) by an ambient occlusion factor (0.82), producing smooth vertical shading and depth in mountain valleys like Distant Horizons. The tops take their shade from the ground round them (LodSurface::shadeOf, gentle: a cell in a pit or at the foot of a wall is a little darker than one on a ridge), because a light from one fixed direction
   neither follows the time of day nor the brightness option; a fixed-sun slope light painted the fine cells next to the chunks with dark speckles.

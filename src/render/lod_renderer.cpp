@@ -196,6 +196,12 @@ std::uint16_t topLayer(const worldgen::LodColumn& c, const LodTextures& t) {
         case LodGround::Stone: return t.stone;
         case LodGround::Mycelium: return t.mycelium;
         case LodGround::Gravel: return t.gravel;
+        case LodGround::Netherrack: return t.netherrack;
+        case LodGround::SoulSand: return t.soulSand;
+        case LodGround::Basalt: return t.basalt;
+        case LodGround::CrimsonNylium: return t.crimsonNylium;
+        case LodGround::WarpedNylium: return t.warpedNylium;
+        case LodGround::EndStone: return t.endStone;
         case LodGround::Water: return t.sand;
     }
     return t.stone;
@@ -266,6 +272,12 @@ int wallBands(const worldgen::LodColumn& c, int low, int high, const LodTextures
         case LodGround::Snow: strip = c.bareSnow ? t.snow : t.snowSide, layers[0] = {3, c.bareSnow ? t.snow : t.dirt}, layerCount = 1; break;
         case LodGround::Gravel: strip = t.gravel, layers[0] = {4, t.gravel}, layerCount = 1; break;
         case LodGround::Stone: strip = t.stone; break;  // bare rock: stone all the way
+        case LodGround::Netherrack: strip = t.netherrack; break;
+        case LodGround::SoulSand: strip = t.soulSand, layers[0] = {3, t.netherrack}, layerCount = 1; break;
+        case LodGround::Basalt: strip = t.basaltSide, layers[0] = {4, t.blackstone}, layerCount = 1; break;
+        case LodGround::CrimsonNylium: strip = t.crimsonNyliumSide, layers[0] = {3, t.netherrack}, layerCount = 1; break;
+        case LodGround::WarpedNylium: strip = t.warpedNyliumSide, layers[0] = {3, t.netherrack}, layerCount = 1; break;
+        case LodGround::EndStone: strip = t.endStone; break;
         case LodGround::Water: strip = t.sand; break;
     }
     // A real column shows the side picture of the block that is really there (a grass block's side, not its top).
@@ -308,6 +320,7 @@ void blendHybridGrid(worldgen::LodGrid& grid) {
     for (int j = kLow; j <= kHigh; ++j) {
         for (int i = kLow; i <= kHigh; ++i) {
             worldgen::LodColumn& c = grid.at(i, j);
+            if (c.empty) continue;
             int nearestReal = 1 << 30, nearestPredicted = 1 << 30;
             int realHeight = 0, predictedHeight = 0;
             for (int dz = -kBlend; dz <= kBlend; ++dz) {
@@ -315,6 +328,7 @@ void blendHybridGrid(worldgen::LodGrid& grid) {
                     const int ni = i + dx, nj = j + dz;
                     if (ni < kLow || ni > kHigh || nj < kLow || nj > kHigh) continue;
                     const worldgen::LodColumn& n = grid.at(ni, nj);
+                    if (n.empty) continue;
                     const int d = dx * dx + dz * dz;
                     if (n.real) {
                         if (d < nearestReal) nearestReal = d, realHeight = n.height;
@@ -337,7 +351,7 @@ void blendHybridGrid(worldgen::LodGrid& grid) {
     }
 }
 
-LodTextures resolveTextures(const BlockModels& models) {
+LodTextures resolveTextures(const BlockModels& models, int dimension) {
     const auto layer = [&](const char* name) { return models.layerFor(std::string("minecraft:block/") + name); };
     LodTextures t;
     t.grassTop = layer("grass_block_top");
@@ -358,6 +372,18 @@ LodTextures resolveTextures(const BlockModels& models) {
     t.lava = layer("lava_still");
     t.log = layer("oak_log");
     t.leaves = {layer("oak_leaves"), layer("oak_leaves"), layer("birch_leaves"), layer("spruce_leaves"), layer("acacia_leaves"), layer("jungle_leaves"), layer("cherry_leaves"), layer("dark_oak_leaves")};
+    t.netherrack = layer("netherrack");
+    t.soulSand = layer("soul_sand");
+    t.basalt = layer("basalt_top");
+    t.basaltSide = layer("basalt_side");
+    t.blackstone = layer("blackstone");
+    t.crimsonNylium = layer("crimson_nylium");
+    t.crimsonNyliumSide = layer("crimson_nylium_side");
+    t.warpedNylium = layer("warped_nylium");
+    t.warpedNyliumSide = layer("warped_nylium_side");
+    t.endStone = layer("end_stone");
+    if (dimension == 1) t.stone = t.deepslate = t.netherrack;  // (what lies below the sampled depth in the Nether)
+    else if (dimension == 2) t.stone = t.deepslate = t.endStone;
     return t;
 }
 
@@ -381,7 +407,7 @@ worldgen::LodMode LodRenderer::modeFor(double distance, int level) const {
     // interpolated kind), so it is only spent where a cell is so small that a block of error would show: the
     // tiles of the first few levels. Further out the cells are several blocks across and the corrected
     // surface is the same picture for a quarter of the cost.
-    if (distance <= hotBlocks_ && cellOf(level) <= 2) return worldgen::LodMode::Direct;
+    if (dimension_ == 0 && distance <= hotBlocks_ && cellOf(level) <= 2) return worldgen::LodMode::Direct;
     // The middle and the far end both read the real height on a sparse grid and spread the difference: the preliminary surface alone (no correction) smooths a mountain
     // into a ridge of mush, which is what "the far terrain looks wrong" was. (The far end reads a node every sixteenth cell, so it stays cheap.)
     return worldgen::LodMode::Residual;
@@ -394,13 +420,17 @@ std::pair<float, float> LodRenderer::fogRange(int radiusChunks, int nearChunks) 
 }
 
 LodRenderer::LodRenderer(std::shared_ptr<const worldgen::OverworldGenerator> generator, std::vector<worldgen::LodTrees> trees, std::int64_t seed, PriorityPool& pool, BlockModels& models)
-    : surface_(std::make_shared<const worldgen::LodSurface>(
+    : dimension_([&generator] {
+          const std::string& n = generator->options().noiseSettings;
+          return n.find("nether") != std::string::npos ? 1 : n.find("end") != std::string::npos ? 2 : 0;
+      }()),
+      surface_(std::make_shared<const worldgen::LodSurface>(
           std::move(generator), std::move(trees),
           worldgen::LodColourMaps{[&models](float t, float d) { return models.grassColor(t, d); }, [&models](float t, float d) { return models.foliageColor(t, d); }}, seed)),
       pool_(pool),
       shared_(std::make_shared<Shared>()),
       models_(models),
-      textures_(resolveTextures(models)),
+      textures_(resolveTextures(models, dimension_)),
       program_("lod", kVertexShader, kFragmentShader) {
     // The default settings (Medium) must set the finest cell here too: setSettings() only replaces detail_ when the
     // requested detail *changes*, and its default is already Medium, so without this detail_ stayed at its {2, ...}
@@ -542,6 +572,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
         // A predicted sea is the flat sea level; a real one is the water surface the chunk actually has.
         return static_cast<int>(c.water && !c.real ? kSea : c.height);
     };
+    const auto isEmpty = [&](int i, int j) { return grid.at(i, j).empty; };
     const auto colourOf = [&](int i, int j) {
         const worldgen::LodColumn& c = grid.at(i, j);
         return (static_cast<std::uint32_t>(c.r) << 16) | (static_cast<std::uint32_t>(c.g) << 8) | c.b;
@@ -612,13 +643,17 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
     // The tops: along each row, runs of the same height, picture and tint.
     for (int j = 0; j < kCells; ++j) {
         for (int i = 0; i < kCells;) {
+            if (isEmpty(i, j)) {
+                ++i;
+                continue;
+            }
             const int h = top(i, j);
             const std::uint32_t colour = colourOf(i, j);
             const std::uint16_t layer = topLayer(grid.at(i, j), textures);
             // The chunks' smooth lighting: a cell the ground round it rises above is in the shade, a cell on top of its neighbours is open to the sky (lightOf above).
             const std::uint8_t lightByte = lightOf(i, j);
             int e = i + 1;
-            while (e < kCells && top(e, j) == h && colourOf(e, j) == colour && topLayer(grid.at(e, j), textures) == layer && lightOf(e, j) == lightByte) ++e;
+            while (e < kCells && !isEmpty(e, j) && top(e, j) == h && colourOf(e, j) == colour && topLayer(grid.at(e, j), textures) == layer && lightOf(e, j) == lightByte) ++e;
             const Colour baseColour{grid.at(i, j).r, grid.at(i, j).g, grid.at(i, j).b};
             const auto c = shaded(baseColour, static_cast<float>(lightByte) / 255.0f);
             const Colour paint = debugSource ? (grid.at(i, j).real ? realColour : predictedColour) : c;
@@ -637,9 +672,14 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
     };
     const auto wallOf = [&](int facing, int i, int j) -> Wall {
         static constexpr int kDi[4] = {-1, 1, 0, 0}, kDj[4] = {0, 0, -1, 1};
+        if (isEmpty(i, j)) return {false, 0, 0};
         const int h = top(i, j);
-        const int neighbour = top(i + kDi[facing], j + kDj[facing]);
+        const int ni = i + kDi[facing], nj = j + kDj[facing];
         const bool onEdge = (facing == 0 && i == 0) || (facing == 1 && i == kCells - 1) || (facing == 2 && j == 0) || (facing == 3 && j == kCells - 1);
+        if (isEmpty(ni, nj)) {  // (the End's void: an island's edge shows a short face, and the tile's edge a skirt)
+            return {true, std::max(h - (onEdge ? skirt : 8), -64), h};
+        }
+        const int neighbour = top(ni, nj);
         if (onEdge) return {true, std::min(neighbour, h) - skirt, h};
         return {neighbour < h, neighbour, h};
     };

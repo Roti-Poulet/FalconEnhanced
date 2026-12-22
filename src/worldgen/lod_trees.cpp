@@ -42,9 +42,13 @@ bool lodTreeCandidate(std::int64_t seed, int x, int z, double& u, std::uint64_t&
     return lodTreeUnbeaten(seed, x, z, u);
 }
 
+std::uint64_t lodTreeHash(std::int64_t seed, int x, int z) { return columnHash(seed, x, z, 0x33); }
+
+double lodTreeUnit(std::uint64_t h) { return unit(h); }
+
 double lodTreeChance(std::int64_t seed, int x, int z, std::uint64_t& h) {
-    h = columnHash(seed, x, z, 0x33);
-    return unit(h);
+    h = lodTreeHash(seed, x, z);
+    return lodTreeUnit(h);
 }
 
 float lodTreeCoverage(float perChunk) { return std::min(0.92f, perChunk * 21.0f / 256.0f); }
