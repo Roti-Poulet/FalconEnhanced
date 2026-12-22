@@ -6,6 +6,7 @@ layout(location = 2) in vec2 vUv;
 layout(location = 3) flat in float vLayer;
 layout(location = 4) flat in float vFlat;
 layout(location = 5) in vec2 vXZ;
+layout(location = 6) in vec3 vPos;
 layout(std140, set = 0, binding = 0) uniform Block {
     mat4 uViewProj;
     vec3 uOffset;
@@ -34,16 +35,9 @@ void main() {
         }
     }
     if (underChunks && vFlat < 0.5) discard;
-    vec4 t = texture(uTex, vec3(vUv, vLayer), mix(-1.0, 8.0, vFlat));
+    vec4 t = texture(uTex, vec3(vUv, vLayer), mix(-0.5, 3.0, vFlat));
+    if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes
     vec3 rgb = t.rgb;
-    if (t.a < 0.25) rgb *= 0.45;
-    // The grain of the ground, cell by cell (see the GLSL original).
-    {
-        vec2 cell = floor(vXZ / max(1.0, u.uCell));
-        float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
-        float h2 = fract(sin(dot(cell + vec2(3.1, 7.7), vec2(39.3468, 11.135))) * 24634.6345);
-        rgb *= 1.0 + (h - 0.5) * 0.14 + (h2 - 0.5) * 0.07;
-    }
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;
     float d = max(0.0, vDist - u.uFogRange.x);
     float span = max(1.0, u.uFogRange.y - u.uFogRange.x);
@@ -52,10 +46,20 @@ void main() {
     float fog = farOnly * farOnly;
     float env = clamp((vDist - u.uEnvFog.x) / max(1.0, u.uEnvFog.y - u.uEnvFog.x), 0.0, 1.0);
     fog = max(fog, env);
-    vec3 col = rgb * vColor;
-    if (t.a < 0.85 && t.a > 0.25) {
+    vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+    vec3 viewDir = normalize(-vPos);
+    if (dot(n, viewDir) < 0.0) n = -n;
+    vec3 sunDir = normalize(vec3(0.35, 0.85, 0.40));
+    float relief = 0.82 + 0.18 * clamp(dot(n, sunDir), 0.0, 1.0);
+    vec3 col = rgb * vColor * relief;
+    vec3 halfDir = normalize(sunDir + viewDir);
+    if (vFlat > 0.5) {
         float fresnel = pow(clamp(vDist / max(100.0, u.uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
+        fresnel = mix(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = mix(col, u.uFogColor, fresnel);
+        col += vec3(0.12) * pow(max(dot(n, halfDir), 0.0), 48.0);
+    } else {
+        col += vec3(0.035) * pow(max(dot(n, halfDir), 0.0), 32.0);
     }
     vec3 lit = col * light;
     if (underChunks) lit = vec3(0.065);

@@ -19,6 +19,7 @@ layout(location = 2) out vec2 vUv;
 layout(location = 3) flat out float vLayer;
 layout(location = 4) flat out float vFlat;
 layout(location = 5) out vec2 vXZ;
+layout(location = 6) out vec3 vPos;
 void main() {
     vec3 block = vec3(aPos.x * u.uCell, aPos.y, aPos.z * u.uCell);
     vec3 p = block + u.uOffset;
@@ -41,6 +42,7 @@ void main() {
     float ao = (face != 0 && (corner == 0 || corner == 3)) ? 0.82 : 1.0;
     vColor = aColor.rgb * ao;
     vDist = dist;
+    vPos = p;
     vUv = face == 0 ? block.xz : (face < 3 ? vec2(block.x, -block.y) : vec2(block.z, -block.y));
     vLayer = aPos.w;
 }

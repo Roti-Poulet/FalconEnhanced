@@ -169,6 +169,7 @@ public:
         std::uint16_t layer;
         std::uint8_t r, g, b, face;
     };
+    static_assert(sizeof(Vertex) == 12, "the LOD GPU vertex format is 12 bytes");
     static constexpr std::uint8_t kFaceTop = 0, kFaceNorth = 1, kFaceSouth = 2, kFaceWest = 3, kFaceEast = 4;
     static constexpr int kFaceMask = 7, kCornerShift = 3, kCornerMask = 3;
     static constexpr std::uint8_t kFlatPictureBit = 32;
@@ -316,6 +317,7 @@ private:
     std::uint64_t storeVersion_ = 0;
     void invalidateLists();
     void invalidateDraws();
+    std::unordered_set<TileKey, TileKeyHash> splitWas_, splitNow_;  // hysteresis: a parent that was split stays split a little longer
     std::vector<Wanted> wanted_;  // the leaves of the quadtree this frame
     // The store entries of `wanted_`, resolved once (nullptr: wanted but not there). Kept while the wanted set and the
     // store are unchanged, so a still camera needs no hash lookups at all. (`loopComplete_`: every wanted tile was

@@ -199,8 +199,8 @@ void testCanopyStandsOnTheGround() {
         return c;
     });
     float lo = 0, hi = 0;
-    const auto bands = wallBandsAtMiddle(LodRenderer::buildColumns(grid, 8, textures(), lo, hi));
-    // The crown's side is its leaves over the tree's trunk (a picture of wood under the leaves, so that the tree of a forest's edge is a tree and not a leafy pillar).
+    const auto bands = wallBandsAtMiddle(LodRenderer::buildColumns(grid, 2, textures(), lo, hi));
+    // The crown's side is its leaves over the tree's trunk near the loaded chunks (a picture of wood under the leaves, so that the tree of a forest's edge is a tree and not a leafy pillar).
     CHECK(bands.size() == 5);
     if (bands.size() == 5) {
         CHECK(bands[0].high == 80 && bands[0].low == 76 && bands[0].layer == 23 && bands[0].r == 24 && bands[0].g == 54 && bands[0].b == 12);  // the leaves, tinted (x 0.6)
@@ -209,6 +209,10 @@ void testCanopyStandsOnTheGround() {
         CHECK(bands[3].high == 74 && bands[3].low == 71 && bands[3].layer == 3);                                                               // earth
         CHECK(bands[4].high == 71 && bands[4].low == 60 && bands[4].layer == 4);                                                               // stone
     }
+    // Past the near range the trunk stripe is left out: only the canopy and the ground bands remain.
+    const auto farBands = wallBandsAtMiddle(LodRenderer::buildColumns(grid, 8, textures(), lo, hi));
+    CHECK(farBands.size() == 4);
+    if (farBands.size() == 4) CHECK(farBands[0].layer == 23 && farBands[1].layer == 2);
 }
 
 void testDeepslateUnderZero() {
@@ -219,7 +223,7 @@ void testDeepslateUnderZero() {
         return c;
     });
     float lo = 0, hi = 0;
-    const auto vertices = LodRenderer::buildColumns(grid, 128, textures(), lo, hi);  // a wide cell: the edge walls hang 260 blocks
+    const auto vertices = LodRenderer::buildColumns(grid, 128, textures(), lo, hi);  // a wide cell: the apron is capped at 48 blocks
     bool deepslateBelowFour = false, stoneAboveFour = false;
     for (std::size_t q = 0; q + 3 < vertices.size(); q += 4) {
         const int low = std::min(vertices[q].y, vertices[q + 1].y), high = std::max(vertices[q].y, vertices[q + 1].y);

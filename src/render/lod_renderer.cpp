@@ -30,6 +30,7 @@ out vec2 vUv;
 flat out float vLayer;
 flat out float vFlat;
 out vec2 vXZ;
+out vec3 vPos;
 void main() {
     vec3 block = vec3(aPos.x * uCell, aPos.y, aPos.z * uCell);  // in blocks from the tile's corner, which is a whole number of blocks: a picture lines up from tile to tile
     vec3 p = block + uOffset;
@@ -53,6 +54,7 @@ void main() {
     float ao = (face != 0 && (corner == 0 || corner == 3)) ? 0.82 : 1.0;
     vColor = aColor.rgb * ao;
     vDist = dist;
+    vPos = p;
     // A top is laid out along x and z; the sides of north and south along x and up, those of west and east along z and up (v runs down the picture).
     vUv = face == 0 ? block.xz : (face < 3 ? vec2(block.x, -block.y) : vec2(block.z, -block.y));
     vLayer = aPos.w;
@@ -67,6 +69,7 @@ in vec2 vUv;
 flat in float vLayer;
 flat in float vFlat;
 in vec2 vXZ;
+in vec3 vPos;
 uniform vec2 uHoleOrigin;              // the corner of the chunk the player is in, relative to the camera
 uniform float uHoleRadius2;            // the chunks drawn as chunks: those whose distance (in chunks) from that one is at most this, squared; -1: none
 uniform sampler2DArray uTex;           // the block pictures, mip-mapped: far away a block is its average colour
@@ -95,20 +98,10 @@ void main() {
         }
     }
     if (underChunks && vFlat < 0.5) discard;
-    // One mip level sharper than the hardware would pick: preserves texture definition on distant terrain
-    // (The sea's picture is read at its smallest size, 8 levels on: it is one colour, the same near and far.)
-    vec4 t = texture(uTex, vec3(vUv, vLayer), mix(-1.0, 8.0, vFlat));
+    // A sharp, subtle bias: keep texel edges on distant cliffs, cap the sea's blur at 3 mips instead of 8.
+    vec4 t = texture(uTex, vec3(vUv, vLayer), mix(-0.5, 3.0, vFlat));
+    if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes; no dark fringe noise
     vec3 rgb = t.rgb;
-    // Foliage cutouts: darken only actual leaf holes (alpha near 0), not translucent water:
-    if (t.a < 0.25) rgb *= 0.45;
-    // The grain of the ground, once a cell is wider than a picture: a few per cent of light either way, cell by cell, from the place's own seed. The mip maps of a far
-    // picture have averaged it away, and without this a field of 16-block cells is one flat sheet of one colour (Distant Horizons keeps the same grain with its noise pass).
-    {
-        vec2 cell = floor(vXZ / max(1.0, uCell));
-        float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
-        float h2 = fract(sin(dot(cell + vec2(3.1, 7.7), vec2(39.3468, 11.135))) * 24634.6345);
-        rgb *= 1.0 + (h - 0.5) * 0.14 + (h2 - 0.5) * 0.07;
-    }
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;  // sky light 15, block light 0
     // Distant Horizons style haze: none at all through the near and the middle distance, where the cells are still sharp enough to be looked at, and then a smooth
     // fade over the last part of the range into the sky's own colour, so the horizon dissolves instead of the whole field wearing a milky veil.
@@ -119,11 +112,22 @@ void main() {
     float fog = farOnly * farOnly;
     float env = clamp((vDist - uEnvFog.x) / max(1.0, uEnvFog.y - uEnvFog.x), 0.0, 1.0);
     fog = max(fog, env);
-    // Subtle horizon fresnel highlight on water surfaces:
-    vec3 col = rgb * vColor;
-    if (t.a < 0.85 && t.a > 0.25) {
+    // Relief normal from screen-space derivatives, oriented toward the camera (both sides of a wall can be seen).
+    vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+    vec3 viewDir = normalize(-vPos);
+    if (dot(n, viewDir) < 0.0) n = -n;
+    vec3 sunDir = normalize(vec3(0.35, 0.85, 0.40));
+    float relief = 0.82 + 0.18 * clamp(dot(n, sunDir), 0.0, 1.0);
+    vec3 col = rgb * vColor * relief;
+    vec3 halfDir = normalize(sunDir + viewDir);
+    if (vFlat > 0.5) {
+        // Water-keyed fresnel and a subtle sun glint.
         float fresnel = pow(clamp(vDist / max(100.0, uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
+        fresnel = mix(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = mix(col, uFogColor, fresnel);
+        col += vec3(0.12) * pow(max(dot(n, halfDir), 0.0), 48.0);
+    } else {
+        col += vec3(0.035) * pow(max(dot(n, halfDir), 0.0), 32.0);
     }
     vec3 lit = col * light;
     if (underChunks) lit = vec3(0.065);
@@ -317,12 +321,15 @@ void blendHybridGrid(worldgen::LodGrid& grid) {
         }
     }
     if (!anyReal) return;
+    const auto mixByte = [](int a, int b, float w) { return static_cast<std::uint8_t>(std::lround(static_cast<float>(a) * (1.0f - w) + static_cast<float>(b) * w)); };
+    const auto mixInt = [](int a, int b, float w) { return static_cast<int>(std::lround(static_cast<float>(a) * (1.0f - w) + static_cast<float>(b) * w)); };
     for (int j = kLow; j <= kHigh; ++j) {
         for (int i = kLow; i <= kHigh; ++i) {
             worldgen::LodColumn& c = grid.at(i, j);
             if (c.empty) continue;
             int nearestReal = 1 << 30, nearestPredicted = 1 << 30;
-            int realHeight = 0, predictedHeight = 0;
+            const worldgen::LodColumn* realColumn = nullptr;
+            const worldgen::LodColumn* predictedColumn = nullptr;
             for (int dz = -kBlend; dz <= kBlend; ++dz) {
                 for (int dx = -kBlend; dx <= kBlend; ++dx) {
                     const int ni = i + dx, nj = j + dz;
@@ -331,22 +338,36 @@ void blendHybridGrid(worldgen::LodGrid& grid) {
                     if (n.empty) continue;
                     const int d = dx * dx + dz * dz;
                     if (n.real) {
-                        if (d < nearestReal) nearestReal = d, realHeight = n.height;
+                        if (d < nearestReal) nearestReal = d, realColumn = &n;
                     } else if (d < nearestPredicted) {
-                        nearestPredicted = d, predictedHeight = n.height;
+                        nearestPredicted = d, predictedColumn = &n;
                     }
                 }
             }
             const int limit = kBlend * kBlend;
-            if (c.real && nearestPredicted <= limit) {
+            const worldgen::LodColumn* other = nullptr;
+            float w = 0.0f;
+            if (c.real && nearestPredicted <= limit && predictedColumn != nullptr) {
                 // A real column keeps most of its exact height; it gives only a little at the very edge, so the seam is
                 // soft without the real surface drifting away from what the chunk says.
-                const float w = 0.5f * static_cast<float>(kBlend - static_cast<int>(std::lround(std::sqrt(static_cast<double>(nearestPredicted)))) + 1) / static_cast<float>(kBlend + 1);
-                c.height = static_cast<std::int16_t>(std::lround(c.height * (1.0f - w) + predictedHeight * w));
-            } else if (!c.real && nearestReal <= limit) {
-                const float w = static_cast<float>(kBlend - static_cast<int>(std::lround(std::sqrt(static_cast<double>(nearestReal)))) + 1) / static_cast<float>(kBlend + 1);
-                c.height = static_cast<std::int16_t>(std::lround(c.height * (1.0f - w) + realHeight * w));
+                const int distance = static_cast<int>(std::lround(std::sqrt(static_cast<double>(nearestPredicted))));
+                w = 0.5f * static_cast<float>(kBlend - distance + 1) / static_cast<float>(kBlend + 1);
+                other = predictedColumn;
+            } else if (!c.real && nearestReal <= limit && realColumn != nullptr) {
+                const int distance = static_cast<int>(std::lround(std::sqrt(static_cast<double>(nearestReal))));
+                w = static_cast<float>(kBlend - distance + 1) / static_cast<float>(kBlend + 1);
+                other = realColumn;
             }
+            if (other == nullptr) continue;
+            c.height = static_cast<std::int16_t>(mixInt(c.height, other->height, w));
+            c.floor = static_cast<std::int16_t>(mixInt(c.floor, other->floor, w));
+            c.r = mixByte(c.r, other->r, w);
+            c.g = mixByte(c.g, other->g, w);
+            c.b = mixByte(c.b, other->b, w);
+            c.canopy = static_cast<std::uint8_t>(std::clamp(mixInt(c.canopy, other->canopy, w), 0, 255));
+            c.canopyCover = mixByte(c.canopyCover, other->canopyCover, w);
+            if (c.floor > c.height) c.floor = c.height;
+            if (c.canopy > c.height - c.floor) c.canopy = static_cast<std::uint8_t>(std::clamp(c.height - c.floor, 0, 255));
         }
     }
 }
@@ -531,8 +552,11 @@ void LodRenderer::split(const TileKey& key, double camX, double camZ, double nea
     const double farX = std::max(std::abs(camX - x0), std::abs(camX - (x0 + size))), farZ = std::max(std::abs(camZ - z0), std::abs(camZ - (z0 + size)));
     if (std::hypot(farX, farZ) <= nearBlocks * 0.9) return;  // wholly inside the loaded chunks: they are drawn there
     // A cell is too coarse when it is more than k times as far as it is wide; inside the loaded chunks nothing is drawn, so nothing there asks for detail.
+    // Hysteresis: a parent that was split last frame keeps its children out to 1/0.8 further, so a camera near a threshold does not flip tiles back and forth.
     const double distance = std::max(near, nearBlocks * 0.9);
-    if (key.level > 0 && static_cast<double>(cellOf(key.level)) > static_cast<double>(detail_.k) * distance && wanted_.size() < 8000) {
+    const double hysteresis = splitWas_.contains(key) ? 0.8 : 1.0;
+    if (key.level > 0 && static_cast<double>(cellOf(key.level)) > static_cast<double>(detail_.k) * distance * hysteresis && wanted_.size() < 8000) {
+        splitNow_.insert(key);
         for (int b = 0; b < 2; ++b) {
             for (int a = 0; a < 2; ++a) split({key.level - 1, key.tx * 2 + a, key.tz * 2 + b}, camX, camZ, nearBlocks, maxBlocks);
         }
@@ -543,12 +567,14 @@ void LodRenderer::split(const TileKey& key, double camX, double camZ, double nea
 
 void LodRenderer::select(double camX, double camZ, double nearBlocks, double maxBlocks) {
     wanted_.clear();
+    splitNow_.clear();
     const double size = tileSize(topLevel_);
     const auto first = [&](double v) { return static_cast<int>(std::floor((v - maxBlocks) / size)); };
     const auto last = [&](double v) { return static_cast<int>(std::floor((v + maxBlocks) / size)); };
     for (int tz = first(camZ); tz <= last(camZ); ++tz) {
         for (int tx = first(camX); tx <= last(camX); ++tx) split({topLevel_, tx, tz}, camX, camZ, nearBlocks, maxBlocks);
     }
+    splitWas_.swap(splitNow_);
 }
 
 // ---- making tiles -------------------------------------------------------------------------------------------------------------------------------------------------
@@ -594,7 +620,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
         return colourOf(i, j) == colourOf(ni, nj) && a.ground == b.ground && a.bareSnow == b.bareSnow && a.water == b.water && a.ice == b.ice && a.tree == b.tree &&
                a.real == b.real && a.topLayer == b.topLayer && a.sideLayer == b.sideLayer && a.height - a.canopy == b.height - b.canopy && sameBands(a, b);
     };
-    const int skirt = std::min(2 * cell + 4, 320);
+    const int skirt = std::min(2 * cell + 4, 48);  // compact transition apron (the vertex grow is at most 0.04 blocks)
     // The shade of each way a face looks, as the game gives its blocks: up 1, north and south 0.8, east and west 0.6.
     const auto shaded = [](const Colour& rgb, float shade) {
         const auto channel = [&](std::uint8_t c) { return static_cast<std::uint8_t>(std::min(255.0f, std::floor(static_cast<float>(c) * shade + 0.5f))); };
@@ -710,7 +736,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
                     const worldgen::LodColumn& column = grid.at(i, j);
                     const std::uint16_t leafLayer = column.real && column.sideLayer != 0 ? column.sideLayer
                                                                                           : textures.leaves[static_cast<std::size_t>(column.tree & 7)];
-                    if (!column.real && column.canopy > 0 && !column.water && band.layer == leafLayer) {
+                    if (cell <= 2 && !column.real && column.canopy > 0 && !column.water && band.layer == leafLayer) {
                         // The leaves of a tree stand on its trunk: the lower part of the crown's side is the trunk's own picture, so that the trees of a forest's edge
                         // read as crowns over trunks instead of leafy pillars down to the ground.
                         const int trunkTop = column.height - column.canopy + std::max(1, column.canopy / 3);

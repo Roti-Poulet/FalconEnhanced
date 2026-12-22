@@ -29,7 +29,7 @@ class LodStore {
 public:
     static constexpr int kRegionChunks = 16;  // a region is 16 x 16 chunks, like a chunk is 16 x 16 blocks
     static constexpr std::uint32_t kMagic = 0x444F4C46u;  // "FLOD"
-    static constexpr std::uint32_t kFormat = 1;
+    static constexpr std::uint32_t kFormat = 2;  // (2: LodRealColumn carries canopyCoverage)
     static constexpr std::uint32_t kSummaryBytes = static_cast<std::uint32_t>(sizeof(worldgen::LodChunkSummary));
     // The folder is a cache, so it is kept under a ceiling: the oldest region files go first (512 MB is about twelve 32-chunk
     // rings, or one 96-chunk ring; anything dropped comes back as a background fill, exactly as it did the first time).

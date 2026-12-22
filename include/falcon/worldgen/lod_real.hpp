@@ -59,6 +59,7 @@ struct LodRealColumn {
     std::uint16_t topLayer = 0;   // filled by the renderer from BlockModels (0: the mesher's own mapping)
     std::uint16_t sideLayer = 0;  // the side picture of the same block (the wall of a cliff)
     std::uint8_t canopy = 0;
+    std::uint8_t canopyCoverage = 0;  // 255 when this column's surface is leaves, 0 otherwise
     std::uint8_t biome = 0;
     std::uint8_t flags = 0;  // LodRealFlag
     std::uint8_t sky = 15;

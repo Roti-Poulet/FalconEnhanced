@@ -195,6 +195,7 @@ LodChunkSummary buildLodChunkSummary(const Chunk& chunk, ChunkPos pos, std::uint
             column.topBlock = stateId(top);
             column.groundBlock = stateId(ground);
             column.canopy = leaves ? static_cast<std::uint8_t>(std::clamp(topY - groundY, 0, 255)) : 0;
+            column.canopyCoverage = leaves ? 255 : 0;
             column.flags = static_cast<std::uint8_t>((water ? static_cast<unsigned>(LodRealFlag::Water) : 0) | (ice ? static_cast<unsigned>(LodRealFlag::Ice) : 0) |
                                                      (leaves ? static_cast<unsigned>(LodRealFlag::Leaves) : 0) | (snow ? static_cast<unsigned>(LodRealFlag::Snow) : 0) |
                                                      (lava ? static_cast<unsigned>(LodRealFlag::Lava) : 0));

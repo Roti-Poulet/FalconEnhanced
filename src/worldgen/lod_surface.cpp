@@ -404,14 +404,35 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
             int bestTop = -1;
             std::uint8_t bestKind = trees.kind;
             if (cell > 2) {
-                // A cell wider than a crown is a share of a forest, not a column of one: one seeded draw for the share of the ground its canopy covers (the near columns
-                // below are the exact crowns; this is the far LOD's scatter, the same density and kinds).
-                const std::uint64_t h = hashAt(x, z);
-                if (lodTreeUnit(h) < static_cast<double>(lodTreeCoverage(trees.perChunk))) {
-                    const std::uint8_t kind = lodTreeKind(h, trees.kinds);
-                    const std::uint8_t use = kind == kLodTreeNone ? static_cast<std::uint8_t>(trees.kind) : kind;
-                    bestKind = use;
-                    bestTop = floor + lodTreeTop(use, h);
+                // A coarse cell aggregates a 2x2 mini-pyramid of child samples: coverage keeps the ground/height intact
+                // for partial canopies, and the majority child chooses the dominant canopy kind and top.
+                const double coverage = lodTreeCoverage(trees.perChunk);
+                const int q = std::max(1, cell / 4);
+                int hits = 0, topSum = 0;
+                int kindVotes[8] = {};
+                for (int sz = -1; sz <= 1; sz += 2) {
+                    for (int sx = -1; sx <= 1; sx += 2) {
+                        const std::uint64_t h = hashAt(x + sx * q, z + sz * q);
+                        if (lodTreeUnit(h) >= coverage) continue;
+                        const std::uint8_t kind = lodTreeKind(h, trees.kinds);
+                        const std::uint8_t use = kind == kLodTreeNone ? static_cast<std::uint8_t>(trees.kind) : kind;
+                        ++hits;
+                        topSum += floor + lodTreeTop(use, h);
+                        if (use < 8) ++kindVotes[use];
+                    }
+                }
+                out.canopyCover = static_cast<std::uint8_t>((hits * 255 + 2) / 4);
+                if (hits >= 2) {
+                    std::uint8_t best = static_cast<std::uint8_t>(trees.kind);
+                    int bestVotes = -1;
+                    for (int k = 0; k < 8; ++k) {
+                        if (kindVotes[k] > bestVotes) {
+                            bestVotes = kindVotes[k];
+                            best = static_cast<std::uint8_t>(k);
+                        }
+                    }
+                    bestKind = best;
+                    bestTop = topSum / hits;
                 }
             } else {
             for (int tz = z - reach; tz <= z + reach; ++tz) {
@@ -461,6 +482,7 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
             }
             }
             if (bestTop > 0) {
+                if (cell <= 2) out.canopyCover = 255;
                 // The leaf texture is multiplied by the foliage tint of the biome (oak, acacia, jungle, dark oak); birch and spruce leaves have a colour of their own, cherry leaves none.
                 r = look.leafR, g = look.leafG, b = look.leafB;
                 switch (bestKind) {
@@ -505,6 +527,7 @@ bool LodSurface::realColumn(const LodChunkSummary& summary, int worldX, int worl
     out.height = c.topY;
     out.floor = c.groundY;
     out.canopy = c.canopy;
+    out.canopyCover = c.canopyCoverage;
 
     if (water) {
         out.water = true;
