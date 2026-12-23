@@ -57,25 +57,21 @@ function Nav() {
 
 function Tape() {
   const cells = [
-    { value: startup.falconFirst.seconds.toFixed(1), unit: 's', text: 'from launch to standing in a new world' },
-    { value: String(memory.falcon.mb), unit: 'MB', text: 'working set once the world is ready' },
-    { value: memoryRatio.toFixed(1), unit: '×', text: 'less memory than the Java client, same test' },
-    { value: '0', unit: 'JVM', text: 'no Java runtime, no garbage collector' },
+    { value: startup.falconFirst.seconds.toFixed(1) + ' s', text: 'from launch to a new world' },
+    { value: String(memory.falcon.mb) + ' MB', text: 'memory once the world is ready' },
+    { value: memoryRatio.toFixed(1) + '×', text: 'less memory than the Java client' },
+    { value: '0 JVM', text: 'no Java runtime' },
   ];
   return (
     <section className="tape" aria-label="Measured performance">
       <div className="container tape-inner">
         {cells.map((c) => (
           <div className="tape-cell" key={c.text}>
-            <span className="tape-value mono">
-              {c.value}
-              <em>{c.unit}</em>
-            </span>
+            <span className="tape-value mono">{c.value}</span>
             <span className="tape-text">{c.text}</span>
           </div>
         ))}
       </div>
-      <p className="container tape-source">Same world, same seed, render distance 8, one PC. The method and its limits are under Performance.</p>
     </section>
   );
 }
@@ -140,9 +136,6 @@ function Footer() {
         <a href="#top">Back to top</a>
       </div>
 
-      <div className="footer-word" aria-hidden="true">
-        FALCON
-      </div>
     </footer>
   );
 }

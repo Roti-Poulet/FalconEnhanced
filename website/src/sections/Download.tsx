@@ -5,11 +5,6 @@ import { SectionHead } from '../ui';
 export function DownloadBand() {
   return (
     <section className="download" id="download">
-      <div className="download-bg" aria-hidden="true">
-        <img src="/chasm.jpg" alt="" loading="lazy" />
-        <span className="download-scrim" />
-      </div>
-
       <div className="container download-inner">
         <SectionHead index="09" label="Download" title="Take the client." lead="Free and open source. The launcher carries the client, so there is one file per system. Linux and macOS come with a SHA-256 file." />
 
