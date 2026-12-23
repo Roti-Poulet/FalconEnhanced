@@ -242,6 +242,9 @@ bool WebHost::create() {
     if (options_.offscreen) SetLayeredWindowAttributes(hwnd_, 0, 1, LWA_ALPHA);
     ShowWindow(hwnd_, options_.offscreen ? SW_SHOWNOACTIVATE : SW_SHOW);
     UpdateWindow(hwnd_);
+    // The normal Windows launcher is native. WebView2 is kept as a private sign-in surface only.
+    // Offscreen runs retain the page host for screenshot and compatibility self-tests.
+    if (!options_.offscreen) activateNativeUi();
     {
         RECT outer{}, inner{};
         GetWindowRect(hwnd_, &outer);
@@ -295,6 +298,7 @@ bool WebHost::create() {
             }
             impl_->environment.set(environment);
             logLine("web view environment ready after " + std::to_string(static_cast<int>(millisSinceStart())) + " ms");
+            if (nativeUi_) return S_OK;  // the native shell owns the main window; this environment is for sign-in only
             auto onController = makeHandler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
                 [this](HRESULT controllerResult, ICoreWebView2Controller* controller) -> HRESULT {
                     if (FAILED(controllerResult) || controller == nullptr) {

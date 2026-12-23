@@ -23,8 +23,8 @@ struct WebHostOptions {
     bool offscreen = false;   // the window sits outside every screen and never takes focus: for --screenshot, so a test run disturbs nobody
 };
 
-// The launcher's window and its UI host. Windows with WebView2 use the rich page,
-// while machines without the runtime fall back to a small native Win32 surface.
+// The launcher's window and its UI host. Windows use the native Win32 shell by default.
+// WebView2 is retained for the Microsoft sign-in surface and for offscreen UI tests.
 //
 // The web view is Microsoft Edge WebView2: the browser engine Windows already has (it is part of Windows 11 and of Windows 10 since 2022 and
 // updates itself), loaded through a 190 KB loader DLL carried in this exe. No browser is bundled. The UI page is a single html file

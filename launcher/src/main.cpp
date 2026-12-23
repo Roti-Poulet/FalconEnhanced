@@ -11,7 +11,7 @@
 //                                  --devtools             F12 and the page's context menu
 //                                  --verify-signature <file>  make the check the launch path makes of the client (verifyFileSignature, with the publisher this launcher was built naming): the answer goes to the log, exit 0 signed and accepted, 2 unsigned, 1 refused
 //
-// One program for Windows (WebView2) and Linux (WebKitGTK): the few places where they differ are marked.
+// One program for Windows (native shell with WebView2 sign-in) and Linux (WebKitGTK): the few places where they differ are marked.
 #include "app.hpp"
 #include "http.hpp"
 #include "mods.hpp"
