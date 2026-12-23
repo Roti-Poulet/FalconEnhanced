@@ -78,7 +78,7 @@ p { line-height: 1.55; }
 .page.centered { align-items: center; justify-content: center; min-height: 100%; }
 .app > .page.centered { flex: 1; min-height: 0; }
 .page-title { font-size: 24px; }
-.card { background: var(--raised); border-radius: 16px; padding: 20px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04); }
+.card { background: var(--raised); border-radius: 12px; padding: 20px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04); }
 .card > p { font-size: 13.5px; }
 .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .card > .btn-row { margin-top: 14px; }
@@ -108,9 +108,9 @@ p { line-height: 1.55; }
 /* ---------------------------------------------------------------- instance page */
 /* The header of the one instance there is: the mark, the name and what state the game is in on the left, the two buttons on the right, and a red edge down the
    left side that says which page of the launcher this is. */
-.instance-header { position: relative; display: flex; align-items: center; gap: 20px; padding: 22px 24px 22px 26px; background: var(--raised); border-radius: 18px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
-.instance-header::before { content: ''; position: absolute; left: 0; top: 18px; bottom: 18px; width: 3px; border-radius: 0 3px 3px 0; background: var(--brand); }
-.instance-icon { flex: none; width: 96px; height: 96px; display: grid; place-items: center; border-radius: 22px; background: var(--super); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
+.instance-header { position: relative; display: flex; align-items: center; gap: 20px; padding: 22px 24px 22px 26px; background: var(--raised); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); }
+.instance-header::before { display: none; }
+.instance-icon { flex: none; width: 96px; height: 96px; display: grid; place-items: center; border-radius: 16px; background: var(--super); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
 .instance-icon img { border-radius: 14px; }
 .instance-meta { min-width: 0; }
 .instance-name { display: flex; align-items: center; gap: 10px; }
@@ -237,7 +237,7 @@ p { line-height: 1.55; }
 .mods-note { margin-top: 12px; font-size: 12.5px; }
 .mods-note .path { font-size: 11.5px !important; }
 .mods { display: flex; flex-direction: column; gap: 10px; padding: 0; margin: 0; list-style: none; }
-.mod { display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-radius: 14px; background: var(--raised); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04); }
+.mod { display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-radius: 12px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
 .mod-icon { flex: none; width: 64px; height: 64px; border-radius: 14px; background: var(--super); object-fit: cover; }
 .mod-text { flex: 1; min-width: 0; }
 .mod-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
@@ -273,7 +273,7 @@ p { line-height: 1.55; }
 .shaders-note { margin-top: 12px; font-size: 12.5px; }
 .shaders-note .path { font-size: 11.5px !important; }
 .shader-packs { display: flex; flex-direction: column; gap: 10px; padding: 0; margin: 0; list-style: none; }
-.shader-pack { display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-radius: 14px; background: var(--raised); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04); }
+.shader-pack { display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-radius: 12px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
 .shader-pack.iris { box-shadow: inset 0 0 0 1px rgba(61, 219, 180, 0.28); }
 .shader-icon { flex: none; width: 64px; height: 64px; border-radius: 14px; background: var(--super); object-fit: cover; }
 .shader-text { flex: 1; min-width: 0; }
@@ -292,3 +292,9 @@ p { line-height: 1.55; }
 .download-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; font-size: 14px; line-height: 1; }
 .spinner { display: inline-block; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Flat, quiet chrome: stronger borders instead of inset glows and heavy radii. */
+.card, .instance-header { border: 0; }
+.btn.brand:hover:not(:disabled) { filter: brightness(1.07); }
+.nav-btn { border-radius: 10px; }
+.nav-btn.active { background: var(--brand-soft); color: var(--brand); }
