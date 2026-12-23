@@ -877,11 +877,10 @@ const StateRender* BlockModels::bake(Block block) const {
     // (the data calls the End portal's shape invisible, because the game draws that block with a renderer of its own; its geometry is
     // made here, in loadModel, so it counts as a model.)
     const bool leaves = type.name.size() > 7 && type.name.compare(type.name.size() - 7, 7, "_leaves") == 0;
-    // A face between two of the same see-through block is not drawn: glass and ice panes, and - the big one for forests - leaves,
-    // so a solid blob of leaves is just its outer shell instead of every interior face. (The game culls the glass but draws the leaf
-    // faces in Fancy graphics; culling those too is a deliberate saving, which Fast graphics makes as well.)
+    // A face between two of the same see-through block is not drawn for glass-like blocks. Leaves keep their internal faces
+    // in cutout mode so foliage has the layered, see-through appearance of the vanilla renderer.
     out->cullSame = (type.name.find("glass") != std::string::npos && type.name.find("pane") == std::string::npos) || type.name == "ice" ||
-                    type.name == "blue_ice" || type.name == "frosted_ice" || type.name == "slime_block" || type.name == "honey_block" || leaves;
+                    type.name == "blue_ice" || type.name == "frosted_ice" || type.name == "slime_block" || type.name == "honey_block";
     out->leaves = leaves;
 
     if (info.has(kStateLiquid) && (type.name == "water" || type.name == "lava")) {  // (their render shape says "invisible")

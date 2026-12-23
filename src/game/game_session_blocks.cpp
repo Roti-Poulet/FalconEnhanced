@@ -973,6 +973,22 @@ void GameSession::interact(double dt, bool active) {
                 return;
             }
         }
+        // EndPortalFrameBlock.useItemOn has priority over every generic item use.
+        if (!useStack.isEmpty() && useStack.type().name == "ender_eye" && !remote_) {
+            const Block frame = renderer_.level().block(target_->x, target_->y, target_->z);
+            if (isBlockNamed(frame, "end_portal_frame") && registry_->get(frame, "eye") != "true") {
+                setBlock(target_->x, target_->y, target_->z, registry_->with(frame, "eye", "true"));
+                const std::array<double, 3> where = {target_->x + 0.5, target_->y + 0.5, target_->z + 0.5};
+                playWorldSound("block.end_portal_frame.fill", SoundSource::Blocks, 1.0f, 1.0f, &where);
+                swingArm(useOffHand);
+                if (!creative()) {
+                    useStack.shrink(1);
+                    if (useStack.isEmpty()) useStack = ItemStack();
+                }
+                tryActivateEndPortal(target_->x, target_->y, target_->z);
+                return;
+            }
+        }
         // SpawnEggItem.useOn: a spawn egg right-clicked on a block spawns its mob on top of that block.
         if (!useStack.isEmpty() && mobSim_) {
             const std::string& egg = useStack.type().spawnEntityOrDerived();
@@ -994,21 +1010,6 @@ void GameSession::interact(double dt, bool active) {
         if (!useStack.isEmpty()) {
             const std::string& clickedWith = useStack.type().name;  // (a name of its own: two others are already in scope)
             if ((clickedWith == "flint_and_steel" || clickedWith == "fire_charge") && useFireStarter(clickedWith, *target_)) return;
-            if (clickedWith == "ender_eye" && !remote_) {  // EndPortalFrameBlock / EnderEyeItem: an eye of ender goes into a frame, and a ring of twelve filled frames opens the portal
-                const Block frame = renderer_.level().block(target_->x, target_->y, target_->z);
-                if (isBlockNamed(frame, "end_portal_frame") && registry_->get(frame, "eye") == "false") {
-                    setBlock(target_->x, target_->y, target_->z, registry_->with(frame, "eye", "true"));
-                    const std::array<double, 3> where = {target_->x + 0.5, target_->y + 0.5, target_->z + 0.5};
-                    playWorldSound("block.end_portal_frame.fill", SoundSource::Blocks, 1.0f, 1.0f, &where);
-                    swingArm(useOffHand);
-                    if (!creative()) {
-                        useStack.shrink(1);
-                        if (useStack.isEmpty()) useStack = ItemStack();
-                    }
-                    tryActivateEndPortal(target_->x, target_->y, target_->z);
-                    return;
-                }
-            }
         }
         // SlabBlock.canBeReplaced: a slab put on the open side of a half slab of the same kind makes the double slab.
         if (!useStack.isEmpty() && useStack.type().blockIndex >= 0) {
