@@ -23,7 +23,8 @@ struct WebHostOptions {
     bool offscreen = false;   // the window sits outside every screen and never takes focus: for --screenshot, so a test run disturbs nobody
 };
 
-// The launcher's window and the web view in it.
+// The launcher's window and its UI host. Windows with WebView2 use the rich page,
+// while machines without the runtime fall back to a small native Win32 surface.
 //
 // The web view is Microsoft Edge WebView2: the browser engine Windows already has (it is part of Windows 11 and of Windows 10 since 2022 and
 // updates itself), loaded through a 190 KB loader DLL carried in this exe. No browser is bundled. The UI page is a single html file
@@ -76,6 +77,9 @@ private:
     struct SignInRequest;
     void openSignIn(std::unique_ptr<SignInRequest> request);
     void finishSignIn(const std::string& url, const std::string& error);
+    void activateNativeUi();
+    void nativeAction(const POINT& point);
+    void paintNativeUi(HDC dc, const RECT& bounds);
 
     HINSTANCE instance_;
     WebHostOptions options_;
@@ -86,6 +90,8 @@ private:
     std::atomic<bool> loaded_{false};
     std::atomic<unsigned long> browserPid_{0};
     std::unique_ptr<Impl> impl_;
+    bool nativeUi_ = false;
+    std::string nativeState_;
     std::unordered_map<UINT_PTR, std::function<void()>> timers_;
     UINT_PTR nextTimer_ = 1;
 };
