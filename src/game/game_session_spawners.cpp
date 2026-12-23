@@ -23,9 +23,29 @@ std::uint32_t hashPos(int x, int y, int z) {
 std::string GameSession::defaultSpawnerMob(int x, int y, int z) const {
     if (dimension_ == 1) return "blaze";  // (a fortress's blaze spawner; the Nether has no other natural spawner)
     if (dimension_ == 2) return "endermite";
+    // A spawner's mob is the building's own (the game writes it in the block entity): the stronghold's rooms hold
+    // silverfish, a mineshaft's cave spiders, and a dungeon's zombie, skeleton or spider is the random one. The
+    // structure blocks around it are the clue here, since the chunk's decoration does not carry block entities.
+    const Level& level = renderer_.level();
+    bool stronghold = false, mineshaft = false;
+    for (int dy = -3; dy <= 3 && !(stronghold && mineshaft); ++dy) {
+        for (int dz = -4; dz <= 4 && !(stronghold && mineshaft); ++dz) {
+            for (int dx = -4; dx <= 4; ++dx) {
+                const Block block = level.block(x + dx, y + dy, z + dz);
+                if (registry_->isAir(block)) continue;
+                const std::string& name = registry_->type(registry_->state(block).block).name;
+                if (name.find("stone_bricks") != std::string::npos || name == "iron_bars") {
+                    stronghold = true;
+                    break;
+                }
+                if (name == "oak_planks" || name == "oak_fence" || name == "rail" || name == "powered_rail" || name == "detector_rail") mineshaft = true;
+            }
+        }
+    }
+    if (stronghold) return "silverfish";
+    if (mineshaft || (y < -8 && (hashPos(x, y, z) & 3u) == 0)) return "cave_spider";
     static constexpr const char* kOverworld[] = {"zombie", "skeleton", "spider"};
-    const std::uint32_t h = hashPos(x, y, z);
-    return y < -8 && (h & 3u) == 0 ? "cave_spider" : kOverworld[h % 3];
+    return kOverworld[hashPos(x, y, z) % 3];
 }
 
 // BaseSpawner: the monster spawner block. Its state lives in the block storages (BlockStorage::spawner), so it is saved
