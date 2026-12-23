@@ -290,6 +290,50 @@ body { background: #0e1114; }
   .columns { grid-template-columns: 1fr; }
 }
 
+/* Whole-layout replacement: horizontal workspace shell */
+.body { display: block; min-height: 0; overflow: auto; }
+.sidebar { width: 100%; height: 68px; min-height: 68px; flex-direction: row; align-items: center; justify-content: flex-start; padding: 0 28px; border-right: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+.sidebar-mark { flex: none; width: auto; height: 100%; margin: 0 38px 0 0; }
+.sidebar-group { flex-direction: row; align-items: center; gap: 6px; }
+.sidebar-foot { margin: 0 0 0 auto; padding: 0; border: 0; }
+.nav-btn { width: auto; min-width: 106px; height: 38px; padding: 0 15px; }
+.avatar-btn { width: auto; min-width: 150px; }
+.content { min-height: calc(100% - 68px); overflow: visible; background: radial-gradient(circle at 75% 0%, rgba(240, 68, 82, 0.15), transparent 34rem); }
+.page { max-width: 1320px; margin: 0 auto; padding: 30px 36px 52px; gap: 22px; }
+.instance-header { display: grid; grid-template-columns: 122px minmax(0, 1fr) auto; align-items: center; min-height: 194px; padding: 30px 34px; border-radius: 15px; }
+.instance-icon { width: 122px; height: 122px; }
+.instance-icon img { width: 90px; height: 90px; }
+.instance-meta { padding-left: 24px; }
+.instance-meta h1 { font-size: 38px; }
+.instance-sub { margin-top: 12px; }
+.instance-actions { align-self: end; padding-bottom: 2px; }
+.tabs { align-self: center; width: fit-content; }
+.columns { grid-template-columns: minmax(0, 1fr) 360px; gap: 22px; }
+.stack { gap: 22px; }
+.card { padding: 24px; border-radius: 13px; }
+.instance-header + .tabs { margin-top: 2px; }
+.account-row { padding: 7px 0 12px; }
+.props { gap: 18px 28px; }
+.mods-bar { border-radius: 13px; }
+
+@media (max-width: 820px) {
+  .body { overflow: auto; }
+  .sidebar { height: 60px; min-height: 60px; padding: 0 14px; }
+  .sidebar-mark { margin-right: auto; }
+  .sidebar-group { display: flex; }
+  .nav-btn { min-width: 42px; width: 42px; padding: 0; justify-content: center; }
+  .sidebar-foot { margin-left: 8px; }
+  .avatar-btn { min-width: 42px; width: 42px; }
+  .content { min-height: calc(100% - 60px); }
+  .page { padding: 20px 14px 36px; }
+  .instance-header { display: flex; flex-wrap: wrap; gap: 18px; padding: 22px; }
+  .instance-meta { padding-left: 0; flex: 1 1 calc(100% - 140px); }
+  .instance-actions { width: 100%; padding: 0; margin-left: 0; }
+  .instance-actions .btn.brand { flex: 1; }
+  .tabs { width: 100%; overflow-x: auto; }
+  .columns { grid-template-columns: 1fr; }
+}
+
 /* Red / black workspace pass */
 :root {
   --bg: #0b0b0e; --bg-side: #08080a; --raised: #151519; --super: #202025; --hover: #2b2b32;
