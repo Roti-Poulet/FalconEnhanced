@@ -17,6 +17,7 @@ layout(std140, set = 0, binding = 0) uniform Block {
     vec2 uEnvFog;
     vec2 uHoleOrigin;
     float uHoleRadius2;
+    float uTileFade;
 } u;
 layout(set = 1, binding = 0) uniform sampler2DArray uTex;
 layout(set = 1, binding = 2) uniform sampler2D uLightmap;
@@ -82,5 +83,5 @@ void main() {
         }
         lit = mix(vec3(0.065), lit, seaMix);
     }
-    frag = vec4(mix(lit, u.uFogColor, fog), 1.0);
+    frag = vec4(mix(lit, u.uFogColor, fog), u.uTileFade);
 }

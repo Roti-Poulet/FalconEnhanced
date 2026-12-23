@@ -24,6 +24,7 @@ layout(location = 1) in vec4 aColor;   // rgb: the tint with the shade of the fa
 uniform mat4 uViewProj;
 uniform vec3 uOffset;                  // where the tile's corner is, relative to the camera
 uniform float uCell;                   // the width of a cell, in blocks
+uniform float uTileFade;               // 1: solid; below 1: this tile (or its coarser underlay) is fading in
 out vec3 vColor;
 out float vDist;
 out vec2 vUv;
@@ -83,6 +84,7 @@ uniform vec3 uFogColor;
 uniform vec2 uFogRange;                // the world's fog: start, end (distance from the camera)
 uniform vec2 uEnvFog;                  // the fog of the medium the eyes are in (water); far away when there is none
 uniform float uCell;                   // the width of a cell in blocks (the same value the vertex shader has): the grain below is one cell at a time
+uniform float uTileFade;
 out vec4 frag;
 void main() {
     // The chunks are drawn where the LODs are not (see LodRenderer::render): a cell inside the circle of chunks is not drawn, except the sea, which stays there as dark as the sea floor under
@@ -159,7 +161,7 @@ void main() {
         }
         lit = mix(vec3(0.065), lit, seaMix);
     }
-    frag = vec4(mix(lit, uFogColor, fog), 1.0);
+    frag = vec4(mix(lit, uFogColor, fog), uTileFade);
 }
 )";
 
@@ -492,6 +494,7 @@ LodRenderer::LodRenderer(std::shared_ptr<const worldgen::OverworldGenerator> gen
     uEnvFog_ = program_.uniform("uEnvFog");
     uHoleOrigin_ = program_.uniform("uHoleOrigin");
     uHoleRadius2_ = program_.uniform("uHoleRadius2");
+    uTileFade_ = program_.uniform("uTileFade");
     uTex_ = program_.uniform("uTex");
     uLightmap_ = program_.uniform("uLightmap");
 
@@ -1683,6 +1686,7 @@ void LodRenderer::upload(Result&& result) {
     tile.fullReal = result.fullReal;
     tile.realColumns = result.realColumns;
     tile.totalColumns = result.totalColumns;
+    tile.fadeStartSec = wasUploaded ? -1.0 : nowSec_;
     if (std::getenv("FALCON_LOD_DEBUG_TILES") != nullptr) {
         falcon::log::line("lod tile level %d (%d,%d): %s, %d/%d real columns, stamp %llu\n", result.key.level, result.key.tx, result.key.tz,
                           result.hybrid ? (result.fullReal ? "full-real" : "partial") : "predicted", result.realColumns, result.totalColumns,
@@ -1918,6 +1922,11 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     const Frustum frustum = extractFrustum(viewProj);
 
     std::vector<Draw>& draws = draws_;  // (kept between frames: the draw list is filled without allocating)
+    constexpr double kTileFadeSeconds = 0.45;
+    const auto fadeOf = [&](const Tile* tile) -> float {
+        if (tile->fadeStartSec < 0.0) return 1.0f;
+        return static_cast<float>(std::clamp((nowSec_ - tile->fadeStartSec) / kTileFadeSeconds, 0.0, 1.0));
+    };
     // Which tiles stand in for which lives in the store, not in the camera: while the wanted leaves and the store are the
     // same as when the list was made, the list is still right — only the frustum test and the uniforms are per frame
     // (a frame that rebuilt it walked every wanted tile through the map again, 0.2 ms of a 3.5 ms frame).
@@ -1936,7 +1945,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
                         any = true;
                         if (it->second.drawnFrame != frame_) {  // (a stand-in may serve several leaves: each tile is drawn once)
                             it->second.drawnFrame = frame_;
-                            draws.push_back({&it->second, child, 0.0f});
+                            draws.push_back({&it->second, child, 0.0f, false});
                         }
                     } else if (self(child, depth - 1, self)) {
                         any = true;
@@ -1974,7 +1983,17 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
             }
             if (tile->drawnFrame == frame_) continue;
             tile->drawnFrame = frame_;
-            draws.push_back({tile, key, bias});
+            // A newly finished tile fades in over its coarser parent instead of popping into place.
+            if (fadeOf(tile) < 1.0f && key.level < topLevel_) {
+                TileKey parentKey{key.level + 1, key.tx >> 1, key.tz >> 1};
+                const auto pit = tiles_.find(parentKey);
+                if (pit != tiles_.end() && pit->second.state == State::Uploaded && pit->second.drawnFrame != frame_) {
+                    pit->second.drawnFrame = frame_;
+                    touch(pit->second);
+                    draws.push_back({&pit->second, parentKey, 0.05f, true});
+                }
+            }
+            draws.push_back({tile, key, bias, false});
         }
         // A coarser tile that stands in for a leaf whose own tile is not there yet covers the leaf's brothers too, and they may have their tiles: both were drawn, nearly in the same plane (the
         // coarse one 0.05 lower), and the two fought over every pixel (flicker, and the coarse hills showing through the fine ground). A tile with a tile above it is not drawn: the area changes
@@ -1982,6 +2001,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         // (a tile drawn this frame has drawnFrame == frame_: a coarser tile in draws is one with that mark, so this needs no
         // temporary set and no allocation for every draw)
         std::erase_if(draws, [&](const Draw& d) {
+            if (d.underlay || (d.tile->fadeStartSec >= 0.0 && fadeOf(d.tile) < 1.0f)) return false;
             TileKey up = d.key;
             while (up.level < topLevel_) {
                 ++up.level;
@@ -2019,7 +2039,9 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     gl::BindVertexArray(vao_);
     int bound = -1;
     int levelsSeen = 0;
-    for (const Draw& d : draws) {
+    float currentFade = 1.0f;
+    gl::Uniform1f(uTileFade_, 1.0f);
+    const auto drawOne = [&](const Draw& d, float fade) {
         // (Also the finer tiles that stand in for a leaf this frame, which are not in the wanted list: they are on the
         // screen, so they must not be let go while the list is only rebuilt when something changes.)
         touch(*d.tile);
@@ -2027,7 +2049,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         const double ox = static_cast<double>(d.key.tx) * static_cast<double>(size), oz = static_cast<double>(d.key.tz) * static_cast<double>(size);
         const float rx = static_cast<float>(ox - camX), rz = static_cast<float>(oz - camZ);
         const float ry = static_cast<float>(-camY) - d.bias;
-        if (!frustum.mayContain({rx, d.tile->minY + ry, rz}, {rx + size, d.tile->maxY + ry, rz + size})) continue;
+        if (!frustum.mayContain({rx, d.tile->minY + ry, rz}, {rx + size, d.tile->maxY + ry, rz + size})) return;
         if (d.tile->buffer != bound) {
             bound = d.tile->buffer;
             gl::BindBuffer(gl::ARRAY_BUFFER, buffers_[static_cast<std::size_t>(bound)].id);
@@ -2036,6 +2058,10 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         }
         gl::Uniform3f(uOffset_, rx, ry, rz);
         gl::Uniform1f(uCell_, static_cast<float>(cellOf(d.key.level)));
+        if (fade != currentFade) {
+            currentFade = fade;
+            gl::Uniform1f(uTileFade_, fade);
+        }
         const std::uint32_t quads = d.tile->count / 4;
         if (gl::DrawElementsBaseVertex != nullptr) {
             gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr, static_cast<gl::GLint>(d.tile->first));
@@ -2062,6 +2088,32 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
             stats_.predictedVerticesDrawn += d.tile->count;
         }
         levelsSeen |= 1 << d.key.level;
+    };
+    // Solid tiles first, then the ones finishing their fade-in, blended over the parent/background they are replacing.
+    for (const Draw& d : draws) {
+        const float fade = d.underlay ? 1.0f : fadeOf(d.tile);
+        if (fade >= 1.0f) drawOne(d, 1.0f);
+    }
+    bool anyFading = false;
+    for (const Draw& d : draws) {
+        if (!d.underlay && fadeOf(d.tile) < 1.0f) {
+            anyFading = true;
+            break;
+        }
+    }
+    if (anyFading) {
+        gl::Enable(gl::BLEND);
+        gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+        for (const Draw& d : draws) {
+            if (d.underlay) continue;
+            const float fade = fadeOf(d.tile);
+            if (fade < 1.0f) drawOne(d, fade);
+        }
+        gl::Disable(gl::BLEND);
+        if (currentFade != 1.0f) {
+            currentFade = 1.0f;
+            gl::Uniform1f(uTileFade_, 1.0f);
+        }
     }
     for (int l = 0; l < 31; ++l) stats_.levels += (levelsSeen >> l) & 1;
     gl::BindVertexArray(0);
