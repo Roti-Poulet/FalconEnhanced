@@ -410,8 +410,9 @@ void GameSession::interact(double dt, bool active) {
     // would miss the frame and the EnderEyeItem fallback would launch the eye. A frame-specific cell probe keeps the
     // interaction reliable without changing how any other block is aimed at.
     const bool holdingEye = inventory_.selectedItem().type().name == "ender_eye" || inventory_.offhand().type().name == "ender_eye";
-    if (!target_ && holdingEye) {
-        for (double distance = 0.0; distance <= kReach; distance += 0.05) {
+    if (holdingEye) {
+        const double probeLimit = target_ ? std::min(kReach, target_->distance + 0.05) : kReach;
+        for (double distance = 0.0; distance <= probeLimit; distance += 0.025) {
             const int bx = static_cast<int>(std::floor(eye[0] + look[0] * distance));
             const int by = static_cast<int>(std::floor(eye[1] + look[1] * distance));
             const int bz = static_cast<int>(std::floor(eye[2] + look[2] * distance));
@@ -420,6 +421,7 @@ void GameSession::interact(double dt, bool active) {
             const int face = std::abs(look[0]) >= std::abs(look[1]) && std::abs(look[0]) >= std::abs(look[2]) ? (look[0] > 0.0 ? kWest : kEast) :
                              std::abs(look[1]) >= std::abs(look[2]) ? (look[1] > 0.0 ? kDown : kUp) : (look[2] > 0.0 ? kNorth : kSouth);
             target_ = BlockHit{bx, by, bz, face, distance};
+            if (std::getenv("FALCON_USE_LOG") != nullptr) falcon::log::line("--use: Ender Eye targeted frame %d %d %d at %.3f\n", bx, by, bz, distance);
             break;
         }
     }
@@ -499,6 +501,25 @@ void GameSession::interact(double dt, bool active) {
     const bool useOffHand = !mainUse && !inventory_.offhand().isEmpty();
     ItemStack& useStack = useOffHand ? inventory_.offhand() : mainStack;
     const bool useSpear = !useStack.isEmpty() && useStack.type().name.size() > 6 && useStack.type().name.compare(useStack.type().name.size() - 6, 6, "_spear") == 0;
+    // EndPortalFrameBlock.useItemOn must run before ThrowableItemProjectile.use. The frame is a raised block and
+    // stale outline data can otherwise leave the generic Ender Eye path with the click, launching the eye instead.
+    if (use && !remote_ && !useStack.isEmpty() && useStack.type().name == "ender_eye" && target_) {
+        const Block frame = renderer_.level().block(target_->x, target_->y, target_->z);
+        if (isBlockNamed(frame, "end_portal_frame") && registry_->get(frame, "eye") != "true") {
+            if (std::getenv("FALCON_USE_LOG") != nullptr) falcon::log::line("--use: filling End Portal frame %d %d %d\n", target_->x, target_->y, target_->z);
+            setBlock(target_->x, target_->y, target_->z, registry_->with(frame, "eye", "true"));
+            const std::array<double, 3> where = {target_->x + 0.5, target_->y + 0.5, target_->z + 0.5};
+            playWorldSound("block.end_portal_frame.fill", SoundSource::Blocks, 1.0f, 1.0f, &where);
+            swingArm(useOffHand);
+            if (!creative()) {
+                useStack.shrink(1);
+                if (useStack.isEmpty()) useStack = ItemStack();
+            }
+            tryActivateEndPortal(target_->x, target_->y, target_->z);
+            placeCooldown_ = kPlaceDelay;
+            return;
+        }
+    }
     if (remote_ && attack) {  // a player or mob under the crosshair, nearer than what is behind it, is hit (not dug at): the server is told, the arm swings, the attack timer starts over
         const int entity = entityUnderCrosshair(eye, look, std::min(entityReach, target_ ? target_->distance : entityReach));
         if (entity >= 0) {
@@ -987,22 +1008,6 @@ void GameSession::interact(double dt, bool active) {
                     if (useStack.isEmpty()) useStack = ItemStack();
                 }
                 placeCooldown_ = kPlaceDelay;
-                return;
-            }
-        }
-        // EndPortalFrameBlock.useItemOn has priority over every generic item use.
-        if (!useStack.isEmpty() && useStack.type().name == "ender_eye" && !remote_) {
-            const Block frame = renderer_.level().block(target_->x, target_->y, target_->z);
-            if (isBlockNamed(frame, "end_portal_frame") && registry_->get(frame, "eye") != "true") {
-                setBlock(target_->x, target_->y, target_->z, registry_->with(frame, "eye", "true"));
-                const std::array<double, 3> where = {target_->x + 0.5, target_->y + 0.5, target_->z + 0.5};
-                playWorldSound("block.end_portal_frame.fill", SoundSource::Blocks, 1.0f, 1.0f, &where);
-                swingArm(useOffHand);
-                if (!creative()) {
-                    useStack.shrink(1);
-                    if (useStack.isEmpty()) useStack = ItemStack();
-                }
-                tryActivateEndPortal(target_->x, target_->y, target_->z);
                 return;
             }
         }

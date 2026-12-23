@@ -114,8 +114,11 @@ Result<fs::path> installBundledClient(const fs::path& dataRoot, const Blob& clie
     using R = Result<fs::path>;
     if (client.empty()) return R::fail("no_client", "This launcher was built without the game client inside it.");
     fs::path exe;
-    if (bundledClientInstalled(dataRoot, client, &exe)) return R::success(exe);
     const std::string identity = clientIdentity(client);
+    if (bundledClientInstalled(dataRoot, client, &exe)) {
+        logLine("bundled client " + identity.substr(0, kClientIdLength) + " already installed at " + narrow(exe.wstring()) + ".");
+        return R::success(exe);
+    }
     const fs::path folder = clientFolder(dataRoot, identity);
     std::error_code ec;
     fs::create_directories(folder, ec);
@@ -128,6 +131,7 @@ Result<fs::path> installBundledClient(const fs::path& dataRoot, const Blob& clie
     fs::permissions(file, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec, ec);  // (a program that can be run)
 #endif
     if (!bundledClientInstalled(dataRoot, client, &exe)) return R::fail("corrupt", "The game client was written but did not read back correctly.");
+    logLine("installed bundled client " + identity.substr(0, kClientIdLength) + " at " + narrow(exe.wstring()) + ".");
     // An older launcher's client is not needed any more (only the folders of earlier builds: nothing else in here is touched).
     for (const auto& entry : fs::directory_iterator(dataRoot / "client", ec)) {
         if (entry.is_directory() && entry.path() != folder && isClientFolderName(narrow(entry.path().filename().wstring()))) fs::remove_all(entry.path(), ec);
