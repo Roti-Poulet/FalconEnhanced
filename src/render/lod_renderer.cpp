@@ -31,6 +31,7 @@ flat out float vLayer;
 flat out float vFlat;
 out vec2 vXZ;
 out vec3 vPos;
+flat out float vFace;
 void main() {
     vec3 block = vec3(aPos.x * uCell, aPos.y, aPos.z * uCell);  // in blocks from the tile's corner, which is a whole number of blocks: a picture lines up from tile to tile
     vec3 p = block + uOffset;
@@ -51,8 +52,11 @@ void main() {
     else grown = vec3(0.0, down * grow, alongX * grow);
     gl_Position = uViewProj * vec4(p + grown, 1.0);
     // Smooth ambient occlusion: the base of a cliff/wall (corners 0 and 3) is shaded compared to the top:
-    float ao = (face != 0 && (corner == 0 || corner == 3)) ? 0.82 : 1.0;
-    vColor = aColor.rgb * ao;
+    int aoBits = (bits >> 6) & 3;
+    float ao = 0.56 + 0.14666667 * float(aoBits);  // per-vertex voxel ambient occlusion (0 darkest .. 3 open)
+    float wallAo = (face != 0 && (corner == 0 || corner == 3)) ? 0.9 : 1.0;
+    vColor = aColor.rgb * ao * wallAo;
+    vFace = float(face);
     vDist = dist;
     vPos = p;
     // A top is laid out along x and z; the sides of north and south along x and up, those of west and east along z and up (v runs down the picture).
@@ -70,6 +74,7 @@ flat in float vLayer;
 flat in float vFlat;
 in vec2 vXZ;
 in vec3 vPos;
+flat in float vFace;
 uniform vec2 uHoleOrigin;              // the corner of the chunk the player is in, relative to the camera
 uniform float uHoleRadius2;            // the chunks drawn as chunks: those whose distance (in chunks) from that one is at most this, squared; -1: none
 uniform sampler2DArray uTex;           // the block pictures, mip-mapped: far away a block is its average colour
@@ -116,8 +121,18 @@ void main() {
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
     vec3 viewDir = normalize(-vPos);
     if (dot(n, viewDir) < 0.0) n = -n;
-    vec3 sunDir = normalize(vec3(0.35, 0.85, 0.40));
-    float relief = 0.82 + 0.18 * clamp(dot(n, sunDir), 0.0, 1.0);
+    // Directional sunlight per voxel face (fixed normal, so north and south walls never swap when the camera passes them),
+    // with a little texture relief from the derivative normal.
+    vec3 faceN;
+    if (vFace < 0.5) faceN = vec3(0.0, 1.0, 0.0);
+    else if (vFace < 1.5) faceN = vec3(0.0, 0.0, -1.0);
+    else if (vFace < 2.5) faceN = vec3(0.0, 0.0, 1.0);
+    else if (vFace < 3.5) faceN = vec3(-1.0, 0.0, 0.0);
+    else faceN = vec3(1.0, 0.0, 0.0);
+    vec3 sunDir = normalize(vec3(0.42, 0.82, 0.38));
+    float sun = clamp(dot(faceN, sunDir), 0.0, 1.0);
+    float relief = 0.78 + 0.22 * sun;
+    relief *= 0.96 + 0.04 * clamp(dot(n, sunDir), 0.0, 1.0);
     vec3 col = rgb * vColor * relief;
     vec3 halfDir = normalize(sunDir + viewDir);
     if (vFlat > 0.5) {
@@ -785,6 +800,402 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
     return out;
 }
 
+
+std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGrid& grid, int cell, const LodTextures& textures, float& minY, float& maxY) {
+    std::vector<Vertex> out;
+    minY = maxY = 0.0f;
+    if (cell <= 0) return out;
+    struct Voxel {
+        std::uint16_t layerSide = 0, layerTop = 0;
+        std::uint8_t r = 0, g = 0, b = 0, tr = 0, tg = 0, tb = 0, kind = 0, pad = 0;  // kind: 0 air, 1 solid, 2 water
+    };
+    const auto floorDiv = [](int a, int b) {
+        int q = a / b;
+        const int r = a % b;
+        if (r < 0) --q;
+        return q;
+    };
+    const auto ceilDiv = [&](int a, int b) { return -floorDiv(-a, b); };
+    const int skirt = std::min(2 * cell + 4, 48);
+    int lowest = 100000, highest = -100000;
+    bool any = false;
+    for (int j = 0; j < kCells; ++j) {
+        for (int i = 0; i < kCells; ++i) {
+            const worldgen::LodColumn& c = grid.at(i, j);
+            if (c.empty) continue;
+            any = true;
+            lowest = std::min(lowest, std::min(static_cast<int>(c.floor), static_cast<int>(c.height)));
+            highest = std::max(highest, static_cast<int>(c.height));
+        }
+    }
+    if (!any) return out;
+    const int vc = cell <= 2 ? 1 : (cell <= 8 ? 2 : (cell <= 32 ? 4 : (cell <= 128 ? 8 : 16)));
+    const int bottomY = floorDiv(lowest - skirt, vc) * vc;
+    const int topBoundary = ceilDiv(highest + 1, vc) * vc;
+    const int ny = std::max(1, (topBoundary - bottomY) / vc);
+    // The volume carries one ring of neighbouring columns round the tile: faces on the tile's edge are culled
+    // against the real neighbour instead of being emitted as a dark wall along every tile boundary.
+    const int nx = kCells + 2, nz = kCells + 2;
+    std::vector<Voxel> vol(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) * static_cast<std::size_t>(nz));
+    const auto atIndex = [&](int x, int ky, int z) -> std::size_t {
+        return (static_cast<std::size_t>(ky) * static_cast<std::size_t>(nz) + static_cast<std::size_t>(z)) * static_cast<std::size_t>(nx) + static_cast<std::size_t>(x);
+    };
+    const auto topOfColumn = [&](int i, int j) {
+        const worldgen::LodColumn& c = grid.at(i, j);
+        return static_cast<int>(c.water && !c.real ? kSea : c.height);
+    };
+    const auto lightOf = [&](int i, int j) -> std::uint8_t {
+        const worldgen::LodColumn& c = grid.at(i, j);
+        const int here = topOfColumn(i, j);
+        int higher = 0;
+        higher += topOfColumn(i, j - 1) > here ? 1 : 0;
+        higher += topOfColumn(i, j + 1) > here ? 1 : 0;
+        higher += topOfColumn(i - 1, j) > here ? 1 : 0;
+        higher += topOfColumn(i + 1, j) > here ? 1 : 0;
+        const int relief = 255 - higher * 22;
+        if (!c.real) return static_cast<std::uint8_t>(relief);
+        return static_cast<std::uint8_t>((static_cast<unsigned>(c.shade) * static_cast<unsigned>(relief) + 127u) / 255u);
+    };
+    const auto scaleByte = [](std::uint8_t v, int light) {
+        return static_cast<std::uint8_t>((static_cast<unsigned>(v) * static_cast<unsigned>(light) + 127u) / 255u);
+    };
+    static constexpr int kDi[4] = {-1, 1, 0, 0}, kDj[4] = {0, 0, -1, 1};
+    for (int vj = 0; vj < nz; ++vj) {
+        const int j = vj - 1;
+        for (int vi = 0; vi < nx; ++vi) {
+            const int i = vi - 1;
+            const worldgen::LodColumn& c = grid.at(i, j);
+            if (c.empty) continue;
+            const bool main = i >= 0 && i < kCells && j >= 0 && j < kCells;
+            const int light = main ? lightOf(i, j) : 255;
+            int layers = std::max(1, static_cast<int>(std::lround(static_cast<double>(c.height - bottomY) / static_cast<double>(vc))));
+            layers = std::min(layers, ny);
+            bool nearEmpty = false, onEdge = false;
+            if (main) {
+                for (int d = 0; d < 4; ++d) {
+                    const int ni = i + kDi[d], nj = j + kDj[d];
+                    if ((d == 0 && i == 0) || (d == 1 && i == kCells - 1) || (d == 2 && j == 0) || (d == 3 && j == kCells - 1)) onEdge = true;
+                    if (grid.at(ni, nj).empty) nearEmpty = true;
+                }
+            }
+            int firstLayer = 0;
+            if (nearEmpty) {
+                const int keep = onEdge ? skirt : 8;
+                const int colBottom = std::max(static_cast<int>(c.height) - keep, -64);
+                if (colBottom > bottomY) firstLayer = std::max(0, (colBottom - bottomY) / vc);
+            }
+            if (c.water) {
+                const std::uint16_t layer = topLayer(c, textures);
+                if (layer == 0) continue;
+                const bool liquid = !c.ice && !c.lava;
+                Voxel v;
+                v.kind = liquid ? 2 : 1;
+                v.layerSide = c.real && c.sideLayer != 0 ? c.sideLayer : layer;
+                v.layerTop = layer;
+                v.r = scaleByte(c.r, light);
+                v.g = scaleByte(c.g, light);
+                v.b = scaleByte(c.b, light);
+                v.tr = v.r;
+                v.tg = v.g;
+                v.tb = v.b;
+                for (int ky = firstLayer; ky < layers; ++ky) vol[atIndex(vi, ky, vj)] = v;
+                continue;
+            }
+            const bool predictedTree = !c.real && c.tree != 0 && c.canopy > 0 && c.canopyLow > 0;
+            if (predictedTree) {
+                // Seed-math trees as real 3D crowns: solid ground up to its surface, the log trunk, air gaps, and
+                // the leaf layers from canopyLow to the top (instead of a solid pillar of leaves down to the ground).
+                worldgen::LodColumn gc = c;
+                gc.height = c.floor;
+                gc.canopy = 0;
+                gc.canopyLow = 0;
+                gc.trunk = false;
+                gc.tree = 0;
+                std::array<Band, kMaxBands> bands{};
+                const int bandCount = wallBands(gc, bottomY, gc.height, textures, bands, true);
+                const std::uint16_t topGround = topLayer(gc, textures);
+                int groundLayers = std::max(1, static_cast<int>(std::lround(static_cast<double>(c.floor - bottomY) / static_cast<double>(vc))));
+                groundLayers = std::clamp(groundLayers, 1, layers);
+                for (int ky = firstLayer; ky < groundLayers; ++ky) {
+                    const int yTop = bottomY + (ky + 1) * vc;
+                    int sampleY = std::min(yTop - 1, static_cast<int>(gc.height) - 1);
+                    if (sampleY < bottomY) sampleY = bottomY;
+                    const Band* chosen = nullptr;
+                    for (int b = 0; b < bandCount; ++b) {
+                        if (sampleY >= bands[static_cast<std::size_t>(b)].low && sampleY < bands[static_cast<std::size_t>(b)].high) {
+                            chosen = &bands[static_cast<std::size_t>(b)];
+                            break;
+                        }
+                    }
+                    if (chosen == nullptr || chosen->layer == 0) continue;
+                    Voxel v;
+                    v.kind = 1;
+                    v.layerSide = chosen->layer;
+                    v.r = scaleByte(chosen->tint[0], light);
+                    v.g = scaleByte(chosen->tint[1], light);
+                    v.b = scaleByte(chosen->tint[2], light);
+                    if (ky == groundLayers - 1 && topGround != 0) {
+                        v.layerTop = topGround;
+                        v.tr = scaleByte(c.r, light);
+                        v.tg = scaleByte(c.g, light);
+                        v.tb = scaleByte(c.b, light);
+                    } else {
+                        v.layerTop = v.layerSide;
+                        v.tr = v.r;
+                        v.tg = v.g;
+                        v.tb = v.b;
+                    }
+                    vol[atIndex(vi, ky, vj)] = v;
+                }
+                const int leafStart = std::clamp((c.canopyLow - bottomY) / vc, groundLayers, std::max(groundLayers, layers - 1));
+                if (c.trunk) {
+                    const std::uint8_t wr = scaleByte(255, light), wg = wr, wb = wr;
+                    for (int ky = std::max(firstLayer, groundLayers); ky < leafStart; ++ky) {
+                        Voxel v;
+                        v.kind = 1;
+                        v.layerSide = v.layerTop = textures.log;
+                        v.r = v.tr = wr;
+                        v.g = v.tg = wg;
+                        v.b = v.tb = wb;
+                        vol[atIndex(vi, ky, vj)] = v;
+                    }
+                }
+                const std::uint16_t leafLayer = textures.leaves[std::min<std::size_t>(static_cast<std::size_t>(c.tree), textures.leaves.size() - 1)];
+                for (int ky = leafStart; ky < layers; ++ky) {
+                    if (ky < firstLayer) continue;
+                    Voxel v;
+                    v.kind = 1;
+                    v.layerSide = v.layerTop = leafLayer;
+                    v.r = v.tr = scaleByte(c.r, light);
+                    v.g = v.tg = scaleByte(c.g, light);
+                    v.b = v.tb = scaleByte(c.b, light);
+                    vol[atIndex(vi, ky, vj)] = v;
+                }
+                continue;
+            }
+            std::array<Band, kMaxBands> bands{};
+            const int bandCount = wallBands(c, bottomY, c.height, textures, bands, true);
+            const std::uint16_t topL = topLayer(c, textures);
+            for (int ky = firstLayer; ky < layers; ++ky) {
+                const int yTop = bottomY + (ky + 1) * vc;
+                int sampleY = std::min(yTop - 1, static_cast<int>(c.height) - 1);
+                if (sampleY < bottomY) sampleY = bottomY;
+                const Band* chosen = nullptr;
+                for (int b = 0; b < bandCount; ++b) {
+                    if (sampleY >= bands[static_cast<std::size_t>(b)].low && sampleY < bands[static_cast<std::size_t>(b)].high) {
+                        chosen = &bands[static_cast<std::size_t>(b)];
+                        break;
+                    }
+                }
+                if (chosen == nullptr || chosen->layer == 0) continue;
+                Voxel v;
+                v.kind = 1;
+                v.layerSide = chosen->layer;
+                v.r = scaleByte(chosen->tint[0], light);
+                v.g = scaleByte(chosen->tint[1], light);
+                v.b = scaleByte(chosen->tint[2], light);
+                if (ky == layers - 1 && topL != 0) {
+                    v.layerTop = topL;
+                    v.tr = scaleByte(c.r, light);
+                    v.tg = scaleByte(c.g, light);
+                    v.tb = scaleByte(c.b, light);
+                } else {
+                    v.layerTop = v.layerSide;
+                    v.tr = v.r;
+                    v.tg = v.g;
+                    v.tb = v.b;
+                }
+                vol[atIndex(vi, ky, vj)] = v;
+            }
+        }
+    }
+
+    const Voxel emptyVoxel{};
+    const auto get = [&](int x, int ky, int z) -> const Voxel& {
+        if (x < 0 || x >= nx || ky < 0 || ky >= ny || z < 0 || z >= nz) return emptyVoxel;
+        return vol[atIndex(x, ky, z)];
+    };
+    const auto solidAt = [&](int x, int ky, int z) -> int { return get(x, ky, z).kind != 0 ? 1 : 0; };
+    const auto aoLevel = [](int side1, int side2, int corner) -> std::uint8_t {
+        if (side1 != 0 && side2 != 0) return 0;
+        return static_cast<std::uint8_t>(3 - (side1 + side2 + corner));
+    };
+    const auto pack = [](std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t kind) {
+        return static_cast<std::uint64_t>(layer) | (static_cast<std::uint64_t>(r) << 16) | (static_cast<std::uint64_t>(g) << 24) |
+               (static_cast<std::uint64_t>(b) << 32) | (static_cast<std::uint64_t>(kind) << 40);
+    };
+    int lowestVertex = 100000, highestVertex = -100000;
+    const auto put = [&](int x, int y, int z, std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t face, std::uint8_t ao = 3) {
+        const auto which = static_cast<std::uint8_t>(out.size() & 3u);
+        const std::uint8_t flat = layer == textures.water ? kFlatPictureBit : 0;
+        out.push_back({static_cast<std::int16_t>(x), static_cast<std::int16_t>(y), static_cast<std::int16_t>(z), layer, r, g, b,
+                       static_cast<std::uint8_t>(face | (which << kCornerShift) | flat | static_cast<std::uint8_t>((ao & 3u) << 6))});
+        lowestVertex = std::min(lowestVertex, y);
+        highestVertex = std::max(highestVertex, y);
+    };
+    const auto shadedByte = [](std::uint8_t c, float shade) {
+        return static_cast<std::uint8_t>(std::min(255.0f, std::floor(static_cast<float>(c) * shade + 0.5f)));
+    };
+    std::vector<std::uint64_t> mask;
+    const auto greedy = [&](int w, int h, auto&& keyAt, auto&& emit) {
+        mask.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
+        for (int b = 0; b < h; ++b) {
+            for (int a = 0; a < w; ++a) mask[static_cast<std::size_t>(b) * static_cast<std::size_t>(w) + static_cast<std::size_t>(a)] = keyAt(a, b);
+        }
+        for (int b = 0; b < h; ++b) {
+            for (int a = 0; a < w;) {
+                const std::uint64_t key = mask[static_cast<std::size_t>(b) * static_cast<std::size_t>(w) + static_cast<std::size_t>(a)];
+                if (key == 0) {
+                    ++a;
+                    continue;
+                }
+                int a2 = a + 1;
+                while (a2 < w && mask[static_cast<std::size_t>(b) * static_cast<std::size_t>(w) + static_cast<std::size_t>(a2)] == key) ++a2;
+                int b2 = b + 1;
+                for (; b2 < h; ++b2) {
+                    bool same = true;
+                    for (int aa = a; aa < a2; ++aa) {
+                        if (mask[static_cast<std::size_t>(b2) * static_cast<std::size_t>(w) + static_cast<std::size_t>(aa)] != key) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (!same) break;
+                }
+                for (int bb = b; bb < b2; ++bb) {
+                    for (int aa = a; aa < a2; ++aa) mask[static_cast<std::size_t>(bb) * static_cast<std::size_t>(w) + static_cast<std::size_t>(aa)] = 0;
+                }
+                emit(a, a2, b, b2, key);
+                a = a2;
+            }
+        }
+    };
+    const auto decode = [](std::uint64_t key, std::uint16_t& layer, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) {
+        layer = static_cast<std::uint16_t>(key & 0xFFFFu);
+        r = static_cast<std::uint8_t>((key >> 16) & 0xFFu);
+        g = static_cast<std::uint8_t>((key >> 24) & 0xFFu);
+        b = static_cast<std::uint8_t>((key >> 32) & 0xFFu);
+    };
+    // Tops and bottoms (interior cells only; x and z in the mask are world cell coordinates 0 .. kCells-1,
+    // their volume coordinates are +1 because of the ring).
+    for (int ky = 0; ky < ny; ++ky) {
+        greedy(kCells, kCells,
+               [&](int x, int z) -> std::uint64_t {
+                   const Voxel& v = get(x + 1, ky, z + 1);
+                   if (v.kind == 0 || v.layerTop == 0 || get(x + 1, ky + 1, z + 1).kind != 0) return 0;
+                   return pack(v.layerTop, v.tr, v.tg, v.tb, v.kind);
+               },
+               [&](int x0, int x1, int z0, int z1, std::uint64_t key) {
+                   std::uint16_t layer;
+                   std::uint8_t r, g, b;
+                   decode(key, layer, r, g, b);
+                   const int y = bottomY + (ky + 1) * vc;
+                   const int ly = ky + 1;
+                   const auto topAo = [&](int cx, int dx, int cz, int dz) {
+                       return aoLevel(solidAt(cx + dx, ly, cz), solidAt(cx, ly, cz + dz), solidAt(cx + dx, ly, cz + dz));
+                   };
+                   put(x0, y, z0, layer, r, g, b, kFaceTop, topAo(x0 + 1, -1, z0 + 1, -1));
+                   put(x0, y, z1, layer, r, g, b, kFaceTop, topAo(x0 + 1, -1, z1, 1));
+                   put(x1, y, z1, layer, r, g, b, kFaceTop, topAo(x1, 1, z1, 1));
+                   put(x1, y, z0, layer, r, g, b, kFaceTop, topAo(x1, 1, z0 + 1, -1));
+               });
+        greedy(kCells, kCells,
+               [&](int x, int z) -> std::uint64_t {
+                   const Voxel& v = get(x + 1, ky, z + 1);
+                   if (v.kind == 0 || v.layerSide == 0 || get(x + 1, ky - 1, z + 1).kind != 0) return 0;
+                   return pack(v.layerSide, v.r, v.g, v.b, v.kind);
+               },
+               [&](int x0, int x1, int z0, int z1, std::uint64_t key) {
+                   std::uint16_t layer;
+                   std::uint8_t r, g, b;
+                   decode(key, layer, r, g, b);
+                   r = shadedByte(r, 0.5f);
+                   g = shadedByte(g, 0.5f);
+                   b = shadedByte(b, 0.5f);
+                   const int y = bottomY + ky * vc;
+                   const int ly = ky - 1;
+                   const auto bottomAo = [&](int cx, int dx, int cz, int dz) {
+                       return aoLevel(solidAt(cx + dx, ly, cz), solidAt(cx, ly, cz + dz), solidAt(cx + dx, ly, cz + dz));
+                   };
+                   put(x0, y, z0, layer, r, g, b, kFaceTop, bottomAo(x0 + 1, -1, z0 + 1, -1));
+                   put(x0, y, z1, layer, r, g, b, kFaceTop, bottomAo(x0 + 1, -1, z1, 1));
+                   put(x1, y, z1, layer, r, g, b, kFaceTop, bottomAo(x1, 1, z1, 1));
+                   put(x1, y, z0, layer, r, g, b, kFaceTop, bottomAo(x1, 1, z0 + 1, -1));
+               });
+    }
+    // East and west walls.
+    for (int ix = 0; ix < kCells; ++ix) {
+        const int ex = ix + 1;
+        for (int dir = 0; dir < 2; ++dir) {
+            const int dx = dir == 0 ? -1 : 1;
+            const std::uint8_t face = dir == 0 ? kFaceWest : kFaceEast;
+            const int x = dir == 0 ? ix : ix + 1;
+            const int nex = ex + dx;
+            greedy(kCells, ny,
+                   [&](int z, int ky) -> std::uint64_t {
+                       const Voxel& v = get(ex, ky, z + 1);
+                       if (v.kind == 0 || v.layerSide == 0 || get(nex, ky, z + 1).kind != 0) return 0;
+                       return pack(v.layerSide, v.r, v.g, v.b, v.kind);
+                   },
+                   [&](int z0, int z1, int ky0, int ky1, std::uint64_t key) {
+                       std::uint16_t layer;
+                       std::uint8_t r, g, b;
+                       decode(key, layer, r, g, b);
+                       r = shadedByte(r, 0.6f);
+                       g = shadedByte(g, 0.6f);
+                       b = shadedByte(b, 0.6f);
+                       const int yLow = bottomY + ky0 * vc, yHigh = bottomY + (ky1 + 1) * vc;
+                       const auto wallAo = [&](int cz, int dz, int kyBase, int dy) {
+                           const int ly = kyBase + dy;
+                           return aoLevel(solidAt(nex, ly, cz), solidAt(nex, kyBase, cz + dz), solidAt(nex, ly, cz + dz));
+                       };
+                       put(x, yLow, z0, layer, r, g, b, face, wallAo(z0 + 1, -1, ky0, -1));
+                       put(x, yHigh, z0, layer, r, g, b, face, wallAo(z0 + 1, -1, ky1, 1));
+                       put(x, yHigh, z1, layer, r, g, b, face, wallAo(z1, 1, ky1, 1));
+                       put(x, yLow, z1, layer, r, g, b, face, wallAo(z1, 1, ky0, -1));
+                   });
+        }
+    }
+    // North and south walls.
+    for (int iz = 0; iz < kCells; ++iz) {
+        const int ez = iz + 1;
+        for (int dir = 0; dir < 2; ++dir) {
+            const int dz = dir == 0 ? -1 : 1;
+            const std::uint8_t face = dir == 0 ? kFaceNorth : kFaceSouth;
+            const int z = dir == 0 ? iz : iz + 1;
+            const int nez = ez + dz;
+            greedy(kCells, ny,
+                   [&](int x, int ky) -> std::uint64_t {
+                       const Voxel& v = get(x + 1, ky, ez);
+                       if (v.kind == 0 || v.layerSide == 0 || get(x + 1, ky, nez).kind != 0) return 0;
+                       return pack(v.layerSide, v.r, v.g, v.b, v.kind);
+                   },
+                   [&](int x0, int x1, int ky0, int ky1, std::uint64_t key) {
+                       std::uint16_t layer;
+                       std::uint8_t r, g, b;
+                       decode(key, layer, r, g, b);
+                       r = shadedByte(r, 0.8f);
+                       g = shadedByte(g, 0.8f);
+                       b = shadedByte(b, 0.8f);
+                       const int yLow = bottomY + ky0 * vc, yHigh = bottomY + (ky1 + 1) * vc;
+                       const auto wallAo = [&](int cx, int dx, int kyBase, int dy) {
+                           const int ly = kyBase + dy;
+                           return aoLevel(solidAt(cx, ly, nez), solidAt(cx + dx, kyBase, nez), solidAt(cx + dx, ly, nez));
+                       };
+                       put(x0, yLow, z, layer, r, g, b, face, wallAo(x0 + 1, -1, ky0, -1));
+                       put(x0, yHigh, z, layer, r, g, b, face, wallAo(x0 + 1, -1, ky1, 1));
+                       put(x1, yHigh, z, layer, r, g, b, face, wallAo(x1, 1, ky1, 1));
+                       put(x1, yLow, z, layer, r, g, b, face, wallAo(x1, 1, ky0, -1));
+                   });
+        }
+    }
+    if (!out.empty()) {
+        minY = static_cast<float>(lowestVertex);
+        maxY = static_cast<float>(highestVertex);
+    }
+    return out;
+}
+
 void LodRenderer::blendHybrid(worldgen::LodGrid& grid) { blendHybridGrid(grid); }
 
 LodRenderer::Tile* LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode mode, bool replace) {
@@ -896,7 +1307,7 @@ LodRenderer::Tile* LodRenderer::request(const TileKey& key, double priority, wor
                 r.fullReal = build->fullReal && realColumns == build->totalColumns;
                 r.realColumns = build->realColumns;
                 r.totalColumns = build->totalColumns;
-                r.vertices = buildColumns(build->grid, build->cell, textures, r.minY, r.maxY);
+                r.vertices = buildVoxels(build->grid, build->cell, textures, r.minY, r.maxY);
             }
             std::lock_guard<std::mutex> lock(shared->mutex);
             shared->done.push_back(std::move(r));
@@ -1121,7 +1532,7 @@ LodRenderer::Bench LodRenderer::bench(double camX, double camZ, int nearChunks, 
             const std::size_t t = nextTile.fetch_add(1);
             if (t >= builds.size()) return;
             float minY = 0.0f, maxY = 0.0f;
-            const std::vector<Vertex> quads = buildColumns(builds[t]->grid, builds[t]->cell, textures_, minY, maxY);
+            const std::vector<Vertex> quads = buildVoxels(builds[t]->grid, builds[t]->cell, textures_, minY, maxY);
             vertices.fetch_add(static_cast<long>(quads.size()));
         }
     };

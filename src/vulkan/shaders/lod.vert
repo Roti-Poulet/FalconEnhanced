@@ -20,6 +20,7 @@ layout(location = 3) flat out float vLayer;
 layout(location = 4) flat out float vFlat;
 layout(location = 5) out vec2 vXZ;
 layout(location = 6) out vec3 vPos;
+layout(location = 7) flat out float vFace;
 void main() {
     vec3 block = vec3(aPos.x * u.uCell, aPos.y, aPos.z * u.uCell);
     vec3 p = block + u.uOffset;
@@ -39,8 +40,11 @@ void main() {
     else grown = vec3(0.0, down * grow, alongX * grow);
     gl_Position = u.uViewProj * vec4(p + grown, 1.0);
     gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;
-    float ao = (face != 0 && (corner == 0 || corner == 3)) ? 0.82 : 1.0;
-    vColor = aColor.rgb * ao;
+    int aoBits = (bits >> 6) & 3;
+    float ao = 0.56 + 0.14666667 * float(aoBits);
+    float wallAo = (face != 0 && (corner == 0 || corner == 3)) ? 0.9 : 1.0;
+    vColor = aColor.rgb * ao * wallAo;
+    vFace = float(face);
     vDist = dist;
     vPos = p;
     vUv = face == 0 ? block.xz : (face < 3 ? vec2(block.x, -block.y) : vec2(block.z, -block.y));

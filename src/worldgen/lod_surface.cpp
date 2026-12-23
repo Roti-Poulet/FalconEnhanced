@@ -402,6 +402,8 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
             int reach = 0;
             for (std::uint8_t kind : trees.kinds) reach = std::max(reach, kind == 0 ? 0 : lodTreeCrownRadius(kind));
             int bestTop = -1;
+            int bestLow = 0;
+            bool bestTrunk = false;
             std::uint8_t bestKind = trees.kind;
             if (cell > 2) {
                 // A coarse cell aggregates a 2x2 mini-pyramid of child samples: coverage keeps the ground/height intact
@@ -433,6 +435,8 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                     }
                     bestKind = best;
                     bestTop = topSum / hits;
+                    bestLow = std::max(floor + 1, bestTop - 4);
+                    bestTrunk = false;
                 }
             } else {
             for (int tz = z - reach; tz <= z + reach; ++tz) {
@@ -450,18 +454,20 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                         if (kind == kLodTreeNone || std::abs(tx - x) > lodTreeCrownRadius(kind) || std::abs(tz - z) > lodTreeCrownRadius(kind)) continue;
                         LodCrownColumn crown[64];
                         const int n = lodTreeCrown(kind, h, crown, 64);
-                        bool holds = false;
+                        int hit = -1;
                         for (int c = 0; c < n; ++c) {
                             if (tx + crown[c].dx == x && tz + crown[c].dz == z) {
-                                holds = true;
+                                hit = c;
                                 break;
                             }
                         }
-                        if (!holds) continue;
+                        if (hit < 0) continue;
                         const int top = floor + lodTreeTop(kind, h);
                         if (top > bestTop) {
                             bestTop = top;
                             bestKind = kind;
+                            bestLow = top - crown[hit].low;
+                            bestTrunk = (crown[hit].dx == 0 && crown[hit].dz == 0) && (x == tx && z == tz);
                         }
                         continue;
                     }
@@ -493,6 +499,8 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                 }
                 out.height = static_cast<std::int16_t>(bestTop);
                 out.canopy = static_cast<std::uint8_t>(std::min(bestTop - floor, 255));
+                out.canopyLow = static_cast<std::int16_t>(std::clamp(bestLow > 0 ? bestLow : floor, floor, bestTop));
+                out.trunk = bestTrunk;
                 out.tree = bestKind;
             }
         }

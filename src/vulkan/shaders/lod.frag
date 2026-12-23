@@ -7,6 +7,7 @@ layout(location = 3) flat in float vLayer;
 layout(location = 4) flat in float vFlat;
 layout(location = 5) in vec2 vXZ;
 layout(location = 6) in vec3 vPos;
+layout(location = 7) flat in float vFace;
 layout(std140, set = 0, binding = 0) uniform Block {
     mat4 uViewProj;
     vec3 uOffset;
@@ -49,8 +50,16 @@ void main() {
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
     vec3 viewDir = normalize(-vPos);
     if (dot(n, viewDir) < 0.0) n = -n;
-    vec3 sunDir = normalize(vec3(0.35, 0.85, 0.40));
-    float relief = 0.82 + 0.18 * clamp(dot(n, sunDir), 0.0, 1.0);
+    vec3 faceN;
+    if (vFace < 0.5) faceN = vec3(0.0, 1.0, 0.0);
+    else if (vFace < 1.5) faceN = vec3(0.0, 0.0, -1.0);
+    else if (vFace < 2.5) faceN = vec3(0.0, 0.0, 1.0);
+    else if (vFace < 3.5) faceN = vec3(-1.0, 0.0, 0.0);
+    else faceN = vec3(1.0, 0.0, 0.0);
+    vec3 sunDir = normalize(vec3(0.42, 0.82, 0.38));
+    float sun = clamp(dot(faceN, sunDir), 0.0, 1.0);
+    float relief = 0.78 + 0.22 * sun;
+    relief *= 0.96 + 0.04 * clamp(dot(n, sunDir), 0.0, 1.0);
     vec3 col = rgb * vColor * relief;
     vec3 halfDir = normalize(sunDir + viewDir);
     if (vFlat > 0.5) {

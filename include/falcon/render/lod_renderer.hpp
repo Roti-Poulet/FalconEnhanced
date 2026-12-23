@@ -163,7 +163,8 @@ public:
     // 12 bytes: the place in the tile (x and z in cells, y in blocks), the picture (a layer of the texture array), the tint with the face's shade already in it, and which way the face
     // looks (kFaceTop, kFaceNorth, kFaceSouth, kFaceWest or kFaceEast, which says how the picture is laid on it) in the low three bits of `face`, and which of the quad's four corners the
     // vertex is (0..3) in the two bits from kCornerShift on (the shader grows each quad a little by it, so that no crack is left between quads); bit kFlatPictureBit says the picture is the sea's: it is
-    // read at its smallest size (one colour), so the sea is the same colour near and far (a picture read at a larger size was a third brighter than the same sea far away).
+    // read at its smallest size (one colour), so the sea is the same colour near and far (a picture read at a larger size was a third brighter than the same sea far away); the two bits from kAoShift
+    // hold the per-vertex voxel ambient occlusion (0 darkest .. 3 open).
     struct Vertex {
         std::int16_t x, y, z;
         std::uint16_t layer;
@@ -173,8 +174,11 @@ public:
     static constexpr std::uint8_t kFaceTop = 0, kFaceNorth = 1, kFaceSouth = 2, kFaceWest = 3, kFaceEast = 4;
     static constexpr int kFaceMask = 7, kCornerShift = 3, kCornerMask = 3;
     static constexpr std::uint8_t kFlatPictureBit = 32;
+    static constexpr int kAoShift = 6;
     // The columns of a tile as vertices (four to a quad), and the lowest and highest y among them. (Public for the tests.)
     [[nodiscard]] static std::vector<Vertex> buildColumns(const worldgen::LodGrid& grid, int cell, const LodTextures& textures, float& minY, float& maxY);
+    // The same tile as full 3D voxel sections (solid/water cells over the tile's vertical range), greedy-meshed face by face.
+    [[nodiscard]] static std::vector<Vertex> buildVoxels(const worldgen::LodGrid& grid, int cell, const LodTextures& textures, float& minY, float& maxY);
     // Softens the real/predicted edge by moving the heights of the columns within two cells of it part of the way
     // toward the other kind (only the height; materials change at a wall). Public for the tests.
     static void blendHybrid(worldgen::LodGrid& grid);
