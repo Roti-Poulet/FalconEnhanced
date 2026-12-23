@@ -260,6 +260,31 @@ std::string ChatScreen::coloredInput() const {
     return out;
 }
 
+std::string ChatScreen::coloredSuggestion(std::string_view chosen) const {
+    if (services_.session == nullptr || input_.empty() || input_[0] != U'/' || chosen.empty()) return std::string(chosen);
+    const CommandTree* tree = services_.session->commandTree();
+    if (tree == nullptr) return std::string(chosen);
+    const std::string text = encodeUtf8(input_).substr(1);
+    const CommandParse parse = parseCommand(*tree, services_.session->commandContext(), text);
+    const std::size_t fromChars = std::min(static_cast<std::size_t>(suggestionBase_) + suggestions_.start, input_.size());
+    const std::size_t encodedFrom = encodeUtf8(input_.substr(0, fromChars)).size();
+    const std::size_t fromBytes = encodedFrom > 0 ? encodedFrom - 1 : 0;  // parseCommand sees text without '/'
+    int argument = 0;
+    bool isArgument = false;
+    for (const CommandPart& part : parse.parts) {
+        if (part.node->isArgument()) {
+            if (part.start <= fromBytes && fromBytes <= part.end + 1) {
+                isArgument = true;
+                break;
+            }
+            ++argument;
+        }
+    }
+    if (!isArgument) return std::string(chosen);
+    static const char kColors[] = {'b', 'e', 'a', 'd', '6'};
+    return std::string(kSection) + kColors[argument % 5] + std::string(chosen) + kSection + "r";
+}
+
 void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime& time) {
     font_ = &g.font();
     // The server's answer to the last command_suggestion (it is on its way for a couple of frames): the game replaces the list it worked out with what the
@@ -342,7 +367,12 @@ void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime&
         for (int i = 0; i < count; ++i) {
             const int index = firstShown_ + i;
             if (index >= static_cast<int>(suggestions_.list.size())) break;
-            g.text(suggestions_.list[static_cast<std::size_t>(index)], static_cast<float>(x), static_cast<float>(top + i * kRowHeight + 2), index == selected_ ? kSelectedColor : kListColor);
+            const std::uint32_t fallback = index == selected_ ? kSelectedColor : kListColor;
+            float sx = static_cast<float>(x);
+            for (const TextSpan& span : parseLegacyFormatting(coloredSuggestion(suggestions_.list[static_cast<std::size_t>(index)]))) {
+                g.text(span.text, sx, static_cast<float>(top + i * kRowHeight + 2), span.hasColor ? span.rgb : fallback, true, span.underlined, span.bold);
+                sx += static_cast<float>(g.textWidth(span.text, span.bold));
+            }
         }
     } else if (!commandError_.empty() || !usage_.empty()) {
         std::vector<std::pair<std::string, std::uint32_t>> lines;

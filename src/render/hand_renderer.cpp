@@ -945,8 +945,9 @@ void HandRenderer::renderGroundItems(WorldRenderer& world, const Matrix4f& viewP
         if (px * px + py * py + pz * pz > 64.0 * 64.0) return;
         const DisplayModel& model = modelFor(e.stack, "ground", ItemIcons::stackProperties(e.stack));
         if (model.empty) return;
-        const double bob = std::sin(age / 10.0 + e.bobOffset) * 0.1 + 0.1;
-        const M4 base = translate(px, py + bob + 0.0625 - model.minY, pz) * rotY((age / 20.0 + e.bobOffset) / kDeg);
+        const double bob = e.noBob ? 0.0 : std::sin(age / 10.0 + e.bobOffset) * 0.1 + 0.1;
+        const double spin = e.noBob ? age * 20.0 : (age / 20.0 + e.bobOffset) / kDeg;
+        const M4 base = translate(px, py + bob + 0.0625 - model.minY, pz) * rotY(spin);
         const M4 transform = applyTransform(model.transform, false) * translate(-0.5, -0.5, -0.5);
         int sky = 15, block = 0;
         world.lightAtWithCarried(static_cast<int>(std::floor(e.x)), static_cast<int>(std::floor(e.y + 0.1)), static_cast<int>(std::floor(e.z)), sky, block);

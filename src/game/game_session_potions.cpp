@@ -375,6 +375,7 @@ void GameSession::renderPotions(const std::array<double, 3>& camPos) {
         e.zo = p.zo;
         e.age = p.age;
         e.pickupDelay = ItemEntity::kNeverPickUp;
+        e.noBob = p.throwable == "ender_eye";
         shown.push_back(std::move(e));
     }
     if (!shown.empty()) hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, shown, partialTick_);

@@ -6,6 +6,7 @@
 #include "falcon/ui/screen.hpp"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace falcon {
@@ -45,6 +46,7 @@ private:
     // Does what a clicked piece of the log asks for (a link, a command, the clipboard), as the game's handleComponentClicked does.
     void runClick(const ChatClick& click);
     [[nodiscard]] std::string coloredInput() const;
+    [[nodiscard]] std::string coloredSuggestion(std::string_view chosen) const;
 
     ScreenServices& services_;
     std::u32string input_;

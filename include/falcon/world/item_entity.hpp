@@ -29,6 +29,7 @@ struct ItemEntity {
     int pickupDelay = 10;  // ticks until the player may take it (a dropped block 10, a thrown item 40)
     int id = 0;
     bool onGround = false;
+    bool noBob = false;  // entity-rendered flying item (Eye of Ender), not a dropped stack
     float bobOffset = 0.0f;  // radians: where in its bobbing and spinning this item starts
 
     [[nodiscard]] Aabb box() const { return {x - kSize / 2.0, y, z - kSize / 2.0, x + kSize / 2.0, y + kSize, z + kSize / 2.0}; }
