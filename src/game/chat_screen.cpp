@@ -27,6 +27,33 @@ bool startsWithIgnoreCase(const std::string& text, const std::string& prefix) {
     }
     return true;
 }
+
+std::size_t utf8OffsetToChars(std::string_view text, std::size_t offset) {
+    offset = std::min(offset, text.size());
+    std::size_t chars = 0, at = 0;
+    while (at < offset) {
+        const unsigned char c = static_cast<unsigned char>(text[at]);
+        std::size_t width = 1;
+        if ((c & 0x80u) == 0) width = 1;
+        else if ((c & 0xE0u) == 0xC0u) width = 2;
+        else if ((c & 0xF0u) == 0xE0u) width = 3;
+        else if ((c & 0xF8u) == 0xF0u) width = 4;
+        at = std::min(at + width, offset);
+        ++chars;
+    }
+    return chars;
+}
+
+std::size_t utf16OffsetToChars(std::string_view text, std::size_t offset) {
+    const std::vector<char32_t> decoded = decodeUtf8(text);
+    std::size_t chars = 0, units = 0;
+    for (const char32_t cp : decoded) {
+        if (units >= offset) break;
+        units += cp > 0xFFFFu ? 2u : 1u;
+        ++chars;
+    }
+    return chars;
+}
 }  // namespace
 
 ChatScreen::ChatScreen(ScreenNavigator& navigator, ScreenServices& services, std::string initial)
@@ -97,6 +124,9 @@ void ChatScreen::setFromHistory(int delta) {
 // next (or the mistake, when what is typed cannot be a command). A line of chat text completes a word from the players' names instead.
 void ChatScreen::refreshCommand() {
     suggestions_ = CommandSuggestions();
+    suggestionLength_ = 0;
+    suggestionUnits_ = SuggestionUnits::CodePoints;
+    requestedCommand_.clear();
     usage_.clear();
     commandError_.clear();
     selected_ = 0;
@@ -117,6 +147,7 @@ void ChatScreen::refreshCommand() {
         std::sort(names.begin(), names.end());
         names.erase(std::unique(names.begin(), names.end()), names.end());
         suggestions_.start = start;
+        suggestionLength_ = cursor_ - start;
         suggestions_.list = std::move(names);
         suggestionBase_ = 0;
         return;
@@ -124,12 +155,15 @@ void ChatScreen::refreshCommand() {
     suggestionBase_ = 1;
     // The server knows what this client cannot (the players online, the entities a selector names): it is asked to complete the same text, and its answer
     // replaces what was worked out here when it comes (ClientboundCommandSuggestionsPacket, taken in render()).
-    services_.session->requestCommandSuggestions(encodeUtf8(input_.substr(1)));
+    requestedCommand_ = encodeUtf8(input_.substr(1));
+    services_.session->requestCommandSuggestions(requestedCommand_);
     const CommandTree* tree = services_.session->commandTree();
     if (tree == nullptr) return;
     const CommandContext context = services_.session->commandContext();
     const std::string before = encodeUtf8(input_.substr(1, cursor_ > 0 ? cursor_ - 1 : 0));
     suggestions_ = suggestCommands(*tree, context, before);
+    suggestionUnits_ = SuggestionUnits::Utf8Bytes;
+    suggestionLength_ = before.size() >= suggestions_.start ? before.size() - suggestions_.start : 0;
     if (!suggestions_.list.empty()) return;
     const CommandParse parse = parseCommand(*tree, context, before);
     if (!parse.complete && parse.end < before.size() && !parse.error.empty()) {
@@ -150,12 +184,36 @@ void ChatScreen::cycleSuggestion(int delta) {
     if (delta < 0 && selected_ == count - 1) firstShown_ = std::max(0, count - kSuggestionLines);
 }
 
+std::size_t ChatScreen::suggestionStartChars() const {
+    if (suggestionUnits_ == SuggestionUnits::CodePoints) {
+        return std::min(static_cast<std::size_t>(suggestionBase_) + suggestions_.start, input_.size());
+    }
+    const std::size_t base = std::min(static_cast<std::size_t>(suggestionBase_), input_.size());
+    const std::string command = encodeUtf8(input_.substr(base));
+    const std::size_t chars = suggestionUnits_ == SuggestionUnits::Utf16CodeUnits ? utf16OffsetToChars(command, suggestions_.start)
+                                                                                   : utf8OffsetToChars(command, suggestions_.start);
+    return std::min(base + chars, input_.size());
+}
+
+std::size_t ChatScreen::suggestionEndChars() const {
+    if (suggestionUnits_ == SuggestionUnits::CodePoints) {
+        return std::min(static_cast<std::size_t>(suggestionBase_) + suggestions_.start + suggestionLength_, input_.size());
+    }
+    const std::size_t base = std::min(static_cast<std::size_t>(suggestionBase_), input_.size());
+    const std::string command = encodeUtf8(input_.substr(base));
+    const std::size_t endOffset = suggestions_.start + suggestionLength_;
+    const std::size_t chars = suggestionUnits_ == SuggestionUnits::Utf16CodeUnits ? utf16OffsetToChars(command, endOffset)
+                                                                                   : utf8OffsetToChars(command, endOffset);
+    return std::min(base + chars, input_.size());
+}
+
 // SuggestionsList.useSuggestion: the word being typed becomes the chosen suggestion.
 void ChatScreen::applySuggestion() {
     if (suggestions_.list.empty() || hidden_) return;
     const std::string& chosen = suggestions_.list[static_cast<std::size_t>(selected_)];
-    const std::size_t from = std::min(static_cast<std::size_t>(suggestionBase_) + suggestions_.start, input_.size());
-    input_.erase(from, cursor_ > from ? cursor_ - from : 0);
+    const std::size_t from = suggestionStartChars();
+    const std::size_t to = std::max(from, suggestionEndChars());
+    input_.erase(from, to - from);
     const std::vector<char32_t> decoded = decodeUtf8(chosen);
     const std::u32string text(decoded.begin(), decoded.end());
     input_.insert(from, text);
@@ -266,7 +324,7 @@ std::string ChatScreen::coloredSuggestion(std::string_view chosen) const {
     if (tree == nullptr) return std::string(chosen);
     const std::string text = encodeUtf8(input_).substr(1);
     const CommandParse parse = parseCommand(*tree, services_.session->commandContext(), text);
-    const std::size_t fromChars = std::min(static_cast<std::size_t>(suggestionBase_) + suggestions_.start, input_.size());
+    const std::size_t fromChars = suggestionStartChars();
     const std::size_t encodedFrom = encodeUtf8(input_.substr(0, fromChars)).size();
     const std::size_t fromBytes = encodedFrom > 0 ? encodedFrom - 1 : 0;  // parseCommand sees text without '/'
     int argument = 0;
@@ -293,13 +351,21 @@ void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime&
         int start = 0, length = 0;
         std::vector<std::string> list;
         if (services_.session->takeCommandSuggestions(start, length, list)) {
-            suggestions_.start = static_cast<std::size_t>(std::max(0, start));
-            suggestions_.list = std::move(list);
-            suggestionBase_ = 1;
-            selected_ = 0;
-            firstShown_ = 0;
-            usage_.clear();
-            commandError_.clear();
+            // The packet's range is relative to the command text without '/', and uses Java's UTF-16
+            // indices. Discard an answer that no longer describes the line that was requested; this also
+            // prevents a slow server response from replacing text after a local edit.
+            const std::string current = encodeUtf8(input_.substr(1));
+            if (current == requestedCommand_) {
+                suggestions_.start = static_cast<std::size_t>(std::max(0, start));
+                suggestionLength_ = static_cast<std::size_t>(std::max(0, length));
+                suggestionUnits_ = SuggestionUnits::Utf16CodeUnits;
+                suggestions_.list = std::move(list);
+                suggestionBase_ = 1;
+                selected_ = 0;
+                firstShown_ = 0;
+                usage_.clear();
+                commandError_.clear();
+            }
         }
     }
     if (services_.session != nullptr) {
@@ -340,7 +406,7 @@ void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime&
     const int caretX = 4 + g.textWidth(before);
     // The first suggestion's rest, as grey text after the caret (only when what is typed so far is a start of it).
     const bool listShown = !suggestions_.list.empty() && !hidden_;
-    const std::size_t typedFrom = std::min(static_cast<std::size_t>(suggestionBase_) + suggestions_.start, input_.size());
+    const std::size_t typedFrom = suggestionStartChars();
     if (listShown && cursor_ == input_.size()) {
         const std::string typed = encodeUtf8(input_.substr(typedFrom));
         const std::string& chosen = suggestions_.list[static_cast<std::size_t>(selected_)];

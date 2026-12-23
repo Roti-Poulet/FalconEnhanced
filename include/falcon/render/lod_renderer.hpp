@@ -8,7 +8,7 @@
 //
 // The world is cut into tiles of 32 x 32 cells. A tile of level L has cells of cmin * 2^L blocks, so the tiles of the next level are twice as wide, and which level a place gets
 // is decided by a quadtree: a tile is split into its four halves while its cells would look too coarse from the camera (a cell of more than k times its distance), so the
-// detail falls off smoothly out to the LOD radius. Tiles are made by the world's worker threads in three circles: a coarse stand-in fills the gap at once, then the
+// detail falls off smoothly out to the LOD radius. Tiles are made by the world's worker threads in three circles: the
 // near circle is made from the exact heights, the middle from a sparse corrected surface and the far end from the interpolated preliminary surface; kept while they
 // might be needed again, and drawn in a pass of their own: its own near and far plane, so that the depth buffer stays precise to 130 000 blocks,
 // and then the depth is cleared and the real chunks are drawn over it.
@@ -160,17 +160,20 @@ public:
     static constexpr int kMaxBands = 6;
     static constexpr int kMaxQuadsPerCell = 1 + 4 * kMaxBands;
 
-    // 12 bytes: the place in the tile (x and z in cells, y in blocks), the picture (a layer of the texture array), the tint with the face's shade already in it, and which way the face
-    // looks (kFaceTop, kFaceNorth, kFaceSouth, kFaceWest or kFaceEast, which says how the picture is laid on it) in the low three bits of `face`, and which of the quad's four corners the
-    // vertex is (0..3) in the two bits from kCornerShift on (the shader grows each quad a little by it, so that no crack is left between quads); bit kFlatPictureBit says the picture is the sea's: it is
-    // read at its smallest size (one colour), so the sea is the same colour near and far (a picture read at a larger size was a third brighter than the same sea far away); the two bits from kAoShift
-    // hold the per-vertex voxel ambient occlusion (0 darkest .. 3 open).
+    // 16 bytes: the place in the tile (x and z in cells, y in blocks), the picture (a layer of the texture array), the
+    // tint with the face's shade already in it, which way the face looks and the quad's corner and voxel AO (in `face`),
+    // and the sky/block light levels (0..255, the level times 17, so a normalised byte attribute is level/15) the light
+    // map is sampled with, exactly as the chunks' own vertices carry them. The two light bytes and two padding bytes are
+    // the vertex's second four-byte attribute.
+    // bit 5 of `face` says the picture is the sea's: it is read at its smallest size (one colour), so the sea is the same
+    // colour near and far; the two bits from kAoShift hold the per-vertex voxel ambient occlusion (0 darkest .. 3 open).
     struct Vertex {
         std::int16_t x, y, z;
         std::uint16_t layer;
         std::uint8_t r, g, b, face;
+        std::uint8_t sky = 255, block = 0, pad0 = 0, pad1 = 0;
     };
-    static_assert(sizeof(Vertex) == 12, "the LOD GPU vertex format is 12 bytes");
+    static_assert(sizeof(Vertex) == 16, "the LOD GPU vertex format is 16 bytes");
     static constexpr std::uint8_t kFaceTop = 0, kFaceNorth = 1, kFaceSouth = 2, kFaceWest = 3, kFaceEast = 4;
     static constexpr int kFaceMask = 7, kCornerShift = 3, kCornerMask = 3;
     static constexpr std::uint8_t kFlatPictureBit = 32;
@@ -218,13 +221,11 @@ private:
         bool hybrid = false;            // its last build had real summaries under it
         bool fullReal = false;          // ... and every column was real
         int realColumns = 0, totalColumns = 0;  // columns of the last build that came from a real chunk summary
-        double fadeStartSec = -1.0;     // when the current vertices arrived (negative: fully shown, not fading)
     };
     struct Draw {
         Tile* tile;
         TileKey key;
         float bias;
-        bool underlay = false;  // a coarser tile kept underneath a fading tile so the change is a cross-fade
     };
     struct Result {
         TileKey key;
@@ -346,7 +347,7 @@ private:
     // Seconds since the renderer was made, from the same clock every frame (the tiles' ages for eviction).
     std::chrono::steady_clock::time_point clockStart_ = std::chrono::steady_clock::now();
     double nowSec_ = 0.0;
-    // Where the camera is going (blocks a second, smoothed): the tiles the quadtree will want a moment from now are made before they are, so that walking does not meet a coarse stand-in.
+    // Where the camera is going (blocks a second, smoothed): the tiles the quadtree will want a moment from now are made before they are.
     double lastCamX_ = 0.0, lastCamZ_ = 0.0, velocityX_ = 0.0, velocityZ_ = 0.0;
     bool haveLastCam_ = false;
     std::chrono::steady_clock::time_point lastCamTime_;

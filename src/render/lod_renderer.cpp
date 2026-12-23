@@ -20,12 +20,14 @@ namespace {
 constexpr char kVertexShader[] = R"(// vk: lod.vert
 #version 330 core
 layout(location = 0) in vec4 aPos;     // x and z in cells, y in blocks, inside the tile; w: the layer of the picture
-layout(location = 1) in vec4 aColor;   // rgb: the tint with the shade of the face in it; a: the face (0 top, 1 north, 2 south, 3 west, 4 east), from bit 3 which corner of its quad this is (two bits), and bit 5: the picture is read at its smallest size
+layout(location = 1) in vec4 aColor;   // rgb: the tint with the shade of the face in it; a: the face (0 top, 1 north, 2 south, 3 west, 4 east), from bit 3 which corner of its quad this is (two bits), bit 5: the picture is read at its smallest size, bits 6-7: ambient occlusion
+layout(location = 2) in vec4 aLight;   // sky light, block light (0..1: level / 15, as the chunks' vertices carry them)
 uniform mat4 uViewProj;
 uniform vec3 uOffset;                  // where the tile's corner is, relative to the camera
 uniform float uCell;                   // the width of a cell, in blocks
-uniform float uTileFade;               // 1: solid; below 1: this tile (or its coarser underlay) is fading in
+uniform float uTileFade;               // tile alpha (the authoritative coverage path always supplies 1)
 out vec3 vColor;
+out vec2 vLight;
 out float vDist;
 out vec2 vUv;
 flat out float vLayer;
@@ -52,15 +54,11 @@ void main() {
     else if (face < 3) grown = vec3(alongX * grow, down * grow, 0.0);
     else grown = vec3(0.0, down * grow, alongX * grow);
     gl_Position = uViewProj * vec4(p + grown, 1.0);
-    // Smooth ambient occlusion: the base of a cliff/wall (corners 0 and 3) is shaded compared to the top:
+    // The chunks' own smooth-lighting curve (mesher emitCube): a vertex with 0..3 full-block corners round it is shaded by (1 - 0.2 * occluders), 0.4..1.0. The face shade is already in aColor.rgb (palette of the face), so this is the only extra shade here.
     int aoBits = (bits >> 6) & 3;
-    // LOD cells are aggregates, not individual blocks.  Applying the full
-    // block-level AO curve to their large wall faces makes every coarse voxel
-    // look like a black plate, especially at a real/LOD boundary.  Keep the
-    // same smooth corner cue as the world pass, but with a shallower floor so
-    // the material and the lightmap remain continuous with nearby chunks.
-    float ao = 0.72 + 0.09333333 * float(aoBits);  // 0.72 .. 1.0 for aggregate voxels
+    float ao = 0.4 + 0.2 * float(aoBits);
     vColor = aColor.rgb * ao;
+    vLight = aLight.xy;
     vFace = float(face);
     vDist = dist;
     vPos = p;
@@ -73,6 +71,7 @@ void main() {
 constexpr char kFragmentShader[] = R"(// vk: lod.frag
 #version 330 core
 in vec3 vColor;
+in vec2 vLight;
 in float vDist;
 in vec2 vUv;
 flat in float vLayer;
@@ -108,19 +107,13 @@ void main() {
             atTheEdge = true;
         }
     }
-    // The near-field chunk pass owns every pixel inside the chunk hole.  The
-    // old exception kept LOD water alive there and painted it with a nearly
-    // black constant, creating the rectangular ocean stripes visible from
-    // above and underwater.  Let the real chunk (including its translucent
-    // water) own the whole hole just like Voxy's coverage mask.
-    if (underChunks) discard;
-    // Distant water is a colour field, not a tiled normal/detail texture. Sampling a mip level here leaves the
-    // texture's frame/grid pattern visible on drivers that clamp the requested LOD, producing long bands across oceans.
-    // Keep the biome tint from the vertex while using a stable water base colour for every cell.
-    vec4 t = vFlat > 0.5 ? vec4(0.075, 0.29, 0.64, 1.0) : texture(uTex, vec3(vUv, vLayer));
+    if (underChunks && vFlat < 0.5) discard;
+    // The sea is one average colour (its smallest mip): keeping any of the tiled water texture made long stripes
+    // across the ocean when it was seen from high up. Everything else keeps its texels.
+    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes; no dark fringe noise
     vec3 rgb = t.rgb;
-    vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;  // sky light 15, block light 0
+    vec3 light = texture(uLightmap, vLight * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;  // the chunk's own light map formula, per vertex
     // Distant Horizons style haze: none at all through the near and the middle distance, where the cells are still sharp enough to be looked at, and then a smooth
     // fade over the last part of the range into the sky's own colour, so the horizon dissolves instead of the whole field wearing a milky veil.
     float d = max(0.0, vDist - uFogRange.x);
@@ -134,25 +127,29 @@ void main() {
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
     vec3 viewDir = normalize(-vPos);
     if (dot(n, viewDir) < 0.0) n = -n;
-    // The chunk shader gets its face direction from the baked vertex shade and
-    // the lightmap.  Do the same here rather than adding a second, fixed sun:
-    // the old extra term made LODs visibly darker than real chunks and changed
-    // brightness at tile edges as the camera moved.
-    // Water is already supplied as a stable LOD colour above. Do not multiply
-    // it by each tile's sampled biome tint: coarse cells sample different
-    // water biomes at their centres and turn that into visible rectangular
-    // patches across one continuous ocean.
-    vec3 col = vFlat > 0.5 ? rgb : rgb * vColor;
+    // The chunks are lit exactly this way: texture * biome tint * face shade * vertex AO * the light map. Face shade is
+    // already in the vertex colour (buildVoxels), the vertex AO is the chunks' own curve, and the light map below is
+    // sampled with the vertex's real sky/block light levels, exactly as the chunk fragment shader does.
+    vec3 col = rgb * vColor;
     if (vFlat > 0.5) {
-        // Water-keyed fresnel.  Keep it view-dependent, but do not introduce a
-        // second directional light that the real chunk pass does not have.
         float fresnel = pow(clamp(vDist / max(100.0, uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
         fresnel = mix(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = mix(col, uFogColor, fresnel);
     }
     vec3 lit = col * light;
-    // Keep water lighting continuous across the real/LOD boundary. A
-    // chunk-quantized darkening term here creates rectangular ocean bands.
+    if (underChunks) lit = vec3(0.065);
+    else if (vFlat > 0.5) {
+        // The sea under the chunks is dark (the chunk water lets the floor show through it). Outside the chunks,
+        // ease that dark tone into the LOD sea over a one-and-a-half-chunk ring instead of a hard stripe.
+        float seaMix = 1.0;
+        if (!atTheEdge && uHoleRadius2 >= 0.0) {
+            float radius = sqrt(max(uHoleRadius2, 0.0));
+            seaMix = clamp((length(chunk + vec2(0.5)) - radius) / 1.5, 0.0, 1.0);
+        } else if (atTheEdge) {
+            seaMix = 0.5;
+        }
+        lit = mix(vec3(0.065), lit, seaMix);
+    }
     frag = vec4(mix(lit, uFogColor, fog), uTileFade);
 }
 )";
@@ -499,6 +496,7 @@ LodRenderer::LodRenderer(std::shared_ptr<const worldgen::OverworldGenerator> gen
     gl::BufferData(gl::ELEMENT_ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(indices.size() * sizeof(std::uint32_t)), indices.data(), gl::STATIC_DRAW);
     gl::EnableVertexAttribArray(0);
     gl::EnableVertexAttribArray(1);
+    gl::EnableVertexAttribArray(2);
     gl::BindVertexArray(0);
 }
 
@@ -684,7 +682,10 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
         // (A quad is always four corners in a row: the vertex shader grows each quad by its corner, see kVertexShader.)
         const auto which = static_cast<std::uint8_t>(out.size() & 3u);
         const std::uint8_t flat = layer == textures.water ? kFlatPictureBit : 0;
-        out.push_back({static_cast<std::int16_t>(x), static_cast<std::int16_t>(y), static_cast<std::int16_t>(z), layer, c[0], c[1], c[2], static_cast<std::uint8_t>(face | (which << kCornerShift) | flat)});
+        // Column surfaces already carry the normal chunk-style relief in their tint. Mark all four
+        // corners as open so the shader does not apply the darkest voxel AO level to every column.
+        out.push_back({static_cast<std::int16_t>(x), static_cast<std::int16_t>(y), static_cast<std::int16_t>(z), layer, c[0], c[1], c[2],
+                       static_cast<std::uint8_t>(face | (which << kCornerShift) | flat | (3u << kAoShift)), 255, 0, 0, 0});
         lowest = std::min(lowest, y);
         highest = std::max(highest, y);
     };
@@ -724,16 +725,12 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
         if (isEmpty(i, j)) return {false, 0, 0};
         const int h = top(i, j);
         const int ni = i + kDi[facing], nj = j + kDj[facing];
+        const bool onEdge = (facing == 0 && i == 0) || (facing == 1 && i == kCells - 1) || (facing == 2 && j == 0) || (facing == 3 && j == kCells - 1);
         if (isEmpty(ni, nj)) {  // (the End's void: an island's edge shows a short face, and the tile's edge a skirt)
-            const bool onEdge = (facing == 0 && i == 0) || (facing == 1 && i == kCells - 1) || (facing == 2 && j == 0) || (facing == 3 && j == kCells - 1);
             return {true, std::max(h - (onEdge ? skirt : 8), -64), h};
         }
         const int neighbour = top(ni, nj);
-        // The one-cell ring already contains the adjacent tile's column. Do
-        // not manufacture a skirt on every tile edge: those skirts become
-        // the rectangular ocean walls visible at far LOD boundaries. A skirt
-        // is only needed when the neighbour is genuinely empty (handled
-        // above).
+        if (onEdge) return {true, std::min(neighbour, h) - skirt, h};
         return {neighbour < h, neighbour, h};
     };
     static constexpr std::uint8_t kFaceOfFacing[4] = {kFaceWest, kFaceEast, kFaceNorth, kFaceSouth};
@@ -819,7 +816,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
     if (cell <= 0) return out;
     struct Voxel {
         std::uint16_t layerSide = 0, layerTop = 0;
-        std::uint8_t r = 0, g = 0, b = 0, tr = 0, tg = 0, tb = 0, kind = 0, pad = 0;  // kind: 0 air, 1 solid, 2 water; pad: signed offset of the top face (water stays at its real level)
+        std::uint8_t r = 0, g = 0, b = 0, tr = 0, tg = 0, tb = 0, kind = 0, pad = 0, light = 0x0F;  // kind: 0 air, 1 solid, 2 water; pad: signed offset of the top face (water stays at its real level); light: sky | block << 4
     };
     const auto floorDiv = [](int a, int b) {
         int q = a / b;
@@ -841,6 +838,8 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
         }
     }
     if (!any) return out;
+    lowest = std::clamp(lowest, -64, 319);
+    highest = std::clamp(highest, -64, 319);
     const int vc = cell <= 2 ? 1 : (cell <= 8 ? 2 : (cell <= 32 ? 4 : (cell <= 128 ? 8 : 16)));
     const int bottomY = floorDiv(lowest - skirt, vc) * vc;
     const int topBoundary = ceilDiv(highest + 1, vc) * vc;
@@ -851,22 +850,6 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
     std::vector<Voxel> vol(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) * static_cast<std::size_t>(nz));
     const auto atIndex = [&](int x, int ky, int z) -> std::size_t {
         return (static_cast<std::size_t>(ky) * static_cast<std::size_t>(nz) + static_cast<std::size_t>(z)) * static_cast<std::size_t>(nx) + static_cast<std::size_t>(x);
-    };
-    const auto topOfColumn = [&](int i, int j) {
-        const worldgen::LodColumn& c = grid.at(i, j);
-        return static_cast<int>(c.water && !c.real ? kSea : c.height);
-    };
-    const auto lightOf = [&](int i, int j) -> std::uint8_t {
-        const worldgen::LodColumn& c = grid.at(i, j);
-        const int here = topOfColumn(i, j);
-        int higher = 0;
-        higher += topOfColumn(i, j - 1) > here ? 1 : 0;
-        higher += topOfColumn(i, j + 1) > here ? 1 : 0;
-        higher += topOfColumn(i - 1, j) > here ? 1 : 0;
-        higher += topOfColumn(i + 1, j) > here ? 1 : 0;
-        const int relief = 255 - higher * 22;
-        if (!c.real) return static_cast<std::uint8_t>(relief);
-        return static_cast<std::uint8_t>((static_cast<unsigned>(c.shade) * static_cast<unsigned>(relief) + 127u) / 255u);
     };
     const auto scaleByte = [](std::uint8_t v, int light) {
         return static_cast<std::uint8_t>((static_cast<unsigned>(v) * static_cast<unsigned>(light) + 127u) / 255u);
@@ -879,7 +862,10 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
             const worldgen::LodColumn& c = grid.at(i, j);
             if (c.empty) continue;
             const bool main = i >= 0 && i < kCells && j >= 0 && j < kCells;
-            const int light = main ? lightOf(i, j) : 255;
+            // The chunk light levels (4 bits each) travel with every voxel to the vertex, so the fragment shader samples
+            // the same light map the chunks do (day/night, brightness, block light hue and all). Predicted columns are open sky.
+            const int light = 255;
+            const std::uint8_t colLight = static_cast<std::uint8_t>(((std::clamp<int>(c.block, 0, 15) & 15) << 4) | (std::clamp<int>(c.sky, 0, 15) & 15));
             int layers = std::max(1, static_cast<int>(std::lround(static_cast<double>(c.height - bottomY) / static_cast<double>(vc))));
             layers = std::min(layers, ny);
             bool nearEmpty = false, onEdge = false;
@@ -901,6 +887,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                 if (layer == 0) continue;
                 const bool liquid = !c.ice && !c.lava;
                 Voxel v;
+                v.light = colLight;
                 v.kind = liquid ? 2 : 1;
                 v.layerSide = c.real && c.sideLayer != 0 ? c.sideLayer : layer;
                 v.layerTop = layer;
@@ -949,6 +936,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                     }
                     if (chosen == nullptr || chosen->layer == 0) continue;
                     Voxel v;
+                    v.light = colLight;
                     v.kind = 1;
                     v.layerSide = chosen->layer;
                     v.r = scaleByte(chosen->tint[0], light);
@@ -969,6 +957,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                 }
                 if (textures.bamboo != 0) {
                     Voxel v;
+                    v.light = colLight;
                     v.kind = 1;
                     v.layerSide = v.layerTop = textures.bamboo;
                     v.r = v.tr = scaleByte(255, light);
@@ -1006,6 +995,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                     }
                     if (chosen == nullptr || chosen->layer == 0) continue;
                     Voxel v;
+                    v.light = colLight;
                     v.kind = 1;
                     v.layerSide = chosen->layer;
                     v.r = scaleByte(chosen->tint[0], light);
@@ -1029,6 +1019,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                     const std::uint8_t wr = scaleByte(255, light), wg = wr, wb = wr;
                     for (int ky = std::max(firstLayer, groundLayers); ky < leafStart; ++ky) {
                         Voxel v;
+                        v.light = colLight;
                         v.kind = 1;
                         v.layerSide = v.layerTop = textures.log;
                         v.r = v.tr = wr;
@@ -1041,6 +1032,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                 for (int ky = leafStart; ky < layers; ++ky) {
                     if (ky < firstLayer) continue;
                     Voxel v;
+                    v.light = colLight;
                     v.kind = 1;
                     v.layerSide = v.layerTop = leafLayer;
                     v.r = v.tr = scaleByte(c.r, light);
@@ -1066,6 +1058,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                 }
                 if (chosen == nullptr || chosen->layer == 0) continue;
                 Voxel v;
+                v.light = colLight;
                 v.kind = 1;
                 v.layerSide = chosen->layer;
                 v.r = scaleByte(chosen->tint[0], light);
@@ -1097,16 +1090,19 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
         if (side1 != 0 && side2 != 0) return 0;
         return static_cast<std::uint8_t>(3 - (side1 + side2 + corner));
     };
-    const auto pack = [](std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t kind, std::uint8_t pad = 0) {
+    const auto pack = [](std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t kind, std::uint8_t pad = 0, std::uint8_t light = 0x0F) {
         return static_cast<std::uint64_t>(layer) | (static_cast<std::uint64_t>(r) << 16) | (static_cast<std::uint64_t>(g) << 24) |
-               (static_cast<std::uint64_t>(b) << 32) | (static_cast<std::uint64_t>(kind) << 40) | (static_cast<std::uint64_t>(pad) << 48);
+               (static_cast<std::uint64_t>(b) << 32) | (static_cast<std::uint64_t>(kind) << 40) | (static_cast<std::uint64_t>(pad) << 48) |
+               (static_cast<std::uint64_t>(light) << 56);
     };
     int lowestVertex = 100000, highestVertex = -100000;
+    std::uint8_t faceLight = 0x0F;  // the sky | block << 4 of the quad the greedy mesher is emitting
     const auto put = [&](int x, int y, int z, std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t face, std::uint8_t ao = 3) {
         const auto which = static_cast<std::uint8_t>(out.size() & 3u);
         const std::uint8_t flat = layer == textures.water ? kFlatPictureBit : 0;
         out.push_back({static_cast<std::int16_t>(x), static_cast<std::int16_t>(y), static_cast<std::int16_t>(z), layer, r, g, b,
-                       static_cast<std::uint8_t>(face | (which << kCornerShift) | flat | static_cast<std::uint8_t>((ao & 3u) << 6))});
+                       static_cast<std::uint8_t>(face | (which << kCornerShift) | flat | static_cast<std::uint8_t>((ao & 3u) << 6)),
+                       static_cast<std::uint8_t>((faceLight & 0x0Fu) * 17u), static_cast<std::uint8_t>(((faceLight >> 4) & 0x0Fu) * 17u), 0, 0});
         lowestVertex = std::min(lowestVertex, y);
         highestVertex = std::max(highestVertex, y);
     };
@@ -1147,12 +1143,13 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
             }
         }
     };
-    const auto decode = [](std::uint64_t key, std::uint16_t& layer, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b, std::uint8_t& pad) {
+    const auto decode = [](std::uint64_t key, std::uint16_t& layer, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b, std::uint8_t& pad, std::uint8_t& light) {
         layer = static_cast<std::uint16_t>(key & 0xFFFFu);
         r = static_cast<std::uint8_t>((key >> 16) & 0xFFu);
         g = static_cast<std::uint8_t>((key >> 24) & 0xFFu);
         b = static_cast<std::uint8_t>((key >> 32) & 0xFFu);
         pad = static_cast<std::uint8_t>((key >> 48) & 0xFFu);
+        light = static_cast<std::uint8_t>((key >> 56) & 0xFFu);
     };
     // Tops and bottoms (interior cells only; x and z in the mask are world cell coordinates 0 .. kCells-1,
     // their volume coordinates are +1 because of the ring).
@@ -1161,12 +1158,13 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                [&](int x, int z) -> std::uint64_t {
                    const Voxel& v = get(x + 1, ky, z + 1);
                    if (v.kind == 0 || v.layerTop == 0 || get(x + 1, ky + 1, z + 1).kind != 0) return 0;
-                   return pack(v.layerTop, v.tr, v.tg, v.tb, v.kind, v.pad);
+                   return pack(v.layerTop, v.tr, v.tg, v.tb, v.kind, v.pad, v.light);
                },
                [&](int x0, int x1, int z0, int z1, std::uint64_t key) {
                    std::uint16_t layer;
-                   std::uint8_t r, g, b, pad;
-                   decode(key, layer, r, g, b, pad);
+                   std::uint8_t r, g, b, pad, light;
+                   decode(key, layer, r, g, b, pad, light);
+                   faceLight = light;
                    const int y = bottomY + (ky + 1) * vc + static_cast<int>(static_cast<std::int8_t>(pad));
                    const int ly = ky + 1;
                    const auto topAo = [&](int cx, int dx, int cz, int dz) {
@@ -1181,12 +1179,13 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                [&](int x, int z) -> std::uint64_t {
                    const Voxel& v = get(x + 1, ky, z + 1);
                    if (v.kind == 0 || v.layerSide == 0 || get(x + 1, ky - 1, z + 1).kind != 0) return 0;
-                   return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad);
+                   return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad, v.light);
                },
                [&](int x0, int x1, int z0, int z1, std::uint64_t key) {
                    std::uint16_t layer;
-                   std::uint8_t r, g, b, pad;
-                   decode(key, layer, r, g, b, pad);
+                   std::uint8_t r, g, b, pad, light;
+                   decode(key, layer, r, g, b, pad, light);
+                   faceLight = light;
                    r = shadedByte(r, 0.5f);
                    g = shadedByte(g, 0.5f);
                    b = shadedByte(b, 0.5f);
@@ -1213,12 +1212,13 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                    [&](int z, int ky) -> std::uint64_t {
                        const Voxel& v = get(ex, ky, z + 1);
                        if (v.kind == 0 || v.layerSide == 0 || get(nex, ky, z + 1).kind != 0) return 0;
-                       return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad);
+                       return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad, v.light);
                    },
                    [&](int z0, int z1, int ky0, int ky1, std::uint64_t key) {
                        std::uint16_t layer;
-                       std::uint8_t r, g, b, pad;
-                       decode(key, layer, r, g, b, pad);
+                       std::uint8_t r, g, b, pad, light;
+                       decode(key, layer, r, g, b, pad, light);
+                       faceLight = light;
                        r = shadedByte(r, 0.6f);
                        g = shadedByte(g, 0.6f);
                        b = shadedByte(b, 0.6f);
@@ -1247,12 +1247,13 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                    [&](int x, int ky) -> std::uint64_t {
                        const Voxel& v = get(x + 1, ky, ez);
                        if (v.kind == 0 || v.layerSide == 0 || get(x + 1, ky, nez).kind != 0) return 0;
-                       return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad);
+                       return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad, v.light);
                    },
                    [&](int x0, int x1, int ky0, int ky1, std::uint64_t key) {
                        std::uint16_t layer;
-                       std::uint8_t r, g, b, pad;
-                       decode(key, layer, r, g, b, pad);
+                       std::uint8_t r, g, b, pad, light;
+                       decode(key, layer, r, g, b, pad, light);
+                       faceLight = light;
                        r = shadedByte(r, 0.8f);
                        g = shadedByte(g, 0.8f);
                        b = shadedByte(b, 0.8f);
@@ -1387,11 +1388,15 @@ LodRenderer::Tile* LodRenderer::request(const TileKey& key, double priority, wor
                 r.fullReal = build->fullReal && realColumns == build->totalColumns;
                 r.realColumns = build->realColumns;
                 r.totalColumns = build->totalColumns;
-                // The column mesher is the stable near/far surface path. The
-                // experimental voxel volume produced disconnected vertical
-                // strips over oceans, so keep it out of the shipping path
-                // until its cross-tile halo is corrected.
-                r.vertices = buildColumns(build->grid, build->cell, textures, r.minY, r.maxY);
+                try {
+                    // The visible path uses the column surface mesher: it preserves the sampled block
+                    // bands and produces one top/wall surface per cell without inventing a filled voxel
+                    // volume between sparse LOD samples.
+                    r.vertices = buildColumns(build->grid, build->cell, textures, r.minY, r.maxY);
+                } catch (const std::exception&) {
+                    r.vertices.clear();
+                    r.dropped = true;  // (never terminate a worker on an allocation failure; the tile is asked for again)
+                }
             }
             std::lock_guard<std::mutex> lock(shared->mutex);
             shared->done.push_back(std::move(r));
@@ -1744,7 +1749,6 @@ void LodRenderer::upload(Result&& result) {
     tile.fullReal = result.fullReal;
     tile.realColumns = result.realColumns;
     tile.totalColumns = result.totalColumns;
-    tile.fadeStartSec = wasUploaded ? -1.0 : nowSec_;
     if (std::getenv("FALCON_LOD_DEBUG_TILES") != nullptr) {
         falcon::log::line("lod tile level %d (%d,%d): %s, %d/%d real columns, stamp %llu\n", result.key.level, result.key.tx, result.key.tz,
                           result.hybrid ? (result.fullReal ? "full-real" : "partial") : "predicted", result.realColumns, result.totalColumns,
@@ -1870,9 +1874,8 @@ void LodRenderer::update(double camX, double camZ, int nearChunks, double upload
                 wantedTiles_.push_back(nullptr);
                 continue;
             }
-            // Request only the leaf that will actually be drawn. A coarse
-            // temporary stand-in overlaps its finer replacement and causes
-            // depth fighting while the replacement is building.
+            // Request the selected leaf itself. Coverage changes atomically when this exact tile
+            // uploads; a coarse stand-in would overlap finer children and produce z-fighting.
             const int zone = zoneOf(w.distance);
             const double zoneBase = zone == 0 ? 0.0 : (zone == 1 ? 2.0e7 : 4.0e7);
             wantedTiles_.push_back(request(w.key, zoneBase + 2.0e6 + w.distance, modeFor(w.distance, w.key.level)));
@@ -1990,7 +1993,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
                         any = true;
                         if (it->second.drawnFrame != frame_) {  // (a stand-in may serve several leaves: each tile is drawn once)
                             it->second.drawnFrame = frame_;
-                            draws.push_back({&it->second, child, 0.0f, false});
+                            draws.push_back({&it->second, child, 0.0f});
                         }
                     } else if (self(child, depth - 1, self)) {
                         any = true;
@@ -2002,18 +2005,16 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         for (const Wanted& w : wanted_) {
             const auto it = tiles_.find(w.key);
             if (it == tiles_.end() || it->second.state != State::Uploaded) {
-                // Keep already-uploaded finer children if they cover this
-                // region, but never climb to a parent fallback. This gives the
-                // renderer one authoritative mesh per region.
+                // Keep any already uploaded finer children while this exact leaf is rebuilt. Never
+                // draw a coarser parent over a finer child: each visible region has one owner.
                 addFinerTiles(w.key, 3, addFinerTiles);
                 continue;
             }
             Tile* tile = &it->second;
-            const TileKey key = w.key;
-            const float bias = 0.0f;
             if (tile->drawnFrame == frame_) continue;
             tile->drawnFrame = frame_;
-            draws.push_back({tile, key, bias, false});
+            touch(*tile);
+            draws.push_back({tile, w.key, 0.0f});
         }
         std::sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.tile->buffer < b.tile->buffer; });
         drawsValid_ = true;
@@ -2057,6 +2058,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
             gl::BindBuffer(gl::ARRAY_BUFFER, buffers_[static_cast<std::size_t>(bound)].id);
             gl::VertexAttribPointer(0, 4, gl::SHORT, 0, sizeof(Vertex), nullptr);
             gl::VertexAttribPointer(1, 4, gl::UNSIGNED_BYTE, 1, sizeof(Vertex), reinterpret_cast<const void*>(8));
+            gl::VertexAttribPointer(2, 4, gl::UNSIGNED_BYTE, 1, sizeof(Vertex), reinterpret_cast<const void*>(12));
         }
         gl::Uniform3f(uOffset_, rx, ry, rz);
         gl::Uniform1f(uCell_, static_cast<float>(cellOf(d.key.level)));
@@ -2070,6 +2072,7 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
             };
             gl::VertexAttribPointer(0, 4, gl::SHORT, 0, sizeof(Vertex), at(0));
             gl::VertexAttribPointer(1, 4, gl::UNSIGNED_BYTE, 1, sizeof(Vertex), at(8));
+            gl::VertexAttribPointer(2, 4, gl::UNSIGNED_BYTE, 1, sizeof(Vertex), at(12));
             gl::DrawElements(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr);
         }
         ++stats_.tilesDrawn;
@@ -2087,8 +2090,8 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         }
         levelsSeen |= 1 << d.key.level;
     };
-    // A node becomes visible only after its mesh is ready. Never blend it over
-    // a parent fallback: one spatial region must have one authoritative mesh.
+    // Every draw is an authoritative tile. Parent underlays and alpha fades are
+    // intentionally absent so adjacent levels cannot z-fight during replacement.
     for (const Draw& d : draws) drawOne(d);
     for (int l = 0; l < 31; ++l) stats_.levels += (levelsSeen >> l) & 1;
     gl::BindVertexArray(0);

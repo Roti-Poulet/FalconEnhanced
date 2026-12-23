@@ -122,7 +122,11 @@ void testShadesAndColours() {
     for (std::size_t q = 0; q + 3 < vertices.size(); q += 4) {
         const auto& v = vertices[q];
         CHECK(v.layer == 4);
-        for (std::size_t k = 0; k < 4; ++k) CHECK(((vertices[q + k].face >> LodRenderer::kCornerShift) & LodRenderer::kCornerMask) == static_cast<int>(k));  // each corner says which it is (the shader grows quads by it)
+        for (std::size_t k = 0; k < 4; ++k) {
+            CHECK(((vertices[q + k].face >> LodRenderer::kCornerShift) & LodRenderer::kCornerMask) == static_cast<int>(k));  // each corner says which it is (the shader grows quads by it)
+            CHECK(((vertices[q + k].face >> LodRenderer::kAoShift) & 3u) == 3u);  // column surfaces are open at every corner; avoid full voxel AO on every LOD face
+            CHECK(vertices[q + k].sky == 255 && vertices[q + k].block == 0);       // predicted columns use open-sky light in the chunk lightmap
+        }
         if (v.y == vertices[q + 1].y && v.y == vertices[q + 2].y) {
             ++tops;
             CHECK(v.r == 200 && v.g == 100 && v.b == 50);
@@ -651,6 +655,29 @@ void testLodStore() {
     fs::remove_all(root, ec);
 }
 
+// The voxel mesher carries the real column's sky/block levels into every vertex (level x 17, the normalised byte
+// attribute the light map samples with); predicted columns carry open sky.
+void testVertexLights() {
+    const LodGrid grid = makeGrid([](int i, int) {
+        LodColumn c = land(70);
+        if (i < 12) {
+            c.real = true;
+            c.sky = 8;
+            c.block = 12;
+        }
+        return c;
+    });
+    float lo = 0, hi = 0;
+    const auto vertices = LodRenderer::buildVoxels(grid, 8, textures(), lo, hi);
+    int real = 0, predicted = 0;
+    for (const auto& v : vertices) {
+        if (v.sky == 136 && v.block == 204) ++real;
+        else if (v.sky == 255 && v.block == 0) ++predicted;
+    }
+    CHECK(real > 0);
+    CHECK(predicted > 0);
+}
+
 }  // namespace
 
 int main() {
@@ -674,6 +701,7 @@ int main() {
     testBandEnding();
     testLodStore();
     testHybridCosts();
+    testVertexLights();
     if (g_failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;

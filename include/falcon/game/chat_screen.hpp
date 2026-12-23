@@ -47,6 +47,8 @@ private:
     void runClick(const ChatClick& click);
     [[nodiscard]] std::string coloredInput() const;
     [[nodiscard]] std::string coloredSuggestion(std::string_view chosen) const;
+    [[nodiscard]] std::size_t suggestionStartChars() const;
+    [[nodiscard]] std::size_t suggestionEndChars() const;
 
     ScreenServices& services_;
     std::u32string input_;
@@ -62,6 +64,13 @@ private:
     std::string commandError_;
     std::vector<std::string> playerNames_;  // what a line of chat completes a word from
     int suggestionBase_ = 1;  // where the completed word starts in what is typed: after the "/" of a command, at the start of chat text
+    // Command-tree ranges are UTF-8 byte offsets, the network packet uses Java UTF-16 offsets, and chat-name
+    // completion uses the editor's UTF-32 code-point offsets. Keep the units with the range so Tab replaces
+    // exactly the range supplied by the completer rather than assuming it ends at the caret.
+    enum class SuggestionUnits { CodePoints, Utf8Bytes, Utf16CodeUnits };
+    SuggestionUnits suggestionUnits_ = SuggestionUnits::CodePoints;
+    std::size_t suggestionLength_ = 0;
+    std::string requestedCommand_;
     int selected_ = 0;
     int firstShown_ = 0;
     bool hidden_ = false;  // Esc closed the list until the text changes
