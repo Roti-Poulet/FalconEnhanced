@@ -1,6 +1,7 @@
 #include "d3d9_state.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -66,6 +67,7 @@ unsigned char byteOf(float value) {
 }
 
 void releaseTexture(GlTexture& t) {
+    ++t.generation;
     if (t.tex2d != nullptr) t.tex2d->Release();
     if (t.tex3d != nullptr) t.tex3d->Release();
     if (t.cube != nullptr) t.cube->Release();
@@ -251,7 +253,9 @@ void specify(GLenum target, GLint level, GLint internalFormat, GLsizei w, GLsize
             t->floatFormat = false;
         }
     }
+    const int levelsBefore = t->levelsDefined;
     t->levelsDefined = std::max(t->levelsDefined, static_cast<int>(level) + 1);
+    if (t->levelsDefined != levelsBefore || formatChanged) ++t->generation;
     if (data != nullptr) {
         upload(*t, level, 0, 0, kind == TexCube ? face : 0, w, h, (kind == Tex2D || kind == TexCube) ? 1 : depth, format, type, data);
     } else if (kind == Tex2D && level == 0) {
@@ -348,6 +352,7 @@ bool ensureTexture(GlTexture& t) {
                 return false;
             }
             t.renderTarget = true;
+            ++t.generation;
             return true;
         }
         HRESULT hr = d.dev->CreateTexture(static_cast<UINT>(t.width), static_cast<UINT>(t.height), 1, 0, t.format, D3DPOOL_MANAGED, &t.tex2d, nullptr);
@@ -362,6 +367,7 @@ bool ensureTexture(GlTexture& t) {
             return false;
         }
         fillZero2D(t.tex2d, t.width, t.height);
+        ++t.generation;
         return true;
     }
     if (t.kind == Tex2DArray) {
@@ -373,6 +379,7 @@ bool ensureTexture(GlTexture& t) {
             return false;
         }
         fillZero2D(t.tex2d, static_cast<int>(size), static_cast<int>(size));
+        ++t.generation;
         return true;
     }
     if (t.kind == TexCube) {
@@ -389,6 +396,7 @@ bool ensureTexture(GlTexture& t) {
                 t.cube->UnlockRect(static_cast<D3DCUBEMAP_FACES>(face), 0);
             }
         }
+        ++t.generation;
         return true;
     }
     if (t.kind == Tex3D) {
@@ -406,6 +414,7 @@ bool ensureTexture(GlTexture& t) {
             std::memset(locked.pBits, 0, bytes);
             t.tex3d->UnlockBox(0);
         }
+        ++t.generation;
         return true;
     }
     return false;
@@ -456,12 +465,36 @@ void createDummyTextures() {
     s.activeUnit = savedUnit;
 }
 
+namespace {
+
+// The last binding handed out per texture unit and kind. Almost every draw binds the same block atlas and light map, and
+// the filters, wrap modes and atlas layout behind a binding only change with the texture's generation.
+struct SamplerCacheEntry {
+    GLuint id = 0;
+    int kind = -1;
+    std::uint32_t generation = 0;
+    bool valid = false;
+    SamplerBinding binding;
+};
+std::array<std::array<SamplerCacheEntry, 4>, 16> g_samplerCache;
+
+}  // namespace
+
 void samplerFor(int unit, int kind, SamplerBinding& out) {
     GlState& s = gls();
-    GlTexture* t = texturePtr(s.units[unit].texture[kind]);
-    if (t == nullptr || !ensureTexture(*t)) t = texturePtr(device().dummyTextures[kind]);
+    GLuint id = s.units[unit].texture[kind];
+    GlTexture* t = texturePtr(id);
     if (t == nullptr || !ensureTexture(*t)) {
-        out = SamplerBinding{};
+        id = device().dummyTextures[kind];
+        t = texturePtr(id);
+        if (t == nullptr || !ensureTexture(*t)) {
+            out = SamplerBinding{};
+            return;
+        }
+    }
+    SamplerCacheEntry* entry = unit >= 0 && unit < 16 ? &g_samplerCache[static_cast<std::size_t>(unit)][static_cast<std::size_t>(kind)] : nullptr;
+    if (entry != nullptr && entry->valid && entry->id == id && entry->kind == kind && entry->generation == t->generation) {
+        out = entry->binding;
         return;
     }
     if (kind == Tex3D) out.texture = t->tex3d;
@@ -500,16 +533,23 @@ void samplerFor(int unit, int kind, SamplerBinding& out) {
         out.arrayParams[1] = static_cast<float>(std::max(t->atlasTile, 1));
         out.arrayParams[2] = 1.0f / static_cast<float>(std::max(t->atlasSize, 1));
         out.arrayParams[3] = static_cast<float>(levels - 1);
-        return;
+    } else {
+        bool mipMin = false, mipMag = false;
+        out.minFilter = filterOf(t->minFilter, mipMin);
+        out.magFilter = filterOf(t->magFilter, mipMag);
+        out.mipFilter = mipMin ? ((t->minFilter == 0x2702 || t->minFilter == 0x2703) ? D3DTEXF_LINEAR : D3DTEXF_POINT) : D3DTEXF_NONE;
+        out.addrU = wrapOf(t->wrapS);
+        out.addrV = wrapOf(t->wrapT);
+        out.addrW = wrapOf(t->wrapR);
+        out.flattenedArray = false;
     }
-    bool mipMin = false, mipMag = false;
-    out.minFilter = filterOf(t->minFilter, mipMin);
-    out.magFilter = filterOf(t->magFilter, mipMag);
-    out.mipFilter = mipMin ? ((t->minFilter == 0x2702 || t->minFilter == 0x2703) ? D3DTEXF_LINEAR : D3DTEXF_POINT) : D3DTEXF_NONE;
-    out.addrU = wrapOf(t->wrapS);
-    out.addrV = wrapOf(t->wrapT);
-    out.addrW = wrapOf(t->wrapR);
-    out.flattenedArray = false;
+    if (entry != nullptr) {
+        entry->id = id;
+        entry->kind = kind;
+        entry->generation = t->generation;
+        entry->valid = true;
+        entry->binding = out;
+    }
 }
 
 bool currentRenderTarget(RenderTargetInfo& out) {
@@ -644,14 +684,22 @@ void TexParameteri(GLenum target, GLenum name, GLint value) {
     GlTexture* t = boundTexture(target);
     if (t == nullptr) return;
     const auto v = static_cast<GLenum>(value);
+    GLenum* slot = nullptr;
     switch (name) {
-        case gl::TEXTURE_MIN_FILTER: t->minFilter = v; break;
-        case gl::TEXTURE_MAG_FILTER: t->magFilter = v; break;
-        case gl::TEXTURE_WRAP_S: t->wrapS = v; break;
-        case gl::TEXTURE_WRAP_T: t->wrapT = v; break;
-        case gl::TEXTURE_WRAP_R: t->wrapR = v; break;
-        case kTextureMaxLevel: t->maxLevel = value; break;
+        case gl::TEXTURE_MIN_FILTER: slot = &t->minFilter; break;
+        case gl::TEXTURE_MAG_FILTER: slot = &t->magFilter; break;
+        case gl::TEXTURE_WRAP_S: slot = &t->wrapS; break;
+        case gl::TEXTURE_WRAP_T: slot = &t->wrapT; break;
+        case gl::TEXTURE_WRAP_R: slot = &t->wrapR; break;
+        case kTextureMaxLevel:
+            if (t->maxLevel != value) ++t->generation;
+            t->maxLevel = value;
+            break;
         default: break;
+    }
+    if (slot != nullptr && *slot != v) {
+        *slot = v;
+        ++t->generation;
     }
 }
 

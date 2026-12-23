@@ -384,8 +384,8 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
         if (sent.size() < end * 4) sent.resize(end * 4);
         std::memcpy(sent.data() + first * 4, p->regs.data() + first * 4, (end - first) * 4 * sizeof(float));
     };
-    send(d.sentVsConstants, [&](UINT at, const float* data, UINT count) { d.dev->SetVertexShaderConstantF(at, data, count); });
-    send(d.sentPsConstants, [&](UINT at, const float* data, UINT count) { d.dev->SetPixelShaderConstantF(at, data, count); });
+    send(d.sentVsConstants, [&](UINT at, const float* data, UINT registers) { d.dev->SetVertexShaderConstantF(at, data, registers); });
+    send(d.sentPsConstants, [&](UINT at, const float* data, UINT registers) { d.dev->SetPixelShaderConstantF(at, data, registers); });
     return true;
 }
 

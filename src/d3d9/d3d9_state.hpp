@@ -134,6 +134,7 @@ struct GlTexture {
     int atlasTile = 0;
     int atlasSize = 0;  // width = height of the square atlas texture
     int atlasMaxMip = 0;
+    std::uint32_t generation = 0;  // bumped when the handle, size, format or sampler state changes (the sampler binding cache keys on it)
 };
 
 struct GlFramebuffer {
