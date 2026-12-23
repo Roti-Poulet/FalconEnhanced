@@ -545,9 +545,11 @@ SelfAction maintainSelf(HttpClient& http, bool autoUpdate, const std::function<v
 #endif
 
     // A newer release: download it, check it, swap, and start it.
-    const auto checked = checkForRelease(6000);
+    // Keep startup responsive when GitHub or the network is slow. A later launch can check again, and a successful
+    // response still updates and hands off exactly as before.
+    const auto checked = checkForRelease(1500);
     if (!checked) {
-        logLine("the update check did not answer in six seconds: carrying on with " + std::string(FALCON_LAUNCHER_VERSION));
+        logLine("the update check did not answer in 1.5 seconds: carrying on with " + std::string(FALCON_LAUNCHER_VERSION));
         return SelfAction::Continue;
     }
     if (!checked->ok()) {
