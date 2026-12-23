@@ -105,9 +105,10 @@ void main() {
         }
     }
     if (underChunks && vFlat < 0.5) discard;
-    // The sea is one average colour (its smallest mip): keeping any of the tiled water texture made long stripes
-    // across the ocean when it was seen from high up. Everything else keeps its texels.
-    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
+    // Distant water is a colour field, not a tiled normal/detail texture. Sampling a mip level here leaves the
+    // texture's frame/grid pattern visible on drivers that clamp the requested LOD, producing long bands across oceans.
+    // Keep the biome tint from the vertex while using a stable water base colour for every cell.
+    vec4 t = vFlat > 0.5 ? vec4(0.075, 0.29, 0.64, 1.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes; no dark fringe noise
     vec3 rgb = t.rgb;
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;  // sky light 15, block light 0
