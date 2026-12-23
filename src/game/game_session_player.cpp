@@ -284,6 +284,7 @@ void GameSession::tickPlayer(double seconds, bool steering) {
         if (ready_ && !remote_) tickPotions();
         if (ready_ && !remote_) tickPlayerTridents();  // (the tridents the player has thrown: their flight and their return)
         if (ready_) tickContainers();
+        if (ready_ && !remote_) tickSpawners();
         if (ready_) tickBeacons();  // every 80 ticks a beacon hands its powers to whoever stands in its reach
         if (ready_ && !remote_) tickCrafters();  // the six ticks a crafter shows while it crafts (its pulse is redstone's)
         if (ready_) tickMaps();  // once a second, the maps the player carries fill in from what they have explored

@@ -30,6 +30,7 @@ StorageKind storageKindOf(std::string_view name) {
     if (name == "beacon") return StorageKind::Beacon;
     if (name == "lectern") return StorageKind::Lectern;
     if (name == "crafter") return StorageKind::Crafter;
+    if (name == "spawner") return StorageKind::Spawner;
     return StorageKind::None;
 }
 
@@ -59,6 +60,7 @@ int storageSlotCount(StorageKind kind) {
         case StorageKind::Beacon: return 1;        // the payment
         case StorageKind::Lectern: return 1;       // the book on it
         case StorageKind::Crafter: return 9;       // its 3 x 3 grid
+        case StorageKind::Spawner: return 0;       // (a spawner keeps no slots)
         case StorageKind::ModContainer: break;     // (the count is the block's own: BlockBehaviours::containerSlots)
         case StorageKind::None: break;
     }
@@ -113,7 +115,8 @@ NbtTag BlockStorages::toNbt() const {
             !(storage->kind == StorageKind::BrewingStand && (storage->brewing.fuel > 0 || storage->brewing.brewTime > 0)) &&
             !(storage->kind == StorageKind::Beacon && (storage->beacon.level > 0 || !storage->beacon.primary.empty())) &&
             !(storage->kind == StorageKind::Lectern && storage->lectern.page > 0) &&
-            !(storage->kind == StorageKind::Crafter && storage->crafter.disabled != 0)) {
+            !(storage->kind == StorageKind::Crafter && storage->crafter.disabled != 0) &&
+            !(storage->kind == StorageKind::Spawner && !storage->spawner.mob.empty())) {
             continue;
         }
         NbtTag t = NbtTag::compound();
@@ -140,6 +143,11 @@ NbtTag BlockStorages::toNbt() const {
             t.put("disabled", integer(c.disabled)).put("craftingTicks", integer(c.craftingTicks));
             t.put("crafting", NbtTag::ofBool(c.crafting)).put("triggered", NbtTag::ofBool(c.triggered));
         }
+        if (storage->kind == StorageKind::Spawner) {
+            const SpawnerState& s = storage->spawner;
+            t.put("mob", NbtTag::ofString(s.mob)).put("delay", integer(s.delay)).put("spawnCount", integer(s.spawnCount));
+            t.put("maxNearby", integer(s.maxNearby)).put("spawnRange", integer(s.spawnRange)).put("playerRange", integer(s.requiredPlayerRange));
+        }
         list.push_back(std::move(t));
     }
     return NbtTag::ofList(std::move(list));
@@ -150,7 +158,7 @@ void BlockStorages::fromNbt(const NbtTag& list) {
     if (list.type != NbtTag::Type::List) return;
     for (const NbtTag& t : list.items) {
         const int kindNumber = static_cast<int>(t.getInt("kind", 0));
-        if (kindNumber <= 0 || kindNumber > static_cast<int>(StorageKind::Crafter)) continue;
+        if (kindNumber <= 0 || kindNumber > static_cast<int>(StorageKind::Spawner)) continue;
         const auto kind = static_cast<StorageKind>(kindNumber);
         const Pos pos = {static_cast<int>(t.getInt("x")), static_cast<int>(t.getInt("y")), static_cast<int>(t.getInt("z"))};
         // A mod container was written with its own slot count; every other kind has one.
@@ -188,6 +196,15 @@ void BlockStorages::fromNbt(const NbtTag& list) {
             c.craftingTicks = static_cast<int>(t.getInt("craftingTicks"));
             c.crafting = t.getBool("crafting", false);
             c.triggered = t.getBool("triggered", false);
+        }
+        if (kind == StorageKind::Spawner) {
+            SpawnerState& s = storage.spawner;
+            s.mob = t.getString("mob");
+            s.delay = static_cast<int>(t.getInt("delay", 20));
+            s.spawnCount = std::max(1, static_cast<int>(t.getInt("spawnCount", 4)));
+            s.maxNearby = std::max(1, static_cast<int>(t.getInt("maxNearby", 6)));
+            s.spawnRange = std::max(1, static_cast<int>(t.getInt("spawnRange", 4)));
+            s.requiredPlayerRange = std::max(1, static_cast<int>(t.getInt("playerRange", 16)));
         }
     }
 }

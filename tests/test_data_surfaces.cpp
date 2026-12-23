@@ -151,6 +151,25 @@ void testContainerAccess() {
     read = access.read(chestPos, 0);
     LCHECK(read.status == ContainerStatus::Ok && read.stack.item == stone && read.stack.count == 64);
 
+    // A monster spawner keeps its mob and timers in the same storage, and survives a save round trip.
+    LCHECK(storageKindOf("spawner") == StorageKind::Spawner);
+    LCHECK(storageSlotCount(StorageKind::Spawner) == 0);
+    {
+        BlockStorages spawners;
+        BlockStorage& sp = spawners.ensure({5, 6, 7}, StorageKind::Spawner);
+        sp.spawner.mob = "blaze";
+        sp.spawner.delay = 123;
+        sp.spawner.spawnCount = 3;
+        const NbtTag savedSpawners = spawners.toNbt();
+        BlockStorages loaded;
+        loaded.fromNbt(savedSpawners);
+        const BlockStorage* back = loaded.find({5, 6, 7});
+        LCHECK(back != nullptr && back->kind == StorageKind::Spawner);
+        if (back != nullptr) {
+            LCHECK(back->spawner.mob == "blaze" && back->spawner.delay == 123 && back->spawner.spawnCount == 3);
+        }
+    }
+
     // A full slot takes nothing, whether the item is the same one or another.
     put = access.put(chestPos, 0, ItemStack(stone, 64));
     LCHECK(put.status == ContainerStatus::Full && put.moved == 0 && put.leftover.count == 64);

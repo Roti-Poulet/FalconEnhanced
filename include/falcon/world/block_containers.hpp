@@ -19,7 +19,7 @@ namespace falcon {
 // The blocks that hold items (the game's block entities with a container): what each one is, and so how many slots it has and which window it opens.
 // ModContainer is a block a mod registered that said it holds items: its slot count and its window's title come from its behaviour, not from a kind.
 // Lectern is one slot with a book on it; Crafter is the nine-slot grid a redstone pulse crafts from.
-enum class StorageKind : std::uint8_t { None, Chest, EnderChest, Barrel, Shulker, Hopper, Dispenser, Furnace, BlastFurnace, Smoker, BrewingStand, ModContainer, Beacon, Lectern, Crafter };
+enum class StorageKind : std::uint8_t { None, Chest, EnderChest, Barrel, Shulker, Hopper, Dispenser, Furnace, BlastFurnace, Smoker, BrewingStand, ModContainer, Beacon, Lectern, Crafter, Spawner };
 
 // The kind of a block by its name ("chest", "trapped_chest", "barrel", "red_shulker_box", "hopper", "dropper", "blast_furnace" ...); None for any other block.
 [[nodiscard]] StorageKind storageKindOf(std::string_view blockName);
@@ -89,6 +89,16 @@ struct CrafterState {
     bool triggered = false;      // the block's `triggered` property
 };
 
+// What a monster spawner keeps (BaseSpawner): the mob it makes and the four numbers that decide when and where.
+struct SpawnerState {
+    std::string mob;          // "blaze", "zombie", ...; empty until set (a placed spawner or a structure's)
+    int delay = 20;           // ticks until the next attempt (BaseSpawner's delay)
+    int spawnCount = 4;       // entities tried each attempt
+    int maxNearby = 6;        // no more of its own kind than this within spawnRange
+    int spawnRange = 4;       // horizontal reach of a spawn attempt
+    int requiredPlayerRange = 16;
+};
+
 // The contents of one block of the world.
 struct BlockStorage {
     explicit BlockStorage(StorageKind k) : kind(k), items(storageSlotCount(k)) {}
@@ -101,6 +111,7 @@ struct BlockStorage {
     BeaconState beacon;
     LecternState lectern;
     CrafterState crafter;
+    SpawnerState spawner;
 };
 
 // Every such block that has been used or filled, by position. Saved with the world.

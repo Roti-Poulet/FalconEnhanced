@@ -954,6 +954,25 @@ void GameSession::interact(double dt, bool active) {
             swingArm(useOffHand);
             return;
         }
+        // SpawnEggItem on a monster spawner sets the mob the spawner makes (SpawnerBlockEntity.setEntityId) instead of
+        // spawning the egg's mob on top of the block.
+        if (!remote_ && !useStack.isEmpty() && isBlockNamed(renderer_.level().block(target_->x, target_->y, target_->z), "spawner")) {
+            const std::string& egg = useStack.type().spawnEntityOrDerived();
+            if (!egg.empty() && mobSpecies(egg) != nullptr) {
+                BlockStorage& storage = storages_.ensure({target_->x, target_->y, target_->z}, StorageKind::Spawner);
+                storage.spawner.mob = egg;
+                storage.spawner.delay = 20;
+                const std::array<double, 3> where = {target_->x + 0.5, target_->y + 0.5, target_->z + 0.5};
+                playWorldSound("block.spawner.place", SoundSource::Blocks, 1.0f, 1.0f, &where);
+                swingArm(useOffHand);
+                if (!creative()) {
+                    useStack.shrink(1);
+                    if (useStack.isEmpty()) useStack = ItemStack();
+                }
+                placeCooldown_ = kPlaceDelay;
+                return;
+            }
+        }
         // SpawnEggItem.useOn: a spawn egg right-clicked on a block spawns its mob on top of that block.
         if (!useStack.isEmpty() && mobSim_) {
             const std::string& egg = useStack.type().spawnEntityOrDerived();

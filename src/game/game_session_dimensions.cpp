@@ -110,6 +110,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     cartographyZoomId_ = -1;
     lecternPos_.reset();
     bookSlot_ = -1;
+    spawnerScanned_.clear();  // (the new dimension's chunks are searched for spawners as they load)
     for (const ItemEntity& item : dim.items) itemEntities_.items().push_back(item);
     xpOrbs_.setOrbs(dim.orbs);
     displays_.setDisplays(dim.displays);

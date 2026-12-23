@@ -951,6 +951,10 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
     }
     if (remote_) return true;
     storageBlockReplaced(old, block, x, y, z);  // (a chest that goes spills what it held)  // on a server what happens to the neighbours is the server's to say (it sends the changes)
+    if (isBlockNamed(block, "spawner") && !isBlockNamed(old, "spawner")) {
+        BlockStorage& storage = storages_.ensure({x, y, z}, StorageKind::Spawner);
+        if (storage.spawner.mob.empty()) storage.spawner.mob = defaultSpawnerMob(x, y, z);
+    }
     fluids_.blockChanged(renderer_.level(), x, y, z);  // water next to it looks round again (flows into a hole, or loses its source)
     lavaFluids_.blockChanged(renderer_.level(), x, y, z);
     if (registry_->state(block).has(kStateLiquid)) fluidReact(x, y, z);  // (water in the Nether boils, lava next to water sets)

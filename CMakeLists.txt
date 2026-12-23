@@ -662,6 +662,7 @@ add_library(falcon_core
     src/game/game_session_remote.cpp
     src/game/game_session_blocks.cpp
     src/game/game_session_containers.cpp
+    src/game/game_session_spawners.cpp
     src/game/game_session_trading.cpp
     src/game/game_session_animals.cpp
     src/game/game_session_enchanting.cpp

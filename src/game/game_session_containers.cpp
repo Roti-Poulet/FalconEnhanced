@@ -111,7 +111,7 @@ void GameSession::storageBlockReplaced(Block old, Block now, int x, int y, int z
     // A block a mod registered that holds items is not flagged as a block entity by the registry: its behaviour says it holds them.
     const StorageKind kind = behaviours_ ? storageKindOf(*registry_, *behaviours_, old) : storageKindOf(registry_->type(old).name);
     // (a mod's container and a beacon keep their things whether or not the registry flags the state as one with a block entity)
-    if (kind == StorageKind::None || (!registry_->state(old).has(kStateBlockEntity) && kind != StorageKind::ModContainer && kind != StorageKind::Beacon)) return;
+    if (kind == StorageKind::None || (!registry_->state(old).has(kStateBlockEntity) && kind != StorageKind::ModContainer && kind != StorageKind::Beacon && kind != StorageKind::Spawner)) return;
     if (kind == StorageKind::Chest) {
         const std::string_view type = registry_->get(old, "type");
         const int facing = directionOf(registry_->get(old, "facing"));
@@ -331,6 +331,7 @@ bool GameSession::useBlockContainer(int x, int y, int z) {
             break;
         case StorageKind::Lectern:  // (a lectern's window is opened above too: its slot is the book and its page is the block's)
         case StorageKind::Crafter:  // (and the crafter's: its grid is the block's and its switches are the window's)
+        case StorageKind::Spawner:  // (a spawner opens no window)
             break;
         case StorageKind::None: break;
     }

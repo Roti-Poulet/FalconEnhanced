@@ -78,6 +78,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <random>
 #include <string>
 #include <vector>
@@ -513,6 +514,8 @@ private:
     bool useBlockContainer(int x, int y, int z);  // the right click on a crafting table, chest, furnace ...: opens its window (true if the block was one)
     void openLocalMenu(RemoteMenuKind kind, int rows, Container* storage, bool local, const std::string& title, StorageKind storageKind, const std::array<int, 3>* at);
     void tickContainers();
+    void tickSpawners();  // BaseSpawner.serverTick for every spawner whose chunk is loaded
+    [[nodiscard]] std::string defaultSpawnerMob(int x, int y, int z) const;
     // ---- dispensers and droppers (game_session_dispensers.cpp) ----
     // DispenserBlock.tick -> DispenserBlockEntity.dispenseFrom: the firing that a rising redstone edge scheduled four ticks
     // ago. The slot is the game's random one and what it holds is world/dispenser.hpp's plan; carrying it out (an item entity,
@@ -1182,6 +1185,7 @@ private:
         int explored = -1;
     };
     std::map<int, MapPicture> mapTextures_;
+    std::unordered_set<ChunkPos, ChunkPosHash> spawnerScanned_;  // loaded chunks already searched for spawner blocks
     Player player_;
 
     Inventory inventory_;
