@@ -870,6 +870,9 @@ private:
         double x = 0.0, y = 0.0, z = 0.0;
         double vx = 0.0, vy = 0.0, vz = 0.0;
         double xo = 0.0, yo = 0.0, zo = 0.0;  // where it was a tick ago, for the frames between ticks
+        double targetX = 0.0, targetY = 0.0, targetZ = 0.0;
+        bool hasTarget = false;
+        bool surviveAfterDeath = true;
         int age = 0;
         int dimension = 0;
     };

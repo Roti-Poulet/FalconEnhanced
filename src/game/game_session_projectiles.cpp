@@ -232,26 +232,43 @@ bool GameSession::throwThrowable(ItemStack& stack, bool offhand) {
     shot.xo = shot.x;
     shot.yo = shot.y;
     shot.zo = shot.z;
-    double dir[3] = {look[0], look[1], look[2]};
-    for (double& d : dir) d += static_cast<double>(randomFloat() - randomFloat()) * 0.0172275;  // (Projectile.shoot's triangle)
-    const double speed = name == "ender_eye" ? 1.0 : 1.5;  // (ThrowableItemProjectile's throw; the eye of ender starts slower and finds its own way)
-    const double length = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-    if (length > 1.0e-6) {
-        for (double& d : dir) d *= speed / length;
+    if (name != "ender_eye") {
+        double dir[3] = {look[0], look[1], look[2]};
+        for (double& d : dir) d += static_cast<double>(randomFloat() - randomFloat()) * 0.0172275;  // (Projectile.shoot's triangle)
+        const double length = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (length > 1.0e-6) {
+            for (double& d : dir) d *= 1.5 / length;
+        }
+        shot.vx = dir[0];
+        shot.vy = dir[1];
+        shot.vz = dir[2];
     }
-    shot.vx = dir[0];
-    shot.vy = dir[1];
-    shot.vz = dir[2];
     playWorldSound(name == "ender_eye" ? "entity.ender_eye.launch" : name == "ender_pearl" ? "entity.ender_pearl.throw" : name == "egg" ? "entity.egg.throw" :
                    name == "wind_charge" ? "item.wind_charge.throw" : "entity.snowball.throw",
                    name == "ender_eye" ? SoundSource::Neutral : SoundSource::Players, 0.5f, 0.4f / (randomFloat() * 0.4f + 0.8f) + 0.1f);
-    if (name == "ender_eye") {  // (a test aid: the direction the eye will take, and where it is heading)
+    if (name == "ender_eye") {
         int sx = 0, sz = 0;
         const Structures* structures = dims_[static_cast<std::size_t>(dimension_)].structures;
         if (structures != nullptr && structures->nearestStronghold(static_cast<int>(std::floor(shot.x)), static_cast<int>(std::floor(shot.z)), &sx, &sz)) {
-            log::line("eye of ender: the nearest stronghold is at %d %d\n", sx, sz);
+            // EyeOfEnder.signalTo: keep the target within twelve blocks when the
+            // stronghold is far away, and start with zero velocity. The vanilla
+            // entity accelerates from this target on its first tick.
+            const double tx = sx + 0.5, tz = sz + 0.5;
+            const double dx = tx - shot.x, dz = tz - shot.z;
+            const double horizontal = std::sqrt(dx * dx + dz * dz);
+            if (horizontal > 12.0) {
+                shot.targetX = shot.x + dx / horizontal * 12.0;
+                shot.targetY = shot.y + 8.0;
+                shot.targetZ = shot.z + dz / horizontal * 12.0;
+            } else {
+                shot.targetX = tx;
+                shot.targetY = shot.y;
+                shot.targetZ = tz;
+            }
+            shot.hasTarget = true;
+            shot.surviveAfterDeath = randomFloat() < 0.8f;
         } else {
-            log::line("eye of ender: no stronghold in this dimension\n");
+            shot.hasTarget = false;
         }
     }
     potions_.push_back(std::move(shot));

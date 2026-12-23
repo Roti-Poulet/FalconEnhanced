@@ -173,27 +173,33 @@ void GameSession::tickPotions() {
         ++p.age;
         const int blockX = static_cast<int>(std::floor(p.x)), blockZ = static_cast<int>(std::floor(p.z));
         if (p.throwable == "ender_eye") {
-            // EyeOfEnder.tick: the eye does not fall or hit blocks. Once it has risen for a few ticks it turns toward
-            // the nearest stronghold, holds its height, and after eighty ticks it breaks (dropping itself four times in
-            // five). The game steers by 0.1 of the way to the stronghold each tick; the numbers here are the same shape.
-            int sx = 0, sz = 0;
-            const Structures* structures = dims_[static_cast<std::size_t>(dimension_)].structures;
-            const bool located = structures != nullptr && structures->nearestStronghold(blockX, blockZ, &sx, &sz);
-            if (p.age > 4 && located) {
-                const double dx = sx + 0.5 - p.x, dz = sz + 0.5 - p.z;
-                const double distance = std::sqrt(dx * dx + dz * dz);
-                if (distance > 1.0e-4) {
-                    constexpr double kEyeSpeed = 0.55;
-                    p.vx += ((dx / distance) * kEyeSpeed - p.vx) * 0.12;
-                    p.vz += ((dz / distance) * kEyeSpeed - p.vz) * 0.12;
+            // EyeOfEnder.tick from vanilla 26.3: move first, then gently
+            // adjust horizontal speed toward the signal target and choose the
+            // vertical direction from the target height.
+            const double nx = p.x + p.vx, ny = p.y + p.vy, nz = p.z + p.vz;
+            if (p.hasTarget) {
+                const double dx = p.targetX - nx, dz = p.targetZ - nz;
+                const double horizontal = std::sqrt(dx * dx + dz * dz);
+                if (horizontal > 1.0e-9) {
+                    const double oldHorizontal = std::sqrt(p.vx * p.vx + p.vz * p.vz);
+                    double wantedSpeed = oldHorizontal + (horizontal - oldHorizontal) * 0.0025;
+                    double movementY = p.vy;
+                    if (horizontal < 1.0) {
+                        wantedSpeed *= 0.8;
+                        movementY *= 0.8;
+                    }
+                    const double wantedMovementY = ny - p.vy < p.targetY ? 1.0 : -1.0;
+                    p.vx = dx / horizontal * wantedSpeed;
+                    p.vz = dz / horizontal * wantedSpeed;
+                    p.vy = movementY + (wantedMovementY - movementY) * 0.015;
                 }
-                p.vy += (0.12 - p.vy) * 0.12;
-            } else {
-                p.vy += (0.45 - p.vy) * 0.12;
             }
-            p.x += p.vx;
-            p.y += p.vy;
-            p.z += p.vz;
+            p.x = nx;
+            p.y = ny;
+            p.z = nz;
+            if (particles_.hasSprites("portal")) {
+                particles_.spawnNamed("portal", nx - p.vx * 0.25, ny - p.vy * 0.25 - 0.5, nz - p.vz * 0.25, p.vx, p.vy, p.vz);
+            }
             if (p.age > 80) {
                 breakThrowable(p);
                 it = potions_.erase(it);
@@ -291,7 +297,7 @@ void GameSession::breakThrowable(const LocalPotion& shot) {
     if (kind == "ender_eye") {
         // EyeOfEnder: it breaks with a small burst of purple and drops itself four times in five (the other throw is lost).
         playWorldSound("entity.ender_eye.death", SoundSource::Players, 0.8f, 0.8f + randomFloat() * 0.4f, &where);
-        if (!remote_ && !dead_ && randomFloat() < 0.8f) {
+        if (!remote_ && !dead_ && shot.surviveAfterDeath) {
             itemEntities_.spawn(ItemStack(shot.item, 1), shot.x, shot.y, shot.z, 0.0, 0.0, 0.0, 10, randomFloat() * 6.2831855f);
         }
         log::line("eye of ender broke at %.2f %.2f %.2f\n", shot.x, shot.y, shot.z);  // (a test aid)
