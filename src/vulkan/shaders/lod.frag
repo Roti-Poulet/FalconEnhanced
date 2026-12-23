@@ -37,7 +37,7 @@ void main() {
         }
     }
     if (underChunks && vFlat < 0.5) discard;
-    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
+    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer));
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes
     vec3 rgb = t.rgb;
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;
@@ -51,25 +51,14 @@ void main() {
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
     vec3 viewDir = normalize(-vPos);
     if (dot(n, viewDir) < 0.0) n = -n;
-    vec3 faceN;
-    if (vFace < 0.5) faceN = vec3(0.0, 1.0, 0.0);
-    else if (vFace < 1.5) faceN = vec3(0.0, 0.0, -1.0);
-    else if (vFace < 2.5) faceN = vec3(0.0, 0.0, 1.0);
-    else if (vFace < 3.5) faceN = vec3(-1.0, 0.0, 0.0);
-    else faceN = vec3(1.0, 0.0, 0.0);
-    vec3 sunDir = normalize(vec3(0.42, 0.82, 0.38));
-    float sun = clamp(dot(faceN, sunDir), 0.0, 1.0);
-    float relief = 0.78 + 0.22 * sun;
-    relief *= 0.96 + 0.04 * clamp(dot(n, sunDir), 0.0, 1.0);
-    vec3 col = rgb * vColor * relief;
-    vec3 halfDir = normalize(sunDir + viewDir);
+    // Match the chunk pass: face shade is already baked into vColor and the
+    // lightmap supplies the time-of-day lighting.  A second fixed sun caused
+    // dark, moving LOD bands at the real/LOD boundary.
+    vec3 col = rgb * vColor;
     if (vFlat > 0.5) {
         float fresnel = pow(clamp(vDist / max(100.0, u.uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
         fresnel = mix(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = mix(col, u.uFogColor, fresnel);
-        col += vec3(0.12) * pow(max(dot(n, halfDir), 0.0), 48.0);
-    } else {
-        col += vec3(0.035) * pow(max(dot(n, halfDir), 0.0), 32.0);
     }
     vec3 lit = col * light;
     if (underChunks) lit = vec3(0.065);

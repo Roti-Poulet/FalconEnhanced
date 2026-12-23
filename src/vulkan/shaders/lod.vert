@@ -42,9 +42,10 @@ void main() {
     gl_Position = u.uViewProj * vec4(p + grown, 1.0);
     gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;
     int aoBits = (bits >> 6) & 3;
-    float ao = 0.56 + 0.14666667 * float(aoBits);
-    float wallAo = (face != 0 && (corner == 0 || corner == 3)) ? 0.9 : 1.0;
-    vColor = aColor.rgb * ao * wallAo;
+    // Aggregate LOD voxels are much larger than a block.  A full block-level
+    // AO floor makes their wall bases read as black bands beside real chunks.
+    float ao = 0.72 + 0.09333333 * float(aoBits);
+    vColor = aColor.rgb * ao;
     vFace = float(face);
     vDist = dist;
     vPos = p;

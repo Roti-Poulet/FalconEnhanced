@@ -54,9 +54,13 @@ void main() {
     gl_Position = uViewProj * vec4(p + grown, 1.0);
     // Smooth ambient occlusion: the base of a cliff/wall (corners 0 and 3) is shaded compared to the top:
     int aoBits = (bits >> 6) & 3;
-    float ao = 0.56 + 0.14666667 * float(aoBits);  // per-vertex voxel ambient occlusion (0 darkest .. 3 open)
-    float wallAo = (face != 0 && (corner == 0 || corner == 3)) ? 0.9 : 1.0;
-    vColor = aColor.rgb * ao * wallAo;
+    // LOD cells are aggregates, not individual blocks.  Applying the full
+    // block-level AO curve to their large wall faces makes every coarse voxel
+    // look like a black plate, especially at a real/LOD boundary.  Keep the
+    // same smooth corner cue as the world pass, but with a shallower floor so
+    // the material and the lightmap remain continuous with nearby chunks.
+    float ao = 0.72 + 0.09333333 * float(aoBits);  // 0.72 .. 1.0 for aggregate voxels
+    vColor = aColor.rgb * ao;
     vFace = float(face);
     vDist = dist;
     vPos = p;
@@ -108,7 +112,7 @@ void main() {
     // Distant water is a colour field, not a tiled normal/detail texture. Sampling a mip level here leaves the
     // texture's frame/grid pattern visible on drivers that clamp the requested LOD, producing long bands across oceans.
     // Keep the biome tint from the vertex while using a stable water base colour for every cell.
-    vec4 t = vFlat > 0.5 ? vec4(0.075, 0.29, 0.64, 1.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
+    vec4 t = vFlat > 0.5 ? vec4(0.075, 0.29, 0.64, 1.0) : texture(uTex, vec3(vUv, vLayer));
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes; no dark fringe noise
     vec3 rgb = t.rgb;
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;  // sky light 15, block light 0
@@ -125,28 +129,17 @@ void main() {
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
     vec3 viewDir = normalize(-vPos);
     if (dot(n, viewDir) < 0.0) n = -n;
-    // Directional sunlight per voxel face (fixed normal, so north and south walls never swap when the camera passes them),
-    // with a little texture relief from the derivative normal.
-    vec3 faceN;
-    if (vFace < 0.5) faceN = vec3(0.0, 1.0, 0.0);
-    else if (vFace < 1.5) faceN = vec3(0.0, 0.0, -1.0);
-    else if (vFace < 2.5) faceN = vec3(0.0, 0.0, 1.0);
-    else if (vFace < 3.5) faceN = vec3(-1.0, 0.0, 0.0);
-    else faceN = vec3(1.0, 0.0, 0.0);
-    vec3 sunDir = normalize(vec3(0.42, 0.82, 0.38));
-    float sun = clamp(dot(faceN, sunDir), 0.0, 1.0);
-    float relief = 0.78 + 0.22 * sun;
-    relief *= 0.96 + 0.04 * clamp(dot(n, sunDir), 0.0, 1.0);
-    vec3 col = rgb * vColor * relief;
-    vec3 halfDir = normalize(sunDir + viewDir);
+    // The chunk shader gets its face direction from the baked vertex shade and
+    // the lightmap.  Do the same here rather than adding a second, fixed sun:
+    // the old extra term made LODs visibly darker than real chunks and changed
+    // brightness at tile edges as the camera moved.
+    vec3 col = rgb * vColor;
     if (vFlat > 0.5) {
-        // Water-keyed fresnel and a subtle sun glint.
+        // Water-keyed fresnel.  Keep it view-dependent, but do not introduce a
+        // second directional light that the real chunk pass does not have.
         float fresnel = pow(clamp(vDist / max(100.0, uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
         fresnel = mix(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = mix(col, uFogColor, fresnel);
-        col += vec3(0.12) * pow(max(dot(n, halfDir), 0.0), 48.0);
-    } else {
-        col += vec3(0.035) * pow(max(dot(n, halfDir), 0.0), 32.0);
     }
     vec3 lit = col * light;
     if (underChunks) lit = vec3(0.065);
