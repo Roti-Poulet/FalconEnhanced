@@ -226,6 +226,7 @@ void Structures::fortress(Placer& at) const {
     const int lengthZ = 28 + roll(8);  // (how far the long bridge runs each way)
     const int lengthX = 18 + roll(6);
     const int blazeEnd = roll(2) == 0 ? -1 : 1;  // (which end of the long bridge holds the blaze room)
+    const bool secondBlaze = roll(2) == 0;       // (a short bridge's room can hold another blaze spawner, as a fortress's do)
 
     // A block of the fortress: nether bricks, with a patch of nether wart blocks where the game's own bridges have them.
     const auto brick = [&](int lx, int ly, int lz) {
@@ -308,7 +309,7 @@ void Structures::fortress(Placer& at) const {
             // The blaze spawner on a platform in the middle of the room, with a fence round it (the block only: the mob a spawner
             // makes is a block entity, which is not written).
             if (!registry_.isAir(spawner)) at.put(xc, at.oy, zc, spawner);
-            if (!registry_.isAir(fence)) {
+            if (!registry_.isAir(fence) && halfX >= 3 && halfZ >= 3) {
                 for (int i = -2; i <= 2; ++i) {
                     at.put(xc + i, at.oy, zc - 2, fence);
                     at.put(xc + i, at.oy, zc + 2, fence);
@@ -329,7 +330,7 @@ void Structures::fortress(Placer& at) const {
     // The rooms: one at each end of the long bridge (the blaze room at one of them), and a small one at each end of the short one.
     room(0, blazeEnd < 0 ? -lengthZ - 14 : lengthZ + 14, 4, 4, blazeEnd < 0 ? 4 : 8, true);
     room(0, blazeEnd < 0 ? lengthZ + 14 : -lengthZ - 14, 4, 4, blazeEnd < 0 ? 8 : 4, false);
-    room(lengthX + 4, 0, 2, 2, 2, false);
+    room(lengthX + 4, 0, 2, 2, 2, secondBlaze);
     room(-lengthX - 4, 0, 2, 2, 1, false);
 
     if (std::getenv("FALCON_STRUCTURE_LOG") != nullptr) {
