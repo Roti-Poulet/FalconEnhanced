@@ -438,6 +438,8 @@ struct VSOut {
     float vLayer : TEXCOORD3;
     float vFlat : TEXCOORD4;
     float2 vXZ : TEXCOORD5;
+    float3 vPos : TEXCOORD6;
+    float vFace : TEXCOORD7;
 };
 VSOut main(float4 aPos : TEXCOORD0, float4 aColor : TEXCOORD1) {
     VSOut o;
@@ -450,6 +452,7 @@ VSOut main(float4 aPos : TEXCOORD0, float4 aColor : TEXCOORD1) {
     float rest = floor(bits / 8.0);
     float corner = rest - floor(rest / 4.0) * 4.0;
     float flatBit = floor(bits / 32.0) - floor(bits / 64.0) * 2.0;
+    float aoBits = floor(bits / 64.0);
     o.vFlat = flatBit;
     o.vXZ = p.xz;
     float grow = min(0.04, 0.005 + 0.00002 * dist);
@@ -463,11 +466,14 @@ VSOut main(float4 aPos : TEXCOORD0, float4 aColor : TEXCOORD1) {
     float4 clip = mul(uViewProj, float4(p + grown, 1.0));
     clip.z = (clip.z + clip.w) * 0.5;
     o.pos = clip;
-    float ao = (face > 0.5 && (corner == 0.0 || corner == 3.0)) ? 0.82 : 1.0;
-    o.vColor = aColor.rgb * ao;
+    float ao = 0.56 + 0.14666667 * aoBits;
+    float wallAo = (face > 0.5 && (corner == 0.0 || corner == 3.0)) ? 0.9 : 1.0;
+    o.vColor = aColor.rgb * ao * wallAo;
+    o.vFace = face;
     o.vDist = dist;
     o.vUv = face < 0.5 ? block.xz : (face < 2.5 ? float2(block.x, -block.y) : float2(block.z, -block.y));
     o.vLayer = aPos.w;
+    o.vPos = p;
     return o;
 }
 )HLSL";
@@ -480,11 +486,12 @@ float2 uFogRange : register(c7);
 float2 uEnvFog : register(c8);
 float2 uHoleOrigin : register(c9);
 float uHoleRadius2 : register(c10);
+float uTileFade : register(c12);
 sampler2D uTex : register(s0);
 sampler2D uLightmap : register(s1);
 @ARRAY_HELPER@
 float4 main(float3 vColor : TEXCOORD0, float vDist : TEXCOORD1, float2 vUv : TEXCOORD2, float vLayer : TEXCOORD3, float vFlat : TEXCOORD4,
-            float2 vXZ : TEXCOORD5) : COLOR {
+            float2 vXZ : TEXCOORD5, float3 vPos : TEXCOORD6, float vFace : TEXCOORD7) : COLOR {
     float2 inChunk = (vXZ - uHoleOrigin) * (1.0 / 16.0);
     float2 chunk = floor(inChunk);
     bool underChunks = dot(chunk, chunk) <= uHoleRadius2;
@@ -504,15 +511,10 @@ float4 main(float3 vColor : TEXCOORD0, float vDist : TEXCOORD1, float2 vUv : TEX
     if (underChunks && vFlat < 0.5) discard;
     float2 deriv = d3d9ScreenDeriv(vUv);
     float lodBase = log2(max(max(deriv.x, deriv.y), 1e-8));
-    float4 t = d3d9ArraySample(uTex, vUv, vLayer, lodBase + lerp(-1.0, 8.0, vFlat));
+    // The sea is its average colour (smallest mip); everything else keeps its texels.
+    float4 t = vFlat > 0.5 ? d3d9ArraySample(uTex, vUv, vLayer, 16.0) : d3d9ArraySample(uTex, vUv, vLayer, lodBase - 0.5);
+    if (t.a < 0.1 && vFlat < 0.5) discard;
     float3 rgb = t.rgb;
-    if (t.a < 0.25) rgb *= 0.45;
-    {
-        float2 cell = floor(vXZ / max(1.0, uCell));
-        float h = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
-        float h2 = frac(sin(dot(cell + float2(3.1, 7.7), float2(39.3468, 11.135))) * 24634.6345);
-        rgb *= 1.0 + (h - 0.5) * 0.14 + (h2 - 0.5) * 0.07;
-    }
     float3 light = tex2D(uLightmap, float2(1.0, 0.0) * (15.0 / 16.0) + float2(0.5 / 16.0, 0.5 / 16.0)).rgb;
     float d = max(0.0, vDist - uFogRange.x);
     float span = max(1.0, uFogRange.y - uFogRange.x);
@@ -521,15 +523,37 @@ float4 main(float3 vColor : TEXCOORD0, float vDist : TEXCOORD1, float2 vUv : TEX
     float fog = farOnly * farOnly;
     float env = clamp((vDist - uEnvFog.x) / max(1.0, uEnvFog.y - uEnvFog.x), 0.0, 1.0);
     fog = max(fog, env);
-    float3 col = rgb * vColor;
-    if (t.a < 0.85 && t.a > 0.25) {
+    float3 n = normalize(cross(ddx(vPos), ddy(vPos)));
+    float3 viewDir = normalize(-vPos);
+    if (dot(n, viewDir) < 0.0) n = -n;
+    float3 faceN = vFace < 0.5 ? float3(0.0, 1.0, 0.0) : (vFace < 1.5 ? float3(0.0, 0.0, -1.0) : (vFace < 2.5 ? float3(0.0, 0.0, 1.0) : (vFace < 3.5 ? float3(-1.0, 0.0, 0.0) : float3(1.0, 0.0, 0.0))));
+    float3 sunDir = normalize(float3(0.42, 0.82, 0.38));
+    float sun = clamp(dot(faceN, sunDir), 0.0, 1.0);
+    float relief = 0.78 + 0.22 * sun;
+    relief *= 0.96 + 0.04 * clamp(dot(n, sunDir), 0.0, 1.0);
+    float3 col = rgb * vColor * relief;
+    float3 halfDir = normalize(sunDir + viewDir);
+    if (vFlat > 0.5) {
         float fresnel = pow(clamp(vDist / max(100.0, uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
+        fresnel = lerp(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = lerp(col, uFogColor, fresnel);
+        col += float3(0.12, 0.12, 0.12) * pow(max(dot(n, halfDir), 0.0), 48.0);
+    } else {
+        col += float3(0.035, 0.035, 0.035) * pow(max(dot(n, halfDir), 0.0), 32.0);
     }
     float3 lit = col * light;
     if (underChunks) lit = float3(0.065, 0.065, 0.065);
-    else if (atTheEdge && vFlat > 0.5) lit = lerp(float3(0.065, 0.065, 0.065), lit, 0.5);
-    return float4(lerp(lit, uFogColor, fog), 1.0);
+    else if (vFlat > 0.5) {
+        float seaMix = 1.0;
+        if (!atTheEdge && uHoleRadius2 >= 0.0) {
+            float radius = sqrt(max(uHoleRadius2, 0.0));
+            seaMix = clamp((length(chunk + float2(0.5, 0.5)) - radius) / 1.5, 0.0, 1.0);
+        } else if (atTheEdge) {
+            seaMix = 0.5;
+        }
+        lit = lerp(float3(0.065, 0.065, 0.065), lit, seaMix);
+    }
+    return float4(lerp(lit, uFogColor, fog), uTileFade);
 }
 )HLSL";
 
@@ -626,7 +650,7 @@ constexpr UniformDef kWorldUniforms[] = {
 constexpr UniformDef kLodUniforms[] = {
     {"uViewProj", 0, kMat4}, {"uOffset", 4, kVec3}, {"uCell", 5, kFloat}, {"uFogColor", 6, kVec3}, {"uFogRange", 7, kVec2},
     {"uEnvFog", 8, kVec2}, {"uHoleOrigin", 9, kVec2}, {"uHoleRadius2", 10, kFloat}, {"uTex", 0, kSampler2DArray}, {"uLightmap", 1, kSampler2D},
-    {"d3d9Array", 11, kSystemArray},
+    {"uTileFade", 12, kFloat}, {"d3d9Array", 11, kSystemArray},
 };
 constexpr UniformDef kSpriteUniforms[] = {
     {"uViewProj", 0, kMat4}, {"uFogColor", 4, kVec3}, {"uFullbright", 5, kFloat}, {"uFogRange", 6, kVec2}, {"uPicture", 0, kSampler2D},
