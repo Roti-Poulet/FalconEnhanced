@@ -23,6 +23,8 @@
 
 #include "features_internal.hpp"  // features::DecorationRandom: WorldgenRandom over Xoroshiro, the decoration stream
 
+#include <chrono>
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -168,17 +170,27 @@ void Structures::decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const
 // the spot the stronghold is actually built in and a second throw costs nothing.
 bool Structures::nearestStronghold(int blockX, int blockZ, int* outX, int* outZ) const {
     if (strongholdPlaces_.empty()) return false;
+
+    // The first Eye of Ender used to resolve all ring places synchronously here.
+    // That is hundreds of thousands of biome lookups on the client thread.  Take
+    // the completed background result when available; until then, point at the
+    // cheap ring candidates and correct to the exact biome-resolved positions on
+    // the next tick.  This keeps the throw responsive without changing the final
+    // destination.
+    if (resolvedStrongholds_.empty() && strongholdResolve_.valid() &&
+        strongholdResolve_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        std::lock_guard<std::mutex> lock(strongholdsMutex_);
+        if (resolvedStrongholds_.empty()) resolvedStrongholds_ = strongholdResolve_.get();
+    }
+
     std::lock_guard<std::mutex> lock(strongholdsMutex_);
     bool found = false;
     long long best = 0;
     int bestX = 0, bestZ = 0;
-    for (StrongholdPlace& place : strongholdPlaces_) {
-        if (!place.resolved) {
-            place.chunk = worldgen::ringPosition(generator_, place.candidate, rings_.preferred);
-            place.resolved = true;
-        }
-        const long long x = static_cast<long long>(place.chunk[0]) * 16 + 8;
-        const long long z = static_cast<long long>(place.chunk[1]) * 16 + 8;
+    for (std::size_t i = 0; i < strongholdPlaces_.size(); ++i) {
+        const auto chunk = resolvedStrongholds_.empty() ? strongholdPlaces_[i].candidate.chunk : resolvedStrongholds_[i];
+        const long long x = static_cast<long long>(chunk[0]) * 16 + 8;
+        const long long z = static_cast<long long>(chunk[1]) * 16 + 8;
         const long long dx = x - blockX, dz = z - blockZ;
         const long long distance = dx * dx + dz * dz;
         if (!found || distance < best) {

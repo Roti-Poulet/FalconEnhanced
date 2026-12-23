@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -297,6 +298,11 @@ private:
     };
     mutable std::vector<StrongholdPlace> strongholdPlaces_;
     mutable std::mutex strongholdsMutex_;
+    // Resolving every ring place performs a 112-block biome search for each of the
+    // 128 strongholds.  It is prepared in the background so the first Eye of Ender
+    // throw never makes the client thread pay that cost.
+    mutable std::future<std::vector<std::array<int, 2>>> strongholdResolve_;
+    mutable std::vector<std::array<int, 2>> resolvedStrongholds_;
 };
 
 }  // namespace falcon
