@@ -103,8 +103,9 @@ void main() {
         }
     }
     if (underChunks && vFlat < 0.5) discard;
-    // A sharp, subtle bias: keep texel edges on distant cliffs, cap the sea's blur at 3 mips instead of 8.
-    vec4 t = texture(uTex, vec3(vUv, vLayer), mix(-0.5, 3.0, vFlat));
+    // The sea is one average colour (its smallest mip): keeping any of the tiled water texture made long stripes
+    // across the ocean when it was seen from high up. Everything else keeps its texels.
+    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes; no dark fringe noise
     vec3 rgb = t.rgb;
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;  // sky light 15, block light 0
@@ -146,7 +147,18 @@ void main() {
     }
     vec3 lit = col * light;
     if (underChunks) lit = vec3(0.065);
-    else if (atTheEdge && vFlat > 0.5) lit = mix(vec3(0.065), lit, 0.5);  // (the sea at the edge: half way, so the chunks' water over it is no lighter line and a gap is no dark one)
+    else if (vFlat > 0.5) {
+        // The sea under the chunks is dark (the chunk water lets the floor show through it). Outside the chunks,
+        // ease that dark tone into the LOD sea over a one-and-a-half-chunk ring instead of a hard stripe.
+        float seaMix = 1.0;
+        if (!atTheEdge && uHoleRadius2 >= 0.0) {
+            float radius = sqrt(max(uHoleRadius2, 0.0));
+            seaMix = clamp((length(chunk + vec2(0.5)) - radius) / 1.5, 0.0, 1.0);
+        } else if (atTheEdge) {
+            seaMix = 0.5;
+        }
+        lit = mix(vec3(0.065), lit, seaMix);
+    }
     frag = vec4(mix(lit, uFogColor, fog), 1.0);
 }
 )";
@@ -807,7 +819,7 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
     if (cell <= 0) return out;
     struct Voxel {
         std::uint16_t layerSide = 0, layerTop = 0;
-        std::uint8_t r = 0, g = 0, b = 0, tr = 0, tg = 0, tb = 0, kind = 0, pad = 0;  // kind: 0 air, 1 solid, 2 water
+        std::uint8_t r = 0, g = 0, b = 0, tr = 0, tg = 0, tb = 0, kind = 0, pad = 0;  // kind: 0 air, 1 solid, 2 water; pad: signed offset of the top face (water stays at its real level)
     };
     const auto floorDiv = [](int a, int b) {
         int q = a / b;
@@ -898,7 +910,15 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                 v.tr = v.r;
                 v.tg = v.g;
                 v.tb = v.b;
-                for (int ky = firstLayer; ky < layers; ++ky) vol[atIndex(vi, ky, vj)] = v;
+                // The voxel layers are multiples of vc, but the sea's surface must stay at its real height across
+                // every detail level: the topmost water voxel carries a small signed correction.
+                const int topDelta = static_cast<int>(c.height) - (bottomY + layers * vc);
+                const std::uint8_t packedDelta = static_cast<std::uint8_t>(static_cast<std::int8_t>(std::clamp(topDelta, -120, 120)));
+                for (int ky = firstLayer; ky < layers; ++ky) {
+                    Voxel waterVoxel = v;
+                    if (ky == layers - 1) waterVoxel.pad = packedDelta;
+                    vol[atIndex(vi, ky, vj)] = waterVoxel;
+                }
                 continue;
             }
             const bool predictedTree = !c.real && c.tree != 0 && c.canopy > 0 && c.canopyLow > 0;
@@ -1020,9 +1040,9 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
         if (side1 != 0 && side2 != 0) return 0;
         return static_cast<std::uint8_t>(3 - (side1 + side2 + corner));
     };
-    const auto pack = [](std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t kind) {
+    const auto pack = [](std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t kind, std::uint8_t pad = 0) {
         return static_cast<std::uint64_t>(layer) | (static_cast<std::uint64_t>(r) << 16) | (static_cast<std::uint64_t>(g) << 24) |
-               (static_cast<std::uint64_t>(b) << 32) | (static_cast<std::uint64_t>(kind) << 40);
+               (static_cast<std::uint64_t>(b) << 32) | (static_cast<std::uint64_t>(kind) << 40) | (static_cast<std::uint64_t>(pad) << 48);
     };
     int lowestVertex = 100000, highestVertex = -100000;
     const auto put = [&](int x, int y, int z, std::uint16_t layer, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t face, std::uint8_t ao = 3) {
@@ -1070,11 +1090,12 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
             }
         }
     };
-    const auto decode = [](std::uint64_t key, std::uint16_t& layer, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) {
+    const auto decode = [](std::uint64_t key, std::uint16_t& layer, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b, std::uint8_t& pad) {
         layer = static_cast<std::uint16_t>(key & 0xFFFFu);
         r = static_cast<std::uint8_t>((key >> 16) & 0xFFu);
         g = static_cast<std::uint8_t>((key >> 24) & 0xFFu);
         b = static_cast<std::uint8_t>((key >> 32) & 0xFFu);
+        pad = static_cast<std::uint8_t>((key >> 48) & 0xFFu);
     };
     // Tops and bottoms (interior cells only; x and z in the mask are world cell coordinates 0 .. kCells-1,
     // their volume coordinates are +1 because of the ring).
@@ -1083,13 +1104,13 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                [&](int x, int z) -> std::uint64_t {
                    const Voxel& v = get(x + 1, ky, z + 1);
                    if (v.kind == 0 || v.layerTop == 0 || get(x + 1, ky + 1, z + 1).kind != 0) return 0;
-                   return pack(v.layerTop, v.tr, v.tg, v.tb, v.kind);
+                   return pack(v.layerTop, v.tr, v.tg, v.tb, v.kind, v.pad);
                },
                [&](int x0, int x1, int z0, int z1, std::uint64_t key) {
                    std::uint16_t layer;
-                   std::uint8_t r, g, b;
-                   decode(key, layer, r, g, b);
-                   const int y = bottomY + (ky + 1) * vc;
+                   std::uint8_t r, g, b, pad;
+                   decode(key, layer, r, g, b, pad);
+                   const int y = bottomY + (ky + 1) * vc + static_cast<int>(static_cast<std::int8_t>(pad));
                    const int ly = ky + 1;
                    const auto topAo = [&](int cx, int dx, int cz, int dz) {
                        return aoLevel(solidAt(cx + dx, ly, cz), solidAt(cx, ly, cz + dz), solidAt(cx + dx, ly, cz + dz));
@@ -1103,12 +1124,12 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                [&](int x, int z) -> std::uint64_t {
                    const Voxel& v = get(x + 1, ky, z + 1);
                    if (v.kind == 0 || v.layerSide == 0 || get(x + 1, ky - 1, z + 1).kind != 0) return 0;
-                   return pack(v.layerSide, v.r, v.g, v.b, v.kind);
+                   return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad);
                },
                [&](int x0, int x1, int z0, int z1, std::uint64_t key) {
                    std::uint16_t layer;
-                   std::uint8_t r, g, b;
-                   decode(key, layer, r, g, b);
+                   std::uint8_t r, g, b, pad;
+                   decode(key, layer, r, g, b, pad);
                    r = shadedByte(r, 0.5f);
                    g = shadedByte(g, 0.5f);
                    b = shadedByte(b, 0.5f);
@@ -1135,16 +1156,17 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                    [&](int z, int ky) -> std::uint64_t {
                        const Voxel& v = get(ex, ky, z + 1);
                        if (v.kind == 0 || v.layerSide == 0 || get(nex, ky, z + 1).kind != 0) return 0;
-                       return pack(v.layerSide, v.r, v.g, v.b, v.kind);
+                       return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad);
                    },
                    [&](int z0, int z1, int ky0, int ky1, std::uint64_t key) {
                        std::uint16_t layer;
-                       std::uint8_t r, g, b;
-                       decode(key, layer, r, g, b);
+                       std::uint8_t r, g, b, pad;
+                       decode(key, layer, r, g, b, pad);
                        r = shadedByte(r, 0.6f);
                        g = shadedByte(g, 0.6f);
                        b = shadedByte(b, 0.6f);
-                       const int yLow = bottomY + ky0 * vc, yHigh = bottomY + (ky1 + 1) * vc;
+                       const int yLow = bottomY + ky0 * vc;
+                       const int yHigh = bottomY + (ky1 + 1) * vc + static_cast<int>(static_cast<std::int8_t>(pad));
                        const auto wallAo = [&](int cz, int dz, int kyBase, int dy) {
                            const int ly = kyBase + dy;
                            return aoLevel(solidAt(nex, ly, cz), solidAt(nex, kyBase, cz + dz), solidAt(nex, ly, cz + dz));
@@ -1168,16 +1190,17 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                    [&](int x, int ky) -> std::uint64_t {
                        const Voxel& v = get(x + 1, ky, ez);
                        if (v.kind == 0 || v.layerSide == 0 || get(x + 1, ky, nez).kind != 0) return 0;
-                       return pack(v.layerSide, v.r, v.g, v.b, v.kind);
+                       return pack(v.layerSide, v.r, v.g, v.b, v.kind, v.pad);
                    },
                    [&](int x0, int x1, int ky0, int ky1, std::uint64_t key) {
                        std::uint16_t layer;
-                       std::uint8_t r, g, b;
-                       decode(key, layer, r, g, b);
+                       std::uint8_t r, g, b, pad;
+                       decode(key, layer, r, g, b, pad);
                        r = shadedByte(r, 0.8f);
                        g = shadedByte(g, 0.8f);
                        b = shadedByte(b, 0.8f);
-                       const int yLow = bottomY + ky0 * vc, yHigh = bottomY + (ky1 + 1) * vc;
+                       const int yLow = bottomY + ky0 * vc;
+                       const int yHigh = bottomY + (ky1 + 1) * vc + static_cast<int>(static_cast<std::int8_t>(pad));
                        const auto wallAo = [&](int cx, int dx, int kyBase, int dy) {
                            const int ly = kyBase + dy;
                            return aoLevel(solidAt(cx, ly, nez), solidAt(cx + dx, kyBase, nez), solidAt(cx + dx, ly, nez));

@@ -36,7 +36,7 @@ void main() {
         }
     }
     if (underChunks && vFlat < 0.5) discard;
-    vec4 t = texture(uTex, vec3(vUv, vLayer), mix(-0.5, 3.0, vFlat));
+    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes
     vec3 rgb = t.rgb;
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;
@@ -72,6 +72,15 @@ void main() {
     }
     vec3 lit = col * light;
     if (underChunks) lit = vec3(0.065);
-    else if (atTheEdge && vFlat > 0.5) lit = mix(vec3(0.065), lit, 0.5);
+    else if (vFlat > 0.5) {
+        float seaMix = 1.0;
+        if (!atTheEdge && u.uHoleRadius2 >= 0.0) {
+            float radius = sqrt(max(u.uHoleRadius2, 0.0));
+            seaMix = clamp((length(chunk + vec2(0.5)) - radius) / 1.5, 0.0, 1.0);
+        } else if (atTheEdge) {
+            seaMix = 0.5;
+        }
+        lit = mix(vec3(0.065), lit, seaMix);
+    }
     frag = vec4(mix(lit, u.uFogColor, fog), 1.0);
 }
