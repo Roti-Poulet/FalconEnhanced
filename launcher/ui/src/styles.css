@@ -501,3 +501,34 @@ body { background: #0b0b0e; }
 .popover { left: 0; right: 0; bottom: calc(100% + 8px); width: auto; }
 .avatar-btn:hover .avatar-img { border-radius: 8px; }
 [data-tip]:hover::after { display: none; }
+
+/* Final workspace geometry. Keep this block last so the legacy rail rules cannot override it. */
+.body { display: block !important; min-height: 0 !important; overflow: auto !important; }
+.sidebar { width: 100% !important; height: 68px !important; min-height: 68px !important; display: flex !important; flex-direction: row !important; align-items: center !important; justify-content: flex-start !important; gap: 0 !important; padding: 0 28px !important; border-right: 0 !important; border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important; }
+.sidebar-mark { display: none !important; }
+.sidebar-group { display: flex !important; flex-direction: row !important; align-items: center !important; gap: 7px !important; }
+.sidebar-foot { margin: 0 0 0 auto !important; padding: 0 !important; border: 0 !important; }
+.nav-btn { width: auto !important; min-width: 108px !important; height: 38px !important; justify-content: center !important; padding: 0 15px !important; }
+.avatar-btn { width: auto !important; min-width: 156px !important; }
+.content { width: 100% !important; min-height: calc(100% - 68px) !important; overflow: visible !important; }
+.page { max-width: 1320px !important; margin: 0 auto !important; padding: 30px 36px 52px !important; }
+.instance-header { display: grid !important; grid-template-columns: 122px minmax(0, 1fr) auto !important; align-items: center !important; min-height: 194px !important; padding: 30px 34px !important; }
+.instance-meta { padding-left: 24px !important; }
+.instance-actions { align-self: end !important; width: auto !important; margin: 0 !important; padding-bottom: 2px !important; }
+.columns { grid-template-columns: minmax(0, 1fr) 360px !important; gap: 22px !important; }
+
+@media (max-width: 820px) {
+  .sidebar { height: 60px !important; min-height: 60px !important; padding: 0 14px !important; }
+  .sidebar-group { display: flex !important; }
+  .nav-btn { min-width: 42px !important; width: 42px !important; padding: 0 !important; }
+  .nav-label { display: none !important; }
+  .sidebar-foot { margin-left: auto !important; }
+  .avatar-btn { min-width: 42px !important; width: 42px !important; }
+  .avatar-name { display: none !important; }
+  .content { min-height: calc(100% - 60px) !important; }
+  .page { padding: 20px 14px 36px !important; }
+  .instance-header { display: flex !important; flex-wrap: wrap !important; gap: 18px !important; padding: 22px !important; }
+  .instance-meta { padding-left: 0 !important; flex: 1 1 calc(100% - 140px) !important; }
+  .instance-actions { width: 100% !important; padding: 0 !important; }
+  .columns { grid-template-columns: 1fr !important; }
+}
