@@ -432,6 +432,7 @@ LodTextures resolveTextures(const BlockModels& models, int dimension) {
     t.warpedNylium = layer("warped_nylium");
     t.warpedNyliumSide = layer("warped_nylium_side");
     t.endStone = layer("end_stone");
+    t.bamboo = layer("bamboo_stalk");
     if (dimension == 1) t.stone = t.deepslate = t.netherrack;  // (what lies below the sampled depth in the Nether)
     else if (dimension == 2) t.stone = t.deepslate = t.endStone;
     return t;
@@ -921,6 +922,63 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildVoxels(const worldgen::LodGri
                     Voxel waterVoxel = v;
                     if (ky == layers - 1) waterVoxel.pad = packedDelta;
                     vol[atIndex(vi, ky, vj)] = waterVoxel;
+                }
+                continue;
+            }
+            const bool predictedBamboo = !c.real && c.bamboo > 0 && c.tree == 0;
+            if (predictedBamboo) {
+                // A bamboo stalk: solid ground to the surface, then the bamboo picture up to its height.
+                worldgen::LodColumn gc = c;
+                gc.height = c.floor;
+                gc.canopy = 0;
+                gc.canopyLow = 0;
+                gc.trunk = false;
+                gc.tree = 0;
+                gc.bamboo = 0;
+                std::array<Band, kMaxBands> bands{};
+                const int bandCount = wallBands(gc, bottomY, gc.height, textures, bands, true);
+                const std::uint16_t topGround = topLayer(gc, textures);
+                int groundLayers = std::max(1, static_cast<int>(std::lround(static_cast<double>(c.floor - bottomY) / static_cast<double>(vc))));
+                groundLayers = std::clamp(groundLayers, 1, layers);
+                for (int ky = firstLayer; ky < groundLayers; ++ky) {
+                    const int yTop = bottomY + (ky + 1) * vc;
+                    int sampleY = std::min(yTop - 1, static_cast<int>(gc.height) - 1);
+                    if (sampleY < bottomY) sampleY = bottomY;
+                    const Band* chosen = nullptr;
+                    for (int b = 0; b < bandCount; ++b) {
+                        if (sampleY >= bands[static_cast<std::size_t>(b)].low && sampleY < bands[static_cast<std::size_t>(b)].high) {
+                            chosen = &bands[static_cast<std::size_t>(b)];
+                            break;
+                        }
+                    }
+                    if (chosen == nullptr || chosen->layer == 0) continue;
+                    Voxel v;
+                    v.kind = 1;
+                    v.layerSide = chosen->layer;
+                    v.r = scaleByte(chosen->tint[0], light);
+                    v.g = scaleByte(chosen->tint[1], light);
+                    v.b = scaleByte(chosen->tint[2], light);
+                    if (ky == groundLayers - 1 && topGround != 0) {
+                        v.layerTop = topGround;
+                        v.tr = scaleByte(c.r, light);
+                        v.tg = scaleByte(c.g, light);
+                        v.tb = scaleByte(c.b, light);
+                    } else {
+                        v.layerTop = v.layerSide;
+                        v.tr = v.r;
+                        v.tg = v.g;
+                        v.tb = v.b;
+                    }
+                    vol[atIndex(vi, ky, vj)] = v;
+                }
+                if (textures.bamboo != 0) {
+                    Voxel v;
+                    v.kind = 1;
+                    v.layerSide = v.layerTop = textures.bamboo;
+                    v.r = v.tr = scaleByte(255, light);
+                    v.g = v.tg = scaleByte(255, light);
+                    v.b = v.tb = scaleByte(255, light);
+                    for (int ky = std::max(firstLayer, groundLayers); ky < layers; ++ky) vol[atIndex(vi, ky, vj)] = v;
                 }
                 continue;
             }

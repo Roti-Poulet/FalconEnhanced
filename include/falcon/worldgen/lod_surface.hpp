@@ -66,6 +66,7 @@ struct LodColumn {
     std::uint8_t canopyCover = 0;  // 0..255: how much of a coarse cell's ground the canopy covers (surface stays in floor/height)
     std::int16_t canopyLow = 0;  // lowest leaf block of the crown above the ground (3D canopy: air below it, trunk only at the trunk column)
     bool trunk = false;          // this column stands on the tree's trunk
+    std::uint8_t bamboo = 0;     // predicted bamboo stalk above the ground (blocks), 0 none
     // The hybrid real-chunk columns (worldgen/lod_real.hpp). `topBlock` and `topLayer` are 0 for a predicted column,
     // which then uses `ground`/`tree` and LodTextures as before; `real` also says that a sea uses its own height
     // instead of the flat sea level, and that `shade` is the column's real light.
@@ -133,6 +134,7 @@ private:
         std::uint8_t waterR = 0, waterG = 0, waterB = 0;
         std::uint8_t leafR = 0, leafG = 0, leafB = 0;  // oak, acacia, jungle and dark oak leaves: the biome's foliage tint (not its grass tint)
         bool frozen = false;                        // its water is ice
+        bool bamboo = false;                        // a bamboo jungle: the far LODs draw bamboo stalks
     };
     // The biome of a column is a 3D noise lookup; many columns of a tile share its four-block cell,
     // and the far cells cover a wider stretch, so the paint caches it per coarse place. The cache is an

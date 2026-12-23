@@ -162,6 +162,7 @@ LodSurface::LodSurface(std::shared_ptr<const OverworldGenerator> generator, std:
         look.waterG = byteOf(water.g);
         look.waterB = byteOf(water.b);
         look.frozen = has(name, "frozen");
+        look.bamboo = has(name, "bamboo_jungle");
     }
 }
 
@@ -503,6 +504,17 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, Biom
                 out.trunk = bestTrunk;
                 out.tree = bestKind;
             }
+        }
+    }
+    // A bamboo jungle's bamboo: the predicted forest is only broadleaf crowns, so the stalks that give the biome its
+    // look are added as thin textured columns where no crown stands (the far cells are wider than a stalk).
+    if (varied && cell <= 2 && look.bamboo && out.height == floor && !out.water && out.ground == Kind::Grass && out.height > kSeaLevel) {
+        const std::uint64_t bh = lodTreeHash(seed_ ^ 0x42414D424F4FULL, x, z);
+        if (lodTreeUnit(bh) < 0.34) {
+            const int height = 4 + static_cast<int>((bh >> 40) % 11u);  // 4..14 blocks
+            out.bamboo = static_cast<std::uint8_t>(height);
+            out.height = static_cast<std::int16_t>(floor + height);
+            r = g = b = 255;
         }
     }
     out.r = r;
