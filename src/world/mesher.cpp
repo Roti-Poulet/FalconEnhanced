@@ -36,7 +36,7 @@ struct AxisSpan {
 };
 constexpr AxisSpan kSpans[3] = {{0, 1, 15}, {1, 16, 0}, {17, 1, 0}};
 
-void fillPadded(const SectionNeighborhood& around, const BlockRegistry& registry, Padded& out) {
+void fillPadded(const SectionNeighborhood& around, const BlockRegistry& registry, const BlockRenderProvider& models, bool cutoutLeaves, Padded& out) {
     for (int dz = -1; dz <= 1; ++dz) {
         for (int dy = -1; dy <= 1; ++dy) {
             for (int dx = -1; dx <= 1; ++dx) {
@@ -63,6 +63,14 @@ void fillPadded(const SectionNeighborhood& around, const BlockRegistry& registry
                     }
                 }
             }
+        }
+    }
+    if (!cutoutLeaves) {
+        // Fast graphics makes leaves opaque full cubes for meshing purposes as
+        // well as for their texture. This lets neighboring leaves hide each
+        // other's faces and gives the same solid forest silhouette as vanilla.
+        for (std::size_t i = 0; i < out.blocks.size(); ++i) {
+            if (models.render(out.blocks[i]).leaves) out.flags[i] = static_cast<std::uint16_t>(out.flags[i] | kStateOpaqueCube);
         }
     }
 }
@@ -942,14 +950,17 @@ SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProv
     const SectionPtr& middle = around.sections[static_cast<std::size_t>(SectionNeighborhood::slot(0, 0, 0))];
     if (!middle) return mesh;  // an empty section has nothing to draw
     if (middle->isUniform() && registry.isAir(middle->uniform)) return mesh;
-    const auto solidOpaque = [&](const SectionPtr& s) { return s && s->isUniform() && registry.state(s->uniform).has(kStateOpaqueCube); };
+    const auto solidOpaque = [&](const SectionPtr& s) {
+        return s && s->isUniform() &&
+               (registry.state(s->uniform).has(kStateOpaqueCube) || (!cutoutLeaves && models.render(s->uniform).leaves));
+    };
     if (solidOpaque(middle) && std::all_of(around.sections.begin(), around.sections.end(), solidOpaque)) {
         mesh.visibility = 0;  // (and nothing can be seen through it)
         return mesh;          // solid rock with solid sections all around it shows nothing: most of the ground below the surface
     }
 
     thread_local Padded padded;
-    fillPadded(around, registry, padded);
+    fillPadded(around, registry, models, cutoutLeaves, padded);
     fillLight(around, originY, padded);
     mesh.visibility = computeVisibility(padded);
 
