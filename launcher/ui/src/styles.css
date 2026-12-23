@@ -1,20 +1,20 @@
 :root {
-  --bg: #000000;
-  --bg-side: #070707;
-  --raised: #101010;
-  --super: #1a1a1a;
-  --hover: #242424;
+  --bg: #16181c;
+  --bg-side: #111317;
+  --raised: #1e2126;
+  --super: #272b31;
+  --hover: #30353d;
   --line: rgba(255, 255, 255, 0.07);
-  --text: #f2f2f2;
-  --text-2: #b3b3b3;
-  --muted: #8a8a8a;
-  --brand: #ff2020;
-  --brand-ink: #ffffff;
-  --brand-soft: rgba(255, 32, 32, 0.15);
-  --brand-line: rgba(255, 32, 32, 0.45);
-  --red: #ff5b7a;
-  --orange: #ffa347;
-  --green: #34d399;
+  --text: #ecf0f3;
+  --text-2: #b4bcc6;
+  --muted: #7e8894;
+  --brand: #1bd96a;
+  --brand-ink: #0b2414;
+  --brand-soft: rgba(27, 217, 106, 0.14);
+  --brand-line: rgba(27, 217, 106, 0.45);
+  --red: #ff6b81;
+  --orange: #ffb454;
+  --green: #1bd96a;
   color-scheme: dark;
   font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   font-size: 14px;
@@ -106,7 +106,7 @@ p { line-height: 1.55; }
 .btn.microsoft:hover:not(:disabled) { background: #f0f0f0; }
 
 /* ---------------------------------------------------------------- instance page */
-/* The header of the one instance there is: the mark, the name and what state the game is in on the left, the two buttons on the right, and a red edge down the
+/* The header of the one instance there is: the mark, the name and what state the game is in on the left, the two buttons on the right, and a green edge down the
    left side that says which page of the launcher this is. */
 .instance-header { position: relative; display: flex; align-items: center; gap: 20px; padding: 22px 24px 22px 26px; background: var(--raised); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); }
 .instance-header::before { display: none; }
