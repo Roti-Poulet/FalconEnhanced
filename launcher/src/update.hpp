@@ -15,9 +15,11 @@ namespace launcher {
 // The launcher's own copy: one installation, updated from GitHub
 //
 // A release build of the launcher keeps one copy of itself, <dataRoot>\FalconLauncher.exe (%LOCALAPPDATA%\Falcon on Windows,
-// the folder that already holds the game's files). A launcher started from anywhere else puts itself there, starts that copy
-// and hands it the removal of the file it was started from; the installed copy then checks the project's latest release on
-// GitHub at every start and, when that release is newer than the version this build carries, downloads its
+// the folder that already holds the game's files). A launcher started from anywhere else compares itself with the installed
+// copy: when the installed copy is newer it starts that one and leaves the launched file alone; otherwise it updates the
+// installed copy (when this copy is newer or differs) and carries on from the copy that was started -- the file being run
+// is never renamed or deleted, and the same version is never handed over to itself. The installed copy checks the project's
+// latest release on GitHub at every start and, when that release is newer than the version this build carries, downloads its
 // FalconLauncher.exe, checks its SHA-256 (the digest GitHub publishes for the asset, or a "<name>.sha256" next to it), swaps
 // itself for it and starts it.
 //

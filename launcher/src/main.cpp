@@ -336,17 +336,24 @@ int launcherMain(Instance instance, const Args& args) {
     const bool looksAfterItself = !testRun && std::getenv("FALCON_LAUNCHER_HOME") == nullptr && !launcherIsDevelopmentBuild();
     if (looksAfterItself) {
         // (the copy that starts next makes its own single-instance mutex, so this one lets go of it first)
-        const SelfAction action = maintainSelf(*http, App::autoUpdate(), [&single] {
+        SelfAction action = SelfAction::Continue;
+        try {
+            action = maintainSelf(*http, App::autoUpdate(), [&single] {
 #ifdef _WIN32
-            if (single != nullptr) {
-                CloseHandle(single);
-                single = nullptr;
-            }
+                if (single != nullptr) {
+                    CloseHandle(single);
+                    single = nullptr;
+                }
 #else
-            if (single >= 0) ::close(single);
-            single = -1;
+                if (single >= 0) ::close(single);
+                single = -1;
 #endif
-        });
+            });
+        } catch (const std::exception& e) {
+            logLine(std::string("the launcher's self check failed: ") + e.what() + ": carrying on");
+        } catch (...) {
+            logLine("the launcher's self check failed: carrying on");
+        }
         if (action == SelfAction::HandedOver) {
             logLine("Falcon Launcher closed");
             return 0;

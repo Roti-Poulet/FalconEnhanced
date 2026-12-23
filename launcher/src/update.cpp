@@ -413,11 +413,18 @@ std::optional<Result<LatestRelease>> checkForRelease(int milliseconds) {
     };
     const auto box = std::make_shared<Box>();
     std::thread worker([box] {
-        const std::unique_ptr<HttpClient> http = makeSystemHttpClient(std::string("FalconLauncher/") + FALCON_LAUNCHER_VERSION);
-        const Result<LatestRelease> result = fetchLatestRelease(*http);
+        Result<LatestRelease> result = Result<LatestRelease>::fail("exception", "the update check failed");
+        try {
+            const std::unique_ptr<HttpClient> http = makeSystemHttpClient(std::string("FalconLauncher/") + FALCON_LAUNCHER_VERSION);
+            result = fetchLatestRelease(*http);
+        } catch (const std::exception& e) {
+            result = Result<LatestRelease>::fail("exception", std::string("the update check failed: ") + e.what());
+        } catch (...) {
+            result = Result<LatestRelease>::fail("exception", "the update check failed");
+        }
         {
             std::lock_guard<std::mutex> lock(box->mutex);
-            box->result = result;
+            box->result = std::move(result);
             box->answered = true;
         }
         box->done.notify_all();
@@ -447,24 +454,59 @@ SelfAction maintainSelf(HttpClient& http, bool autoUpdate, const std::function<v
     clearUpdateFolder();
     processPendingRemovals();
 
-    // One installation: a launcher started from anywhere else puts this copy at the installed place and starts it. The copy
-    // it was started from cannot be deleted while it runs, so it is renamed and the copy that starts next removes it.
+    // One installation: when started from somewhere else (dist-launcher, Downloads), compare this copy with the installed
+    // one. If the installed launcher is newer, start it without touching anything. Otherwise put this copy at the
+    // installed place (so the next Start menu launch uses it) and carry on from this copy -- never move or delete the file
+    // being run, and never hand over just to open the same version again.
     if (!sameLauncherPath(self, canonical)) {
         std::error_code ec;
-        bool install = true;
-        if (fs::is_regular_file(canonical, ec)) {
-            const std::string installed = fileVersion(canonical);
-            // (a newer copy is already installed: an older file started from Downloads must not write over it)
-            if (compareVersions(installed, FALCON_LAUNCHER_VERSION) > 0) {
-                install = false;
-                logLine("the installed launcher is " + installed + ", newer than this copy (" + FALCON_LAUNCHER_VERSION + "): starting it");
+        bool installedExists = fs::is_regular_file(canonical, ec);
+        bool installedNewer = false;
+        bool currentNewer = !installedExists;
+        std::string installedVersion;
+        if (installedExists) {
+            installedVersion = fileVersion(canonical);
+            const int byVersion = compareVersions(installedVersion, FALCON_LAUNCHER_VERSION);
+            if (byVersion > 0) {
+                installedNewer = true;
+            } else if (byVersion < 0) {
+                currentNewer = true;
+            } else {
+                // Same version: the newer build wins (a rebuilt dist/ launcher keeps the version number until a release).
+                std::error_code timeError;
+                const auto selfTime = fs::last_write_time(self, timeError);
+                const bool selfTimeOk = !timeError;
+                ec.clear();
+                const auto installedTime = fs::last_write_time(canonical, ec);
+                const bool installedTimeOk = !ec;
+                std::error_code sizeError;
+                const auto selfSize = fs::file_size(self, sizeError);
+                const bool selfSizeOk = !sizeError;
+                ec.clear();
+                const auto installedSize = fs::file_size(canonical, ec);
+                const bool installedSizeOk = !ec;
+                if (selfTimeOk && installedTimeOk && selfTime > installedTime) {
+                    currentNewer = true;
+                } else if (selfTimeOk && installedTimeOk && selfTime < installedTime) {
+                    installedNewer = true;
+                } else if (selfSizeOk && installedSizeOk && selfSize != installedSize) {
+                    currentNewer = true;
+                }
             }
         }
-        if (install) {
+        if (installedNewer) {
+            logLine("the installed launcher is " + installedVersion + ", newer than this copy (" + FALCON_LAUNCHER_VERSION + "): starting it");
+            beforeHandOver();
+            if (startLauncher(canonical, canonical.parent_path())) return SelfAction::HandedOver;
+            logLine("the installed launcher could not be started: carrying on from this copy");
+            return SelfAction::Continue;
+        }
+        if (currentNewer) {
             fs::create_directories(canonical.parent_path(), ec);
             fs::path staged = canonical;
             staged += ".new";
             fs::remove(staged, ec);
+            ec.clear();
             // (a copy, not a rename: the two are on different volumes when this was started from another drive)
             fs::copy_file(self, staged, fs::copy_options::overwrite_existing, ec);
             if (!ec) {
@@ -475,27 +517,14 @@ SelfAction maintainSelf(HttpClient& http, bool autoUpdate, const std::function<v
                 std::error_code removeError;
                 fs::remove(staged, removeError);
                 logLine("this launcher could not be installed at " + narrow(canonical.wstring()) + " (" + ec.message() + "): carrying on from " + narrow(self.wstring()));
-                return SelfAction::Continue;
+            } else {
+                logLine("installed this launcher at " + narrow(canonical.wstring()));
             }
-            logLine("installed this launcher at " + narrow(canonical.wstring()));
-        }
-        fs::path moved = self;
-        moved += ".moved";
-        std::error_code renameError;
-        fs::remove(moved, renameError);
-        renameError.clear();
-        fs::rename(self, moved, renameError);
-        if (renameError) {
-            logLine("the copy this was started from stays at " + narrow(self.wstring()) + " (" + renameError.message() + ")");
         } else {
-            addPendingRemoval(moved);  // (the copy that starts next deletes it, once this process has exited)
+            logLine("the installed launcher is already up to date: carrying on from this copy");
         }
-        beforeHandOver();
-        if (!startLauncher(canonical, canonical.parent_path())) {
-            logLine("the installed launcher could not be started: carrying on from this copy");
-            return SelfAction::Continue;
-        }
-        return SelfAction::HandedOver;
+        ensureStartMenuShortcut(canonical);
+        return SelfAction::Continue;
     }
 
     // One Start menu entry, pointing here.
