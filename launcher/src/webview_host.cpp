@@ -150,9 +150,9 @@ void WebHost::nativeAction(const POINT& point) {
     nlohmann::json state = nlohmann::json::parse(nativeState_, nullptr, false);
     const std::string phase = state.value("phase", "boot");
     std::string method;
-    if (phase == "signin" && point.x > 132 && point.x < 372 && point.y > 506 && point.y < 562) method = "signIn";
-    else if (phase == "setup" && point.x > 132 && point.x < 372 && point.y > 506 && point.y < 562) method = "retrySetup";
-    else if (phase == "home" && point.x > 132 && point.x < 372 && point.y > 506 && point.y < 562) method = "launch";
+    if (phase == "signin" && point.x > 132 && point.x < 372 && point.y > 360 && point.y < 416) method = "signIn";
+    else if (phase == "setup" && point.x > 132 && point.x < 372 && point.y > 360 && point.y < 416) method = "retrySetup";
+    else if (phase == "home" && point.x > 700 && point.y > 90 && point.y < 170) method = "launch";
     else if (phase == "home" && point.x < 72 && point.y > 40 && point.y < 150) method = "getState";
     if (!method.empty() && callbacks_.onMessage) callbacks_.onMessage(std::string(R"({"id":2,"method":")") + method + R"("})");
 }
@@ -187,15 +187,48 @@ void WebHost::paintNativeUi(HDC dc, const RECT& bounds) {
     const std::string account = state.value("account", nlohmann::json::object()).value("name", "Guest");
     const std::string status = state.value("game", nlohmann::json::object()).value("status", "idle");
     const std::string detail = phase == "signin" ? "Sign in with Microsoft to continue" : phase == "setup" ? "Preparing Falcon for first launch" : status == "running" ? "Falcon is running" : "Ready to play";
-    text(L"Falcon", 100, 68, 500, 42, 30, FW_BOLD, RGB(236, 240, 243));
-    text(widen(detail).c_str(), 104, 116, 650, 28, 14, FW_NORMAL, RGB(180, 188, 198));
-    RECT card{100, 176, bounds.right - 28, 426};
-    HBRUSH raised = CreateSolidBrush(kPanelRaised); FillRect(dc, &card, raised); DeleteObject(raised);
-    text(phase == "home" ? L"Falcon instance" : phase == "signin" ? L"Welcome to Falcon" : L"First-time setup", 132, 214, 580, 35, 22, FW_SEMIBOLD, RGB(236, 240, 243));
-    text(widen((phase == "home" ? account : detail)).c_str(), 132, 261, 580, 26, 14, FW_NORMAL, RGB(180, 188, 198));
-    RECT button{132, 506, 372, 562};
-    HBRUSH red = CreateSolidBrush(kAccent); FillRect(dc, &button, red); DeleteObject(red);
-    text(phase == "home" ? L"PLAY FALCON" : phase == "signin" ? L"SIGN IN" : L"RETRY SETUP", 162, 521, 190, 26, 14, FW_BOLD, RGB(11, 36, 20));
+    const int left = 100;
+    if (phase == "home") {
+        const int right = bounds.right - 28;
+        RECT header{left, 64, right, 184};
+        HBRUSH raised = CreateSolidBrush(kPanelRaised); FillRect(dc, &header, raised); DeleteObject(raised);
+        RECT icon{left + 20, 84, left + 116, 180};
+        HBRUSH iconBrush = CreateSolidBrush(RGB(39, 43, 49)); FillRect(dc, &icon, iconBrush); DeleteObject(iconBrush);
+        text(L"F", left + 52, 108, 32, 42, 30, FW_BOLD, kAccent);
+        text(L"Falcon", left + 140, 84, 300, 36, 28, FW_BOLD, RGB(236, 240, 243));
+        text(widen("Minecraft Java Edition " + state.value("game", nlohmann::json::object()).value("version", "26.4")).c_str(), left + 140, 128, 290, 22, 13, FW_NORMAL, RGB(180, 188, 198));
+        text(widen(status == "running" ? "Running" : status == "working" ? detail : status == "missing" ? "Not installed" : "Ready to play").c_str(), left + 140, 151, 250, 20, 13, FW_NORMAL,
+             status == "running" ? RGB(27, 217, 106) : RGB(180, 188, 198));
+        RECT play{right - 190, 102, right - 78, 146};
+        HBRUSH playBrush = CreateSolidBrush(kAccent); FillRect(dc, &play, playBrush); DeleteObject(playBrush);
+        text(status == "missing" ? L"Install & play" : status == "working" ? L"Working" : status == "running" ? L"Running" : L"Play", right - 176, 117, 100, 20, 13, FW_BOLD, RGB(11, 36, 20));
+        text(L"Overview", left, 214, 90, 28, 13, FW_BOLD, RGB(236, 240, 243));
+        text(L"Mods", left + 98, 214, 55, 28, 13, FW_SEMIBOLD, RGB(180, 188, 198));
+        text(L"Shaders", left + 165, 214, 70, 28, 13, FW_SEMIBOLD, RGB(180, 188, 198));
+        text(L"Logs", left + 248, 214, 45, 28, 13, FW_SEMIBOLD, RGB(180, 188, 198));
+        RECT gameCard{left, 258, left + 600, 430};
+        HBRUSH cardBrush = CreateSolidBrush(kPanelRaised); FillRect(dc, &gameCard, cardBrush); DeleteObject(cardBrush);
+        text(L"Game files", left + 20, 280, 220, 25, 16, FW_BOLD, RGB(236, 240, 243));
+        text(L"Status", left + 20, 322, 90, 18, 11, FW_NORMAL, RGB(126, 136, 148));
+        text(status == "missing" ? L"Not downloaded yet" : status == "working" ? L"Being prepared" : L"Installed", left + 20, 342, 180, 20, 13, FW_NORMAL, RGB(236, 240, 243));
+        text(L"Minecraft version", left + 260, 322, 140, 18, 11, FW_NORMAL, RGB(126, 136, 148));
+        text(widen(state.value("game", nlohmann::json::object()).value("version", "26.4")).c_str(), left + 260, 342, 150, 20, 13, FW_NORMAL, RGB(236, 240, 243));
+        text(L"Location", left + 20, 380, 90, 18, 11, FW_NORMAL, RGB(126, 136, 148));
+        text(widen(state.value("app", nlohmann::json::object()).value("gameDir", "")).c_str(), left + 20, 400, 550, 18, 11, FW_NORMAL, RGB(180, 188, 198));
+        RECT accountCard{left + 616, 258, right, 430};
+        HBRUSH accountBrush = CreateSolidBrush(kPanelRaised); FillRect(dc, &accountCard, accountBrush); DeleteObject(accountBrush);
+        text(L"Account", left + 636, 280, 180, 25, 16, FW_BOLD, RGB(236, 240, 243));
+        text(widen(account).c_str(), left + 710, 330, 180, 25, 16, FW_BOLD, RGB(236, 240, 243));
+        text(L"✓ Owns Java Edition", left + 710, 356, 180, 20, 12, FW_NORMAL, RGB(27, 217, 106));
+    } else {
+        RECT card{left, 160, bounds.right - 28, 470};
+        HBRUSH raised = CreateSolidBrush(kPanelRaised); FillRect(dc, &card, raised); DeleteObject(raised);
+        text(phase == "signin" ? L"Welcome to Falcon" : L"First-time setup", left + 32, 198, 580, 35, 22, FW_SEMIBOLD, RGB(236, 240, 243));
+        text(widen(detail).c_str(), left + 32, 248, 650, 26, 14, FW_NORMAL, RGB(180, 188, 198));
+        RECT button{left + 32, 360, left + 272, 416};
+        HBRUSH buttonBrush = CreateSolidBrush(kAccent); FillRect(dc, &button, buttonBrush); DeleteObject(buttonBrush);
+        text(phase == "signin" ? L"SIGN IN" : L"RETRY SETUP", left + 62, 377, 190, 26, 14, FW_BOLD, RGB(11, 36, 20));
+    }
 }
 
 bool WebHost::create() {
