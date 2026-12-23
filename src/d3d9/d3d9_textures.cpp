@@ -484,6 +484,12 @@ void samplerFor(int unit, int kind, SamplerBinding& out) {
     GlState& s = gls();
     GLuint id = s.units[unit].texture[kind];
     GlTexture* t = texturePtr(id);
+    SamplerCacheEntry* entry = unit >= 0 && unit < 16 ? &g_samplerCache[static_cast<std::size_t>(unit)][static_cast<std::size_t>(kind)] : nullptr;
+    // On the hot path (the same tile or section drawn again and again) the cached binding is still good: no D3D object lookup.
+    if (t != nullptr && entry != nullptr && entry->valid && entry->id == id && entry->kind == kind && entry->generation == t->generation) {
+        out = entry->binding;
+        return;
+    }
     if (t == nullptr || !ensureTexture(*t)) {
         id = device().dummyTextures[kind];
         t = texturePtr(id);
@@ -492,7 +498,6 @@ void samplerFor(int unit, int kind, SamplerBinding& out) {
             return;
         }
     }
-    SamplerCacheEntry* entry = unit >= 0 && unit < 16 ? &g_samplerCache[static_cast<std::size_t>(unit)][static_cast<std::size_t>(kind)] : nullptr;
     if (entry != nullptr && entry->valid && entry->id == id && entry->kind == kind && entry->generation == t->generation) {
         out = entry->binding;
         return;
