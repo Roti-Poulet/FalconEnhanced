@@ -998,8 +998,12 @@ void WorldRenderer::requestChunk(ChunkPos pos, float priority, bool forTheLods) 
                 chunk = overworld_->generate(pos.x, pos.z, extras);
                 addStageTime(kStageTerrain, started);
                 started = std::chrono::steady_clock::now();
-                if (decorate_) decorate_(*chunk, pos.x, pos.z, extras);
-                else if (decorator_) decorator_->decorate(*chunk, pos.x, pos.z, extras);
+                if (decorate_) {
+                    decorate_(*chunk, pos.x, pos.z, extras);
+                    if (build_) build_(*chunk, pos.x, pos.z);  // (the Nether's fortress and the End's city: the window path does this too)
+                } else if (decorator_) {
+                    decorator_->decorate(*chunk, pos.x, pos.z, extras);
+                }
                 addStageTime(kStageDecorate, started);
                 auto grid = std::make_shared<BiomeGrid>();
                 std::copy(extras.biomes.ids.begin(), extras.biomes.ids.end(), grid->ids.begin());
