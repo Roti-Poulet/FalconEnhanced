@@ -244,7 +244,7 @@ bool GameSession::throwThrowable(ItemStack& stack, bool offhand) {
     shot.vz = dir[2];
     playWorldSound(name == "ender_eye" ? "entity.ender_eye.launch" : name == "ender_pearl" ? "entity.ender_pearl.throw" : name == "egg" ? "entity.egg.throw" :
                    name == "wind_charge" ? "item.wind_charge.throw" : "entity.snowball.throw",
-                   SoundSource::Players, 0.5f, 0.4f / (randomFloat() * 0.4f + 0.8f) + 0.1f);
+                   name == "ender_eye" ? SoundSource::Neutral : SoundSource::Players, 0.5f, 0.4f / (randomFloat() * 0.4f + 0.8f) + 0.1f);
     if (name == "ender_eye") {  // (a test aid: the direction the eye will take, and where it is heading)
         int sx = 0, sz = 0;
         const Structures* structures = dims_[static_cast<std::size_t>(dimension_)].structures;

@@ -29,9 +29,9 @@ constexpr wchar_t kSignInClass[] = L"FalconLauncherSignIn";
 constexpr wchar_t kWindowClass[] = L"FalconLauncherWindow";
 constexpr wchar_t kOrigin[] = L"https://falcon.launcher/";
 constexpr COLORREF kBackground = RGB(13, 17, 23);
-constexpr COLORREF kPanel = RGB(20, 24, 31);
-constexpr COLORREF kPanelRaised = RGB(28, 33, 42);
-constexpr COLORREF kAccent = RGB(226, 54, 70);
+constexpr COLORREF kPanel = RGB(17, 19, 23);
+constexpr COLORREF kPanelRaised = RGB(30, 33, 38);
+constexpr COLORREF kAccent = RGB(27, 217, 106);
 
 // Memory-lean browser settings: the UI is one small page, so it gets one renderer, the GPU work done inside the browser process, and none of
 // the browser's background services (updates, sync, translation, predictive networking ...).
@@ -150,10 +150,10 @@ void WebHost::nativeAction(const POINT& point) {
     nlohmann::json state = nlohmann::json::parse(nativeState_, nullptr, false);
     const std::string phase = state.value("phase", "boot");
     std::string method;
-    if (phase == "signin" && point.x > 300 && point.y > 360 && point.y < 440) method = "signIn";
-    else if (phase == "setup" && point.x > 300 && point.y > 360 && point.y < 440) method = "retrySetup";
-    else if (phase == "home" && point.x > 300 && point.y > 500 && point.y < 600) method = "launch";
-    else if (phase == "home" && point.x < 240 && point.y > 90 && point.y < 170) method = "getState";
+    if (phase == "signin" && point.x > 132 && point.x < 372 && point.y > 506 && point.y < 562) method = "signIn";
+    else if (phase == "setup" && point.x > 132 && point.x < 372 && point.y > 506 && point.y < 562) method = "retrySetup";
+    else if (phase == "home" && point.x > 132 && point.x < 372 && point.y > 506 && point.y < 562) method = "launch";
+    else if (phase == "home" && point.x < 72 && point.y > 40 && point.y < 150) method = "getState";
     if (!method.empty() && callbacks_.onMessage) callbacks_.onMessage(std::string(R"({"id":2,"method":")") + method + R"("})");
 }
 
@@ -161,7 +161,11 @@ void WebHost::paintNativeUi(HDC dc, const RECT& bounds) {
     HBRUSH background = CreateSolidBrush(kBackground);
     FillRect(dc, &bounds, background);
     DeleteObject(background);
-    RECT side{0, 0, 238, bounds.bottom};
+    RECT titlebar{0, 0, bounds.right, 40};
+    HBRUSH titleBrush = CreateSolidBrush(kPanel);
+    FillRect(dc, &titlebar, titleBrush);
+    DeleteObject(titleBrush);
+    RECT side{0, 40, 72, bounds.bottom};
     HBRUSH panel = CreateSolidBrush(kPanel);
     FillRect(dc, &side, panel);
     DeleteObject(panel);
@@ -172,26 +176,26 @@ void WebHost::paintNativeUi(HDC dc, const RECT& bounds) {
         HFONT f = font(size, weight); HGDIOBJ old = SelectObject(dc, f); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, colour);
         RECT r{x, y, x + w, y + h}; DrawTextW(dc, value, -1, &r, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS); SelectObject(dc, old); DeleteObject(f);
     };
-    text(L"FALCON", 28, 26, 180, 30, 24, FW_BOLD, RGB(245, 247, 250));
-    text(L"GAME LAUNCHER", 29, 57, 180, 18, 10, FW_SEMIBOLD, RGB(146, 154, 166));
-    text(L"PLAY", 28, 115, 180, 28, 13, FW_BOLD, RGB(245, 247, 250));
-    text(L"MODS", 28, 157, 180, 28, 13, FW_SEMIBOLD, RGB(146, 154, 166));
-    text(L"SETTINGS", 28, 199, 180, 28, 13, FW_SEMIBOLD, RGB(146, 154, 166));
-    text(L"v26.4", 28, bounds.bottom - 34, 180, 20, 11, FW_NORMAL, RGB(112, 121, 134));
+    text(L"Falcon", 14, 10, 120, 22, 13, FW_BOLD, RGB(236, 240, 243));
+    text(L"F", 25, 59, 22, 24, 19, FW_BOLD, kAccent);
+    text(L"⌂", 25, 108, 22, 24, 17, FW_NORMAL, RGB(236, 240, 243));
+    text(L"◆", 25, 156, 22, 24, 15, FW_NORMAL, RGB(126, 136, 148));
+    text(L"⚙", 25, 204, 22, 24, 15, FW_NORMAL, RGB(126, 136, 148));
+    text(L"v26.4", 14, bounds.bottom - 28, 50, 18, 10, FW_NORMAL, RGB(126, 136, 148));
     nlohmann::json state = nlohmann::json::parse(nativeState_, nullptr, false);
     const std::string phase = state.value("phase", "boot");
     const std::string account = state.value("account", nlohmann::json::object()).value("name", "Guest");
     const std::string status = state.value("game", nlohmann::json::object()).value("status", "idle");
     const std::string detail = phase == "signin" ? "Sign in with Microsoft to continue" : phase == "setup" ? "Preparing Falcon for first launch" : status == "running" ? "Falcon is running" : "Ready to play";
-    text(L"Falcon", 286, 42, 500, 42, 30, FW_BOLD, RGB(245, 247, 250));
-    text(widen(detail).c_str(), 290, 94, 650, 28, 14, FW_NORMAL, RGB(146, 154, 166));
-    RECT card{286, 160, bounds.right - 34, 410};
+    text(L"Falcon", 100, 68, 500, 42, 30, FW_BOLD, RGB(236, 240, 243));
+    text(widen(detail).c_str(), 104, 116, 650, 28, 14, FW_NORMAL, RGB(180, 188, 198));
+    RECT card{100, 176, bounds.right - 28, 426};
     HBRUSH raised = CreateSolidBrush(kPanelRaised); FillRect(dc, &card, raised); DeleteObject(raised);
-    text(phase == "home" ? L"Falcon instance" : phase == "signin" ? L"Welcome to Falcon" : L"First-time setup", 320, 198, 580, 35, 22, FW_SEMIBOLD, RGB(245, 247, 250));
-    text(widen((phase == "home" ? account : detail)).c_str(), 320, 245, 580, 26, 14, FW_NORMAL, RGB(177, 185, 196));
-    RECT button{320, 500, 560, 566};
+    text(phase == "home" ? L"Falcon instance" : phase == "signin" ? L"Welcome to Falcon" : L"First-time setup", 132, 214, 580, 35, 22, FW_SEMIBOLD, RGB(236, 240, 243));
+    text(widen((phase == "home" ? account : detail)).c_str(), 132, 261, 580, 26, 14, FW_NORMAL, RGB(180, 188, 198));
+    RECT button{132, 506, 372, 562};
     HBRUSH red = CreateSolidBrush(kAccent); FillRect(dc, &button, red); DeleteObject(red);
-    text(phase == "home" ? L"PLAY FALCON" : phase == "signin" ? L"SIGN IN" : L"RETRY SETUP", 350, 519, 190, 26, 14, FW_BOLD, RGB(255, 255, 255));
+    text(phase == "home" ? L"PLAY FALCON" : phase == "signin" ? L"SIGN IN" : L"RETRY SETUP", 162, 521, 190, 26, 14, FW_BOLD, RGB(11, 36, 20));
 }
 
 bool WebHost::create() {

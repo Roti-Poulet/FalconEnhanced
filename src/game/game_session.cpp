@@ -951,6 +951,9 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
         wasmHost->blockPlaced(x, y, z, id.find(':') == std::string::npos ? "minecraft:" + id : id);
     }
     if (remote_) return true;
+    // Portal construction changes a complete shape in one operation. Do not run the ordinary neighbour, fluid,
+    // physics and redstone cascades for each of its nine blocks, which made the first End portal fill stall the game.
+    if (portalEdit_) return true;
     storageBlockReplaced(old, block, x, y, z);  // (a chest that goes spills what it held)  // on a server what happens to the neighbours is the server's to say (it sends the changes)
     if (isBlockNamed(block, "spawner") && !isBlockNamed(old, "spawner")) {
         BlockStorage& storage = storages_.ensure({x, y, z}, StorageKind::Spawner);

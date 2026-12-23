@@ -1,18 +1,18 @@
 :root {
-  --bg: #0b0c0f;
-  --bg-side: #07080a;
-  --raised: #15171c;
-  --super: #20232a;
-  --hover: #2b3039;
+  --bg: #16181c;
+  --bg-side: #111317;
+  --raised: #1e2126;
+  --super: #272b31;
+  --hover: #30353d;
   --line: rgba(255, 255, 255, 0.07);
   --text: #ecf0f3;
   --text-2: #b4bcc6;
   --muted: #7e8894;
-  --brand: #e23646;
-  --brand-ink: #ffffff;
-  --brand-soft: rgba(226, 54, 70, 0.16);
-  --brand-line: rgba(226, 54, 70, 0.5);
-  --red: #ff6675;
+  --brand: #1bd96a;
+  --brand-ink: #0b2414;
+  --brand-soft: rgba(27, 217, 106, 0.14);
+  --brand-line: rgba(27, 217, 106, 0.45);
+  --red: #ff6b81;
   --orange: #ffb454;
   --green: #1bd96a;
   color-scheme: dark;
@@ -51,11 +51,11 @@ p { line-height: 1.55; }
 .content { flex: 1; min-width: 0; overflow-y: auto; scrollbar-gutter: stable; }
 
 /* ---------------------------------------------------------------- sidebar */
-.sidebar { flex: none; width: 214px; display: flex; flex-direction: column; justify-content: space-between; align-items: stretch; padding: 18px 12px 12px; background: var(--bg-side); border-right: 1px solid var(--line); }
+.sidebar { flex: none; width: 72px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 12px 0 12px; background: var(--bg-side); border-right: 1px solid var(--line); }
 /* The mark alone, over the icons: the window says Falcon once, in the title bar, and the rail says it with the picture. */
 .sidebar-mark { width: 40px; height: 40px; margin-bottom: 12px; object-fit: contain; -webkit-user-drag: none; }
-.sidebar-group { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
-.nav-btn { position: relative; width: 100%; height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 14px; border: 0; border-radius: 10px; background: transparent; color: var(--text-2); cursor: pointer; transition: background 0.1s, color 0.1s; }
+.sidebar-group { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.nav-btn { position: relative; width: 46px; height: 46px; display: grid; place-items: center; border: 0; border-radius: 13px; background: transparent; color: var(--text-2); cursor: pointer; transition: background 0.1s, color 0.1s; }
 .nav-btn:hover { background: var(--super); color: var(--text); }
 .nav-btn.active { background: var(--brand-soft); color: var(--brand); }
 .nav-live { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2px var(--bg-side); }
