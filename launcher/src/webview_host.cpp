@@ -3,8 +3,6 @@
 #include "com.hpp"
 #include "util.hpp"
 
-#include <nlohmann/json.hpp>
-
 #include <dwmapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -29,9 +27,7 @@ constexpr wchar_t kSignInClass[] = L"FalconLauncherSignIn";
 constexpr wchar_t kWindowClass[] = L"FalconLauncherWindow";
 constexpr wchar_t kOrigin[] = L"https://falcon.launcher/";
 constexpr COLORREF kBackground = RGB(13, 17, 23);
-constexpr COLORREF kPanel = RGB(17, 19, 23);
-constexpr COLORREF kPanelRaised = RGB(30, 33, 38);
-constexpr COLORREF kAccent = RGB(27, 217, 106);
+constexpr COLORREF kAccent = RGB(56, 189, 164);
 
 // Memory-lean browser settings: the UI is one small page, so it gets one renderer, the GPU work done inside the browser process, and none of
 // the browser's background services (updates, sync, translation, predictive networking ...).
@@ -136,101 +132,6 @@ WebHost::~WebHost() {
     if (impl_->comInitialised) CoUninitialize();
 }
 
-void WebHost::activateNativeUi() {
-    if (nativeUi_) return;
-    nativeUi_ = true;
-    loaded_ = true;
-    logLine("using the native Win32 launcher UI because WebView2 is unavailable");
-    InvalidateRect(hwnd_, nullptr, TRUE);
-    if (callbacks_.onPageLoaded) callbacks_.onPageLoaded();
-    if (callbacks_.onMessage) callbacks_.onMessage(R"({"id":1,"method":"uiReady"})");
-}
-
-void WebHost::nativeAction(const POINT& point) {
-    nlohmann::json state = nlohmann::json::parse(nativeState_, nullptr, false);
-    const std::string phase = state.value("phase", "boot");
-    std::string method;
-    if (phase == "signin" && point.x > 132 && point.x < 372 && point.y > 360 && point.y < 416) method = "signIn";
-    else if (phase == "setup" && point.x > 132 && point.x < 372 && point.y > 360 && point.y < 416) method = "retrySetup";
-    else if (phase == "home" && point.x > 700 && point.y > 90 && point.y < 170) method = "launch";
-    else if (phase == "home" && point.x < 72 && point.y > 40 && point.y < 150) method = "getState";
-    if (!method.empty() && callbacks_.onMessage) callbacks_.onMessage(std::string(R"({"id":2,"method":")") + method + R"("})");
-}
-
-void WebHost::paintNativeUi(HDC dc, const RECT& bounds) {
-    HBRUSH background = CreateSolidBrush(kBackground);
-    FillRect(dc, &bounds, background);
-    DeleteObject(background);
-    RECT titlebar{0, 0, bounds.right, 40};
-    HBRUSH titleBrush = CreateSolidBrush(kPanel);
-    FillRect(dc, &titlebar, titleBrush);
-    DeleteObject(titleBrush);
-    RECT side{0, 40, 72, bounds.bottom};
-    HBRUSH panel = CreateSolidBrush(kPanel);
-    FillRect(dc, &side, panel);
-    DeleteObject(panel);
-    auto font = [&](int size, int weight) {
-        return CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    };
-    auto text = [&](const wchar_t* value, int x, int y, int w, int h, int size, int weight, COLORREF colour) {
-        HFONT f = font(size, weight); HGDIOBJ old = SelectObject(dc, f); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, colour);
-        RECT r{x, y, x + w, y + h}; DrawTextW(dc, value, -1, &r, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS); SelectObject(dc, old); DeleteObject(f);
-    };
-    text(L"Falcon", 14, 10, 120, 22, 13, FW_BOLD, RGB(236, 240, 243));
-    text(L"F", 25, 59, 22, 24, 19, FW_BOLD, kAccent);
-    text(L"⌂", 25, 108, 22, 24, 17, FW_NORMAL, RGB(236, 240, 243));
-    text(L"◆", 25, 156, 22, 24, 15, FW_NORMAL, RGB(126, 136, 148));
-    text(L"⚙", 25, 204, 22, 24, 15, FW_NORMAL, RGB(126, 136, 148));
-    text(L"v26.4", 14, bounds.bottom - 28, 50, 18, 10, FW_NORMAL, RGB(126, 136, 148));
-    nlohmann::json state = nlohmann::json::parse(nativeState_, nullptr, false);
-    const std::string phase = state.value("phase", "boot");
-    const std::string account = state.value("account", nlohmann::json::object()).value("name", "Guest");
-    const std::string status = state.value("game", nlohmann::json::object()).value("status", "idle");
-    const std::string detail = phase == "signin" ? "Sign in with Microsoft to continue" : phase == "setup" ? "Preparing Falcon for first launch" : status == "running" ? "Falcon is running" : "Ready to play";
-    const int left = 100;
-    if (phase == "home") {
-        const int right = bounds.right - 28;
-        RECT header{left, 64, right, 184};
-        HBRUSH raised = CreateSolidBrush(kPanelRaised); FillRect(dc, &header, raised); DeleteObject(raised);
-        RECT icon{left + 20, 84, left + 116, 180};
-        HBRUSH iconBrush = CreateSolidBrush(RGB(39, 43, 49)); FillRect(dc, &icon, iconBrush); DeleteObject(iconBrush);
-        text(L"F", left + 52, 108, 32, 42, 30, FW_BOLD, kAccent);
-        text(L"Falcon", left + 140, 84, 300, 36, 28, FW_BOLD, RGB(236, 240, 243));
-        text(widen("Minecraft Java Edition " + state.value("game", nlohmann::json::object()).value("version", "26.4")).c_str(), left + 140, 128, 290, 22, 13, FW_NORMAL, RGB(180, 188, 198));
-        text(widen(status == "running" ? "Running" : status == "working" ? detail : status == "missing" ? "Not installed" : "Ready to play").c_str(), left + 140, 151, 250, 20, 13, FW_NORMAL,
-             status == "running" ? RGB(27, 217, 106) : RGB(180, 188, 198));
-        RECT play{right - 190, 102, right - 78, 146};
-        HBRUSH playBrush = CreateSolidBrush(kAccent); FillRect(dc, &play, playBrush); DeleteObject(playBrush);
-        text(status == "missing" ? L"Install & play" : status == "working" ? L"Working" : status == "running" ? L"Running" : L"Play", right - 176, 117, 100, 20, 13, FW_BOLD, RGB(11, 36, 20));
-        text(L"Overview", left, 214, 90, 28, 13, FW_BOLD, RGB(236, 240, 243));
-        text(L"Mods", left + 98, 214, 55, 28, 13, FW_SEMIBOLD, RGB(180, 188, 198));
-        text(L"Shaders", left + 165, 214, 70, 28, 13, FW_SEMIBOLD, RGB(180, 188, 198));
-        text(L"Logs", left + 248, 214, 45, 28, 13, FW_SEMIBOLD, RGB(180, 188, 198));
-        RECT gameCard{left, 258, left + 600, 430};
-        HBRUSH cardBrush = CreateSolidBrush(kPanelRaised); FillRect(dc, &gameCard, cardBrush); DeleteObject(cardBrush);
-        text(L"Game files", left + 20, 280, 220, 25, 16, FW_BOLD, RGB(236, 240, 243));
-        text(L"Status", left + 20, 322, 90, 18, 11, FW_NORMAL, RGB(126, 136, 148));
-        text(status == "missing" ? L"Not downloaded yet" : status == "working" ? L"Being prepared" : L"Installed", left + 20, 342, 180, 20, 13, FW_NORMAL, RGB(236, 240, 243));
-        text(L"Minecraft version", left + 260, 322, 140, 18, 11, FW_NORMAL, RGB(126, 136, 148));
-        text(widen(state.value("game", nlohmann::json::object()).value("version", "26.4")).c_str(), left + 260, 342, 150, 20, 13, FW_NORMAL, RGB(236, 240, 243));
-        text(L"Location", left + 20, 380, 90, 18, 11, FW_NORMAL, RGB(126, 136, 148));
-        text(widen(state.value("app", nlohmann::json::object()).value("gameDir", "")).c_str(), left + 20, 400, 550, 18, 11, FW_NORMAL, RGB(180, 188, 198));
-        RECT accountCard{left + 616, 258, right, 430};
-        HBRUSH accountBrush = CreateSolidBrush(kPanelRaised); FillRect(dc, &accountCard, accountBrush); DeleteObject(accountBrush);
-        text(L"Account", left + 636, 280, 180, 25, 16, FW_BOLD, RGB(236, 240, 243));
-        text(widen(account).c_str(), left + 710, 330, 180, 25, 16, FW_BOLD, RGB(236, 240, 243));
-        text(L"✓ Owns Java Edition", left + 710, 356, 180, 20, 12, FW_NORMAL, RGB(27, 217, 106));
-    } else {
-        RECT card{left, 160, bounds.right - 28, 470};
-        HBRUSH raised = CreateSolidBrush(kPanelRaised); FillRect(dc, &card, raised); DeleteObject(raised);
-        text(phase == "signin" ? L"Welcome to Falcon" : L"First-time setup", left + 32, 198, 580, 35, 22, FW_SEMIBOLD, RGB(236, 240, 243));
-        text(widen(detail).c_str(), left + 32, 248, 650, 26, 14, FW_NORMAL, RGB(180, 188, 198));
-        RECT button{left + 32, 360, left + 272, 416};
-        HBRUSH buttonBrush = CreateSolidBrush(kAccent); FillRect(dc, &button, buttonBrush); DeleteObject(buttonBrush);
-        text(phase == "signin" ? L"SIGN IN" : L"RETRY SETUP", left + 62, 377, 190, 26, 14, FW_BOLD, RGB(11, 36, 20));
-    }
-}
-
 bool WebHost::create() {
     impl_->comInitialised = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
 
@@ -279,9 +180,6 @@ bool WebHost::create() {
     if (options_.offscreen) SetLayeredWindowAttributes(hwnd_, 0, 1, LWA_ALPHA);
     ShowWindow(hwnd_, options_.offscreen ? SW_SHOWNOACTIVATE : SW_SHOW);
     UpdateWindow(hwnd_);
-    // The normal Windows launcher is native. WebView2 is kept as a private sign-in surface only.
-    // Offscreen runs retain the page host for screenshot and compatibility self-tests.
-    if (!options_.offscreen) activateNativeUi();
     {
         RECT outer{}, inner{};
         GetWindowRect(hwnd_, &outer);
@@ -308,8 +206,8 @@ bool WebHost::create() {
     const auto createEnvironment = impl_->loader != nullptr ? reinterpret_cast<CreateEnvironmentFn>(reinterpret_cast<void*>(GetProcAddress(impl_->loader, "CreateCoreWebView2EnvironmentWithOptions"))) : nullptr;
     if (createEnvironment == nullptr) {
         logLine("cannot load the WebView2 loader from " + narrow(dll.wstring()));
-        activateNativeUi();
-        return true;
+        MessageBoxW(hwnd_, L"The web view could not be loaded (WebView2Loader.dll).", L"Falcon Launcher", MB_ICONERROR);
+        return false;
     }
 
     std::wstring arguments = kBrowserArguments;
@@ -330,17 +228,17 @@ bool WebHost::create() {
         [this](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
             if (FAILED(result) || environment == nullptr) {
                 logLine("the WebView2 environment could not be created: " + std::to_string(static_cast<unsigned long>(result)));
-                activateNativeUi();
+                MessageBoxW(hwnd_, L"The Microsoft Edge WebView2 runtime could not be started.", L"Falcon Launcher", MB_ICONERROR);
+                PostMessageW(hwnd_, WM_CLOSE, 0, 0);
                 return S_OK;
             }
             impl_->environment.set(environment);
             logLine("web view environment ready after " + std::to_string(static_cast<int>(millisSinceStart())) + " ms");
-            if (nativeUi_) return S_OK;  // the native shell owns the main window; this environment is for sign-in only
             auto onController = makeHandler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
                 [this](HRESULT controllerResult, ICoreWebView2Controller* controller) -> HRESULT {
                     if (FAILED(controllerResult) || controller == nullptr) {
                         logLine("the WebView2 controller could not be created: " + std::to_string(static_cast<unsigned long>(controllerResult)));
-                        activateNativeUi();
+                        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
                         return S_OK;
                     }
                     impl_->controller.set(controller);
@@ -494,8 +392,8 @@ bool WebHost::create() {
     const HRESULT started = createEnvironment(nullptr, profile.c_str(), envOptions.get(), onEnvironment.get());
     if (FAILED(started)) {
         logLine("CreateCoreWebView2EnvironmentWithOptions failed: " + std::to_string(static_cast<unsigned long>(started)));
-        activateNativeUi();
-        return true;
+        MessageBoxW(hwnd_, L"The Microsoft Edge WebView2 runtime is not available.", L"Falcon Launcher", MB_ICONERROR);
+        return false;
     }
     return true;
 }
@@ -752,11 +650,6 @@ LRESULT WebHost::handle(UINT message, WPARAM wParam, LPARAM lParam) {
             HDC dc = BeginPaint(hwnd_, &ps);
             RECT rc;
             GetClientRect(hwnd_, &rc);
-            if (nativeUi_) {
-                paintNativeUi(dc, rc);
-                EndPaint(hwnd_, &ps);
-                return 0;
-            }
             HBRUSH brush = CreateSolidBrush(kBackground);
             FillRect(dc, &rc, brush);
             DeleteObject(brush);
@@ -807,21 +700,9 @@ LRESULT WebHost::handle(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         case WM_POST: {  // (not gated on the page having finished loading: its script announces itself with uiReady, which is before NavigationCompleted)
             std::unique_ptr<std::string> text(reinterpret_cast<std::string*>(lParam));
-            if (nativeUi_ && text) {
-                nativeState_ = *text;
-                InvalidateRect(hwnd_, nullptr, TRUE);
-            } else if (impl_->view && text) {
-                impl_->view->PostWebMessageAsString(widen(*text).c_str());
-            }
+            if (impl_->view && text) impl_->view->PostWebMessageAsString(widen(*text).c_str());
             return 0;
         }
-        case WM_LBUTTONUP:
-            if (nativeUi_) {
-                POINT point{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
-                nativeAction(point);
-                return 0;
-            }
-            break;
         case WM_TIMER: {
             const auto it = timers_.find(static_cast<UINT_PTR>(wParam));
             if (it != timers_.end()) {

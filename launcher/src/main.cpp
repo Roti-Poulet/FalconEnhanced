@@ -11,7 +11,7 @@
 //                                  --devtools             F12 and the page's context menu
 //                                  --verify-signature <file>  make the check the launch path makes of the client (verifyFileSignature, with the publisher this launcher was built naming): the answer goes to the log, exit 0 signed and accepted, 2 unsigned, 1 refused
 //
-// One program for Windows (native shell with WebView2 sign-in) and Linux (WebKitGTK): the few places where they differ are marked.
+// One program for Windows (WebView2) and Linux (WebKitGTK): the few places where they differ are marked.
 #include "app.hpp"
 #include "http.hpp"
 #include "mods.hpp"
@@ -360,6 +360,23 @@ int launcherMain(Instance instance, const Args& args) {
         }
     } else {
         logLine("this run leaves the launcher's own copy alone (a test, a data folder of its own, or a build without a version)");
+    }
+#endif
+
+#ifdef _WIN32
+    // The web view needs the WebView2 runtime. Nearly every PC has it; if this one does not, the player is asked and it is installed first.
+    if (!webView2RuntimeInstalled()) {
+        const int answer = MessageBoxW(nullptr,
+                                       L"Falcon Launcher shows its window with the Microsoft Edge WebView2 runtime, which this PC does not have yet.\n\n"
+                                       L"Install it now? (A small download from Microsoft, nothing else is installed.)",
+                                       L"Falcon Launcher", MB_YESNO | MB_ICONQUESTION);
+        if (answer != IDYES) return 1;
+        SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        const auto installed = installWebView2Runtime(*http);
+        if (!installed) {
+            MessageBoxW(nullptr, widen(installed.error.message).c_str(), L"Falcon Launcher", MB_ICONERROR);
+            return 1;
+        }
     }
 #endif
 
