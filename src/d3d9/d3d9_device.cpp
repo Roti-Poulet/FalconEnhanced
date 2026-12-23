@@ -234,7 +234,7 @@ void installGlFunctions() {
     FALCON_GL_OPTIONAL_FUNCTIONS(FALCON_GLEMU_INSTALL)
 #undef FALCON_GLEMU_INSTALL
     // What this backend does not provide, and the renderers' fallbacks that follow from it (see the header).
-    gl::DrawElementsBaseVertex = nullptr;     // (the world and LOD renderers move the attribute offsets to the section's first vertex and call glDrawElements)
+    gl::DrawElementsBaseVertex = &glemu::DrawElementsBaseVertex;  // (D3D9's BaseVertexIndex: no attribute re-pointing per section or tile)
     gl::VertexAttribDivisor = nullptr;        // (one draw per section: no instanced vertex array)
     gl::MultiDrawElementsIndirect = nullptr;  // (same)
     gl::MultiDrawElementsBaseVertex = nullptr;
@@ -594,7 +594,6 @@ void ShadingRateImagePaletteNV(GLuint, GLsizei, const GLenum*) {}
 void ShadingRateSampleOrderNV(GLenum, GLuint, GLuint) {}
 void ShadingRateSampleOrderCustomNV(GLenum, GLuint, const GLuint*) {}
 void MultiDrawElementsBaseVertex(GLenum, const GLsizei*, GLenum, const void* const*, GLsizei, const GLint*) {}
-void DrawElementsBaseVertex(GLenum, GLsizei, GLenum, const void*, GLint) {}
 void VertexAttribDivisor(GLuint, GLuint) {}
 
 GLsync FenceSync(GLenum, GLbitfield) { return nullptr; }

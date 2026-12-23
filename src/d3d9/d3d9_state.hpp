@@ -409,10 +409,12 @@ struct DrawInfo {
     int startIndex = 0;
     int minVertex = 0;
     int numVertices = 0;
+    int baseVertex = 0;
 };
 // Prepares the device for a draw of `count` vertices (or indices) of `mode`; vertex streams are taken from the vertex array's attributes (moved `firstVertex`
 // vertices along). False when nothing can be drawn.
-[[nodiscard]] bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std::uintptr_t indexOffset, GLint firstVertex, DrawInfo& out);
+[[nodiscard]] bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std::uintptr_t indexOffset, GLint firstVertex, DrawInfo& out,
+                              GLint baseVertex = 0);
 // The D3D9 implementations of the GL calls, one for every entry of gl.hpp's lists (they are put into gl:: by installGlFunctions).
 namespace glemu {
 #define FALCON_GLEMU_DECLARE(ret, name, args) ret name args;

@@ -226,7 +226,7 @@ void applyRenderStates(Device& d, const RenderTargetInfo& target, const GlState&
 
 }  // namespace
 
-bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std::uintptr_t indexOffset, GLint firstVertex, DrawInfo& out) {
+bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std::uintptr_t indexOffset, GLint firstVertex, DrawInfo& out, GLint baseVertex) {
     Device& d = device();
     if (!d.active || d.dev == nullptr || count <= 0) return false;
     GlState& s = gls();
@@ -240,6 +240,7 @@ bool prepareDraw(GLenum mode, GLsizei count, bool indexed, GLenum indexType, std
     if (s.vao == 0 || s.vao >= s.vaos.size()) return false;
     const GlVao& vao = s.vaos[s.vao];
 
+    out.baseVertex = baseVertex;
     out.primitive = mode == gl::LINES ? D3DPT_LINELIST : D3DPT_TRIANGLELIST;
     const int perPrimitive = mode == gl::LINES ? 2 : 3;
     out.primitiveCount = count / perPrimitive;
@@ -401,6 +402,13 @@ void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) 
     DrawInfo info;
     if (!prepareDraw(mode, count, true, type, reinterpret_cast<std::uintptr_t>(indices), 0, info)) return;
     device().dev->DrawIndexedPrimitive(info.primitive, 0, static_cast<UINT>(info.minVertex), static_cast<UINT>(info.numVertices), static_cast<UINT>(info.startIndex),
+                                       static_cast<UINT>(info.primitiveCount));
+}
+
+void DrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void* indices, GLint baseVertex) {
+    DrawInfo info;
+    if (!prepareDraw(mode, count, true, type, reinterpret_cast<std::uintptr_t>(indices), 0, info, baseVertex)) return;
+    device().dev->DrawIndexedPrimitive(info.primitive, baseVertex, static_cast<UINT>(info.minVertex), static_cast<UINT>(info.numVertices), static_cast<UINT>(info.startIndex),
                                        static_cast<UINT>(info.primitiveCount));
 }
 
