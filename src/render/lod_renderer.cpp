@@ -108,7 +108,12 @@ void main() {
             atTheEdge = true;
         }
     }
-    if (underChunks && vFlat < 0.5) discard;
+    // The near-field chunk pass owns every pixel inside the chunk hole.  The
+    // old exception kept LOD water alive there and painted it with a nearly
+    // black constant, creating the rectangular ocean stripes visible from
+    // above and underwater.  Let the real chunk (including its translucent
+    // water) own the whole hole just like Voxy's coverage mask.
+    if (underChunks) discard;
     // Distant water is a colour field, not a tiled normal/detail texture. Sampling a mip level here leaves the
     // texture's frame/grid pattern visible on drivers that clamp the requested LOD, producing long bands across oceans.
     // Keep the biome tint from the vertex while using a stable water base colour for every cell.
@@ -142,8 +147,7 @@ void main() {
         col = mix(col, uFogColor, fresnel);
     }
     vec3 lit = col * light;
-    if (underChunks) lit = vec3(0.065);
-    else if (vFlat > 0.5) {
+    if (vFlat > 0.5) {
         // The sea under the chunks is dark (the chunk water lets the floor show through it). Outside the chunks,
         // ease that dark tone into the LOD sea over a one-and-a-half-chunk ring instead of a hard stripe.
         float seaMix = 1.0;
@@ -1385,7 +1389,11 @@ LodRenderer::Tile* LodRenderer::request(const TileKey& key, double priority, wor
                 r.fullReal = build->fullReal && realColumns == build->totalColumns;
                 r.realColumns = build->realColumns;
                 r.totalColumns = build->totalColumns;
-                r.vertices = buildVoxels(build->grid, build->cell, textures, r.minY, r.maxY);
+                // The column mesher is the stable near/far surface path. The
+                // experimental voxel volume produced disconnected vertical
+                // strips over oceans, so keep it out of the shipping path
+                // until its cross-tile halo is corrected.
+                r.vertices = buildColumns(build->grid, build->cell, textures, r.minY, r.maxY);
             }
             std::lock_guard<std::mutex> lock(shared->mutex);
             shared->done.push_back(std::move(r));
@@ -1610,7 +1618,7 @@ LodRenderer::Bench LodRenderer::bench(double camX, double camZ, int nearChunks, 
             const std::size_t t = nextTile.fetch_add(1);
             if (t >= builds.size()) return;
             float minY = 0.0f, maxY = 0.0f;
-            const std::vector<Vertex> quads = buildVoxels(builds[t]->grid, builds[t]->cell, textures_, minY, maxY);
+            const std::vector<Vertex> quads = buildColumns(builds[t]->grid, builds[t]->cell, textures_, minY, maxY);
             vertices.fetch_add(static_cast<long>(quads.size()));
         }
     };

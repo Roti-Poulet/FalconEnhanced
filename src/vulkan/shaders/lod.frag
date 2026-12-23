@@ -36,7 +36,9 @@ void main() {
             atTheEdge = true;
         }
     }
-    if (underChunks && vFlat < 0.5) discard;
+    // The near-field chunk pass owns the complete chunk hole. Keeping LOD
+    // water there was the source of the dark rectangular ocean bands.
+    if (underChunks) discard;
     vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer));
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes
     vec3 rgb = t.rgb;
@@ -61,8 +63,7 @@ void main() {
         col = mix(col, u.uFogColor, fresnel);
     }
     vec3 lit = col * light;
-    if (underChunks) lit = vec3(0.065);
-    else if (vFlat > 0.5) {
+    if (vFlat > 0.5) {
         float seaMix = 1.0;
         if (!atTheEdge && u.uHoleRadius2 >= 0.0) {
             float radius = sqrt(max(u.uHoleRadius2, 0.0));
