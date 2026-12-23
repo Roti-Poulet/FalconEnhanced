@@ -406,6 +406,23 @@ void GameSession::interact(double dt, bool active) {
     const auto look = Look{player_.yaw, player_.pitch}.forward();
     const std::array<double, 3> eye = player_.eyePosition(partialTick_);
     target_ = raycastBlocks(renderer_.level(), eye, look, kReach);
+    // End portal frames have a raised outline. If a stale or minimal outline table omitted that shape, the normal ray
+    // would miss the frame and the EnderEyeItem fallback would launch the eye. A frame-specific cell probe keeps the
+    // interaction reliable without changing how any other block is aimed at.
+    const bool holdingEye = inventory_.selectedItem().type().name == "ender_eye" || inventory_.offhand().type().name == "ender_eye";
+    if (!target_ && holdingEye) {
+        for (double distance = 0.0; distance <= kReach; distance += 0.05) {
+            const int bx = static_cast<int>(std::floor(eye[0] + look[0] * distance));
+            const int by = static_cast<int>(std::floor(eye[1] + look[1] * distance));
+            const int bz = static_cast<int>(std::floor(eye[2] + look[2] * distance));
+            if (by < kMinY || by >= kMaxY) continue;
+            if (!isBlockNamed(renderer_.level().block(bx, by, bz), "end_portal_frame")) continue;
+            const int face = std::abs(look[0]) >= std::abs(look[1]) && std::abs(look[0]) >= std::abs(look[2]) ? (look[0] > 0.0 ? kWest : kEast) :
+                             std::abs(look[1]) >= std::abs(look[2]) ? (look[1] > 0.0 ? kDown : kUp) : (look[2] > 0.0 ? kNorth : kSouth);
+            target_ = BlockHit{bx, by, bz, face, distance};
+            break;
+        }
+    }
     breakCooldown_ = std::max(0.0, breakCooldown_ - dt);
     placeCooldown_ = std::max(0.0, placeCooldown_ - dt);
     if (!active) {  // a screen open lets go of a toggled key
