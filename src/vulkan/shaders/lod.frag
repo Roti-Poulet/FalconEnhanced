@@ -56,22 +56,14 @@ void main() {
     // Match the chunk pass: face shade is already baked into vColor and the
     // lightmap supplies the time-of-day lighting.  A second fixed sun caused
     // dark, moving LOD bands at the real/LOD boundary.
-    vec3 col = rgb * vColor;
+    vec3 col = vFlat > 0.5 ? rgb : rgb * vColor;
     if (vFlat > 0.5) {
         float fresnel = pow(clamp(vDist / max(100.0, u.uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
         fresnel = mix(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = mix(col, u.uFogColor, fresnel);
     }
     vec3 lit = col * light;
-    if (vFlat > 0.5) {
-        float seaMix = 1.0;
-        if (!atTheEdge && u.uHoleRadius2 >= 0.0) {
-            float radius = sqrt(max(u.uHoleRadius2, 0.0));
-            seaMix = clamp((length(chunk + vec2(0.5)) - radius) / 1.5, 0.0, 1.0);
-        } else if (atTheEdge) {
-            seaMix = 0.5;
-        }
-        lit = mix(vec3(0.065), lit, seaMix);
-    }
+    // Keep water lighting continuous across the real/LOD boundary. A
+    // chunk-quantized darkening term here creates rectangular ocean bands.
     frag = vec4(mix(lit, u.uFogColor, fog), u.uTileFade);
 }

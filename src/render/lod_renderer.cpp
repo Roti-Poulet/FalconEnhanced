@@ -138,7 +138,11 @@ void main() {
     // the lightmap.  Do the same here rather than adding a second, fixed sun:
     // the old extra term made LODs visibly darker than real chunks and changed
     // brightness at tile edges as the camera moved.
-    vec3 col = rgb * vColor;
+    // Water is already supplied as a stable LOD colour above. Do not multiply
+    // it by each tile's sampled biome tint: coarse cells sample different
+    // water biomes at their centres and turn that into visible rectangular
+    // patches across one continuous ocean.
+    vec3 col = vFlat > 0.5 ? rgb : rgb * vColor;
     if (vFlat > 0.5) {
         // Water-keyed fresnel.  Keep it view-dependent, but do not introduce a
         // second directional light that the real chunk pass does not have.
@@ -147,18 +151,8 @@ void main() {
         col = mix(col, uFogColor, fresnel);
     }
     vec3 lit = col * light;
-    if (vFlat > 0.5) {
-        // The sea under the chunks is dark (the chunk water lets the floor show through it). Outside the chunks,
-        // ease that dark tone into the LOD sea over a one-and-a-half-chunk ring instead of a hard stripe.
-        float seaMix = 1.0;
-        if (!atTheEdge && uHoleRadius2 >= 0.0) {
-            float radius = sqrt(max(uHoleRadius2, 0.0));
-            seaMix = clamp((length(chunk + vec2(0.5)) - radius) / 1.5, 0.0, 1.0);
-        } else if (atTheEdge) {
-            seaMix = 0.5;
-        }
-        lit = mix(vec3(0.065), lit, seaMix);
-    }
+    // Keep water lighting continuous across the real/LOD boundary. A
+    // chunk-quantized darkening term here creates rectangular ocean bands.
     frag = vec4(mix(lit, uFogColor, fog), uTileFade);
 }
 )";
@@ -730,12 +724,16 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
         if (isEmpty(i, j)) return {false, 0, 0};
         const int h = top(i, j);
         const int ni = i + kDi[facing], nj = j + kDj[facing];
-        const bool onEdge = (facing == 0 && i == 0) || (facing == 1 && i == kCells - 1) || (facing == 2 && j == 0) || (facing == 3 && j == kCells - 1);
         if (isEmpty(ni, nj)) {  // (the End's void: an island's edge shows a short face, and the tile's edge a skirt)
+            const bool onEdge = (facing == 0 && i == 0) || (facing == 1 && i == kCells - 1) || (facing == 2 && j == 0) || (facing == 3 && j == kCells - 1);
             return {true, std::max(h - (onEdge ? skirt : 8), -64), h};
         }
         const int neighbour = top(ni, nj);
-        if (onEdge) return {true, std::min(neighbour, h) - skirt, h};
+        // The one-cell ring already contains the adjacent tile's column. Do
+        // not manufacture a skirt on every tile edge: those skirts become
+        // the rectangular ocean walls visible at far LOD boundaries. A skirt
+        // is only needed when the neighbour is genuinely empty (handled
+        // above).
         return {neighbour < h, neighbour, h};
     };
     static constexpr std::uint8_t kFaceOfFacing[4] = {kFaceWest, kFaceEast, kFaceNorth, kFaceSouth};
