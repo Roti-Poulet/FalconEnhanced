@@ -16,6 +16,7 @@
 #include <future>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace falcon {
@@ -79,6 +80,10 @@ public:
     // The middle of the nearest stronghold's starting chunk, for the eye of ender. Resolves the strongholds' biome
     // searches once, on the first call, and remembers them; false in a dimension that has no stronghold.
     [[nodiscard]] bool nearestStronghold(int blockX, int blockZ, int* outX, int* outZ) const;
+
+    // The nearest generated structure start of the requested kind, using the
+    // same spread dice and biome gates as decoration.
+    [[nodiscard]] bool nearestStructure(std::string_view name, int blockX, int blockZ, int* outX, int* outZ) const;
 
     // The kinds that were read from the data, for the log and the tests ("desert_pyramid", "village_plains", "stronghold").
     [[nodiscard]] const std::vector<std::string>& kinds() const { return kindNames_; }

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <unordered_set>
 
@@ -653,6 +654,88 @@ std::shared_ptr<const worldgen::Beardifier> Structures::beardFor(int chunkX, int
 
 void Structures::decorate(Chunk& chunk, int chunkX, int chunkZ) const { decorateImpl(chunk, chunkX, chunkZ, false); }
 void Structures::decorateLod(Chunk& chunk, int chunkX, int chunkZ) const { decorateImpl(chunk, chunkX, chunkZ, true); }
+
+bool Structures::nearestStructure(std::string_view name, int blockX, int blockZ, int* outX, int* outZ) const {
+    if (outX == nullptr || outZ == nullptr) return false;
+    if (name == "stronghold") return nearestStronghold(blockX, blockZ, outX, outZ);
+
+    const int centerX = floorDiv(blockX, 16);
+    const int centerZ = floorDiv(blockZ, 16);
+    constexpr int kRadiusChunks = 128;
+    double best = std::numeric_limits<double>::infinity();
+    int bestX = 0, bestZ = 0;
+    const auto siteAllowed = [&](const Kind& kind, int sx, int sz) {
+        // Mineshafts have a separate start/layout path and are not part of the
+        // grid decoration below. Other structures share these placement gates.
+        if (kind.anchor == Anchor::Underground) return false;
+        const int ox = sx * 16 + 8, oz = sz * 16 + 8;
+        int oy = 0;
+        if (kind.anchor == Anchor::Nether) oy = 64;
+        else if (kind.anchor == Anchor::EndIsland) {
+            oy = generator_.surfaceHeightAt(ox, oz);
+            if (oy < 40) return false;
+        } else if (kind.anchor == Anchor::Jigsaw || kind.anchor == Anchor::NetherFossil || kind.anchor == Anchor::Portal) {
+            oy = 0;
+        } else {
+            oy = generator_.surfaceHeightAt(ox, oz);
+            if (kind.anchor == Anchor::Surface && (oy < kSeaLevel - 2 || oy >= 200)) return false;
+            if (kind.anchor == Anchor::SeaFloor && (oy > kSeaLevel - 2 || oy <= kMinY + 8)) return false;
+            if (kind.anchor == Anchor::Beach && (oy < kSeaLevel - 4 || oy > kSeaLevel + 4)) return false;
+        }
+        if (kind.anchor != Anchor::Jigsaw && kind.anchor != Anchor::NetherFossil && kind.anchor != Anchor::Portal) {
+            const auto id = generator_.biomeAt(ox, generator_.surfaceHeightAt(ox, oz), oz);
+            if (id >= kind.allowed.size() || !kind.allowed[id]) return false;
+        }
+        return true;
+    };
+    for (const Group& group : groups_) {
+        const int spacing = std::max(1, group.placement.spacing);
+        const int firstX = floorDiv(centerX - kRadiusChunks, spacing) - 1;
+        const int lastX = floorDiv(centerX + kRadiusChunks, spacing) + 1;
+        const int firstZ = floorDiv(centerZ - kRadiusChunks, spacing) - 1;
+        const int lastZ = floorDiv(centerZ + kRadiusChunks, spacing) + 1;
+        for (int cellX = firstX; cellX <= lastX; ++cellX) {
+            for (int cellZ = firstZ; cellZ <= lastZ; ++cellZ) {
+                const auto place = worldgen::potentialStructureChunk(group.placement, seed_, cellX, cellZ);
+                const int sx = place[0], sz = place[1];
+                if (std::abs(sx - centerX) > kRadiusChunks || std::abs(sz - centerZ) > kRadiusChunks) continue;
+                if (!worldgen::structureRolls(group.placement, seed_, sx, sz)) continue;
+                std::vector<const Kind*> candidates;
+                candidates.reserve(group.kinds.size());
+                for (const Kind& kind : group.kinds) candidates.push_back(&kind);
+                worldgen::JavaRandom pick;
+                pick.setLargeFeatureSeed(seed_, sx, sz);
+                const Kind* chosen = nullptr;
+                while (!candidates.empty()) {
+                    int total = 0;
+                    for (const Kind* kind : candidates) total += std::max(1, kind->weight);
+                    int roll = pick.nextInt(total);
+                    std::size_t selected = 0;
+                    for (; selected < candidates.size(); ++selected) {
+                        roll -= std::max(1, candidates[selected]->weight);
+                        if (roll < 0) break;
+                    }
+                    if (selected >= candidates.size()) selected = candidates.size() - 1;
+                    const Kind* candidate = candidates[selected];
+                    candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(selected));
+                    if (siteAllowed(*candidate, sx, sz)) {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+                if (chosen == nullptr || chosen->name != name) continue;
+                const double dx = static_cast<double>(sx * 16 + 8) - blockX;
+                const double dz = static_cast<double>(sz * 16 + 8) - blockZ;
+                const double distance = dx * dx + dz * dz;
+                if (distance < best) best = distance, bestX = sx * 16 + 8, bestZ = sz * 16 + 8;
+            }
+        }
+    }
+    if (!std::isfinite(best)) return false;
+    *outX = bestX;
+    *outZ = bestZ;
+    return true;
+}
 
 void Structures::decorateImpl(Chunk& chunk, int chunkX, int chunkZ, bool lod) const {
     // FALCON_STRUCTURE_LEGACY_GRID puts the buildings back where this client used to put them (a hash of the cell, not

@@ -1270,13 +1270,21 @@ void CommandRunner::tagCommand() {
 }
 
 // ---- /locate (LocateCommand) ------------------------------------------------------------------------------------
-// locate biome <biome>: a spiral out from where the command runs, 32 blocks a step, the first place whose biome is that one (LocateCommand's own
-// search, with 6400 blocks as the distance past which it is not worth walking). Structures and points of interest are not answered: where they stand
-// is worked out inside the structures' own placement, which has no question this could ask it yet.
+// locate biome/structure: the same bounded nearest-site queries as LocateCommand.
 void CommandRunner::locateCommand() {
     if (find("poi") != nullptr) return fail("Falcon cannot locate a point of interest: it keeps no points of interest");
     if (find("structure") != nullptr) {
-        return fail("Falcon cannot locate a structure yet: the structures' placement has no \"where is the nearest?\" question to ask (its grids are worked out chunk by chunk)");
+        const std::string requested = stripNamespace(arg("structure"));
+        const auto& dimension = s.dims_[static_cast<std::size_t>(s.dimension_)];
+        if (dimension.structures == nullptr) return fail("Falcon has no structures in this dimension");
+        if (std::find(dimension.structures->kinds().begin(), dimension.structures->kinds().end(), requested) == dimension.structures->kinds().end())
+            return fail(tr("commands.locate.structure.invalid", {requested}));
+        int x = 0, z = 0;
+        if (!dimension.structures->nearestStructure(requested, static_cast<int>(std::floor(origin.x)), static_cast<int>(std::floor(origin.z)), &x, &z))
+            return fail(tr("commands.locate.structure.not_found", {requested}));
+        const double dx = static_cast<double>(x) - origin.x, dz = static_cast<double>(z) - origin.z;
+        return say(tr("commands.locate.structure.success", {requested, std::string("[" + std::to_string(x) + ", ~, " + std::to_string(z) + "]"),
+                                                               std::to_string(static_cast<int>(std::sqrt(dx * dx + dz * dz)))}));
     }
     const std::string wanted = "minecraft:" + stripNamespace(arg("biome"));
     if (wanted.rfind("minecraft:#", 0) == 0 || arg("biome").rfind('#', 0) == 0) return fail("Falcon cannot locate a biome tag yet");
