@@ -66,6 +66,9 @@ public:
     // The blocks of every structure whose middle falls in this chunk. Applied after the decoration, so a building clears the grass
     // and trees where it stands.
     void decorate(Chunk& chunk, int chunkX, int chunkZ) const;
+    // The same for a blank LOD chunk: only the buildings that show above ground, none of the underground ones (mineshafts,
+    // trial chambers, ancient cities) whose whole shape would cost a lot and never be seen from the surface.
+    void decorateLod(Chunk& chunk, int chunkX, int chunkZ) const;
 
     // The beardifier of one chunk (Beardifier.forStructuresInChunk): the pieces and junctions of the structures this client
     // builds that reach into it, with the structure's terrain_adaptation. The generator asks for this before it fills a
@@ -74,6 +77,10 @@ public:
 
     // The kinds that were read from the data, for the log and the tests ("desert_pyramid", "village_plains", "stronghold").
     [[nodiscard]] const std::vector<std::string>& kinds() const { return kindNames_; }
+
+    // The chunks a structure of this dimension may cover within `radiusChunks` of the given chunk, nearest first and
+    // capped (the LODs build the buildings there from the seed, without generating the terrain of the whole chunk).
+    [[nodiscard]] std::vector<ChunkPos> lodChunks(int centerChunkX, int centerChunkZ, int radiusChunks, std::size_t maxStarts, std::size_t maxChunks) const;
 
 private:
     // One block of a building, in the chunk's own coordinates.
@@ -255,6 +262,7 @@ private:
     [[nodiscard]] int weightOf(const std::string& set, const std::string& structure) const;
     void readSetOrder(Group& group) const;
     // The blocks of the strongholds whose middle falls in this chunk.
+    void decorateImpl(Chunk& chunk, int chunkX, int chunkZ, bool lod) const;
     void decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const;
     // The mineshafts: the pieces of every start whose box reaches this chunk, placed the way StructureStart.placeInChunk does
     // (the game's own piece layout, its own decoration random, its own cave_air fills). See structure_mineshaft.cpp.

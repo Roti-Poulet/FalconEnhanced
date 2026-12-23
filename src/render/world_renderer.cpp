@@ -495,6 +495,7 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
     // The Overworld decorates through the window (world/proto_window.hpp): its feature table, and the buildings as the last
     // step of a chunk.
     if (decorator_) {
+        structures_ = decorator_->structures();
         pipelineFeatures_ = decorator_->featureTable();
         const std::shared_ptr<const Decorator> decorator = decorator_;
         build_ = [decorator](Chunk& chunk, int chunkX, int chunkZ) { decorator->build(chunk, chunkX, chunkZ); };
@@ -1722,6 +1723,75 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
             }
         }
     }
+    // The buildings of the seed in the LODs: the chunks a structure reaches are decorated blank (no terrain generated) and
+    // their building surface is kept as a partial summary; the columns it does not touch stay predicted. A handful a
+    // frame, nearest first, behind the chunks the player needs and ahead of the terrain fill.
+    if (lod_ != nullptr && lodSettings_.enabled && lodRealWanted_.load() && !remote_ && structures_ != nullptr && lodSettings_.detail != kLodDetailLow) {
+        const int scanRadius = std::min(lodSettings_.radiusChunks, 384);
+        if (lodStructureRadius_ != scanRadius || std::abs(pcx - lodStructureCenterX_) > 32 || std::abs(pcz - lodStructureCenterZ_) > 32) {
+            lodStructureQueue_ = structures_->lodChunks(pcx, pcz, scanRadius, 24, 768);
+            if (std::getenv("FALCON_STRUCTURE_LOG") != nullptr) falcon::log::line("lod structures: %zu chunks within %d chunks of (%d, %d)\n", lodStructureQueue_.size(), scanRadius, pcx, pcz);
+            lodStructureNext_ = 0;
+            lodStructureCenterX_ = pcx;
+            lodStructureCenterZ_ = pcz;
+            lodStructureRadius_ = scanRadius;
+        }
+        int askedStructures = 0;
+        bool regionRead = false;
+        while (lodStructureNext_ < lodStructureQueue_.size() && askedStructures < 8) {
+            const ChunkPos pos = lodStructureQueue_[lodStructureNext_++];
+            if (lodStructureAsked_.contains(pos) || level_.chunk(pos) != nullptr) continue;
+            if (chunkRequested_.contains(pos) || lodFill_.contains(pos)) continue;
+            if (lod_->hasRealChunk(pos)) { lodStructureAsked_.insert(pos); continue; }
+            const auto [regionX, regionZ] = world::LodStore::regionOfChunk(pos);
+            const long long regionKey = (static_cast<long long>(regionX) << 32) | static_cast<unsigned int>(regionZ);
+            if (!lodRegionsRead_.contains(regionKey)) {
+                if (regionRead) { --lodStructureNext_; break; }  // one region file a frame
+                regionRead = true;
+                lodRegionsRead_.insert(regionKey);
+                bool hadFile = false;
+                for (auto& stored : lodStore_.readRegionOf(pos, hadFile)) {
+                    const ChunkPos at = stored->pos;
+                    lod_->submitRealChunk(at, std::move(stored));
+                    ++lodFillRead_;
+                }
+                if (lod_->hasRealChunk(pos)) { lodStructureAsked_.insert(pos); continue; }
+            }
+            lodStructureAsked_.insert(pos);
+            lodFill_.insert(pos);
+            chunkRequested_.insert(pos);
+            ++generating_;
+            ++askedStructures;
+            const Structures* structures = structures_;
+            pool_.submitAt(pos.x, pos.z, pcx, pcz, 5.0e5f, [this, pos, structures] {
+                Chunk blank;
+                if (structures != nullptr) structures->decorateLod(blank, pos.x, pos.z);
+                auto summary = std::make_shared<worldgen::LodChunkSummary>(worldgen::buildLodChunkSummary(blank, pos, static_cast<std::uint32_t>(++gLodRealVersion)));
+                bool any = false;
+                for (const worldgen::LodRealColumn& column : summary->columns) {
+                    if (column.topBlock != 0) {
+                        any = true;
+                        break;
+                    }
+                }
+                ChunkResult result{pos, nullptr, nullptr};
+                if (any) {
+                    if (std::getenv("FALCON_STRUCTURE_LOG") != nullptr) {
+                        int columns = 0;
+                        for (const worldgen::LodRealColumn& column : summary->columns) columns += column.topBlock != 0 ? 1 : 0;
+                        falcon::log::line("lod structure chunk %d %d: %d columns\n", pos.x, pos.z, columns);
+                    }
+                    result.chunk = std::make_shared<Chunk>();
+                    result.summary = std::move(summary);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(resultsMutex_);
+                    chunkResults_.push_back(std::move(result));
+                }
+                --generating_;
+            });
+        }
+    }
     // The LOD folder: what the fill has made goes to disk, one region a frame at most and on this thread, so a region is
     // never written by two jobs at once (a region file is rewritten whole, so the last writer would win). A region holds
     // 256 chunks; the fill touches one every few seconds, so this costs a few milliseconds now and then.
@@ -1811,6 +1881,12 @@ void WorldRenderer::enterDimension(DimensionWorld world) {
     // dimension's fill from starting.
     lodFillTiles_.clear();
     lodFillTileJobs_ = 0;
+    structures_ = world.structures;
+    lodStructureQueue_.clear();
+    lodStructureNext_ = 0;
+    lodStructureAsked_.clear();
+    lodStructureCenterX_ = lodStructureCenterZ_ = 1 << 30;
+    lodStructureRadius_ = -1;
     lightRequested_.clear();
     lightStamps_.clear();
     editStamps_.clear();
@@ -1829,6 +1905,7 @@ void WorldRenderer::enterDimension(DimensionWorld world) {
     decorate_ = std::move(world.decorate);
     pipelineFeatures_ = std::move(world.features);
     build_ = std::move(world.build);
+    structures_ = world.structures;
     resetPipeline();  // (this dimension's proto-chunks; the workers were stopped above)
     edits_ = std::move(world.edits);
     skylight_ = world.skylight;

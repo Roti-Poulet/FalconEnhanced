@@ -129,6 +129,7 @@ public:
     struct DimensionWorld {
         std::shared_ptr<const worldgen::OverworldGenerator> generator;
         std::shared_ptr<const Decorator> decorator;  // (the Overworld's: what the LODs read the trees from)
+        const Structures* structures = nullptr;      // the dimension's buildings, for the LOD structure overlay
         std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate;  // what finishes a chunk after its terrain (null: the decorator's)
         // The window's decoration for this dimension (world/proto_window.hpp): its feature table, and the buildings that go
         // on a finished chunk (null: the chunks are decorated the old one-chunk way by `decorate`, or by the decorator).
@@ -608,6 +609,11 @@ private:
     // The regions of the LOD folder the fill has already read, this session: a region is read once, whole, and its chunks
     // are then in the LOD store like any other.
     int lodFillRest_ = 0;  // frames before the LOD fill scans again
+    const Structures* structures_ = nullptr;  // the buildings of the open dimension (null: none)
+    std::vector<ChunkPos> lodStructureQueue_;  // structure chunks still to make for the LODs, nearest first
+    std::size_t lodStructureNext_ = 0;
+    std::unordered_set<ChunkPos, ChunkPosHash> lodStructureAsked_;  // chunks already asked for or known empty
+    int lodStructureCenterX_ = 1 << 30, lodStructureCenterZ_ = 1 << 30, lodStructureRadius_ = -1;
     std::chrono::steady_clock::time_point lodRegionWritten_{};  // the last LOD region file written during play
     std::unordered_set<long long> lodRegionsRead_;
     std::unordered_set<ChunkPos, ChunkPosHash> lightRequested_;                // light job asked for, not applied yet

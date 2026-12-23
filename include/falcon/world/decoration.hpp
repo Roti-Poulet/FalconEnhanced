@@ -45,6 +45,7 @@ public:
     // Makes this decorator's buildings the generator's beardifier hook (the world has one at a time: travelling back from another dimension reinstalls the Overworld's).
     void activateBeard();
     [[nodiscard]] const Features* features() const { return features_.get(); }
+    [[nodiscard]] const Structures* structures() const { return &structures_; }
     [[nodiscard]] std::shared_ptr<const Features> featureTable() const { return features_; }
 
 private:

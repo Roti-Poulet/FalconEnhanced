@@ -970,6 +970,7 @@ private:
     struct DimensionState {
         std::shared_ptr<const worldgen::OverworldGenerator> generator;
         std::shared_ptr<const Decorator> decorator;
+        const Structures* structures = nullptr;  // this dimension's buildings (for the LOD structure overlay)
         std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate;
         // The window's decoration of this dimension (world/proto_window.hpp): the feature table it runs and the buildings that
         // go on a finished chunk. Both null when the dimension decorates the old one-chunk way through `decorate`.

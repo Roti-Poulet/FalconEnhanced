@@ -51,6 +51,7 @@ public:
 
     // The feature table the window runs (null when the game's data was not there).
     [[nodiscard]] const Features* features() const { return features_.get(); }
+    [[nodiscard]] const Structures* structures() const { return &structures_; }
     [[nodiscard]] std::shared_ptr<const Features> featureTable() const { return features_; }
 
 private:

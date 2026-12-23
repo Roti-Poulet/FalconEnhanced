@@ -51,6 +51,7 @@ bool GameSession::prepareDimension(int dimension) {
     // dimension's buildings on the chunk they belong to. The one-chunk `decorate` is kept for the tools that want a chunk on
     // its own; the client no longer calls it (it ran the nine passes of a chunk, at 116 ms against 36).
     dim.features = decoration->featureTable();
+    dim.structures = decoration->structures();
     dim.build = [decoration](Chunk& chunk, int cx, int cz) { decoration->build(chunk, cx, cz); };
     dim.decorate = [decoration](Chunk& chunk, int cx, int cz, const worldgen::ChunkExtras& extras) { decoration->decorate(chunk, cx, cz, extras); };
     dim.edits = std::make_shared<WorldEdits>();
@@ -131,6 +132,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     WorldRenderer::DimensionWorld world;
     world.generator = dim.generator;
     world.decorator = dimension == 0 ? dim.decorator : nullptr;
+    world.structures = dimension == 0 ? (dims_[0].decorator ? dims_[0].decorator->structures() : nullptr) : dim.structures;
     world.decorate = dim.decorate;
     world.features = dim.features;
     world.build = dim.build;

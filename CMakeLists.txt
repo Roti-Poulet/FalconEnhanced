@@ -493,6 +493,7 @@ add_library(falcon_core
     src/world/feature_extra.cpp
     src/world/feature_structure.cpp
     src/world/structures.cpp
+    src/world/structure_lod.cpp
     src/world/structure_stronghold.cpp
     src/world/structure_nether_end.cpp
     src/world/data_packs.cpp

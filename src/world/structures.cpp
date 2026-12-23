@@ -18,6 +18,13 @@ namespace {
 
 constexpr int kSeaLevel = 63;
 
+// The structures that are entirely underground and are left out of the LOD structure overlay (the full ones are only made
+// when the player's chunks need them).
+bool hiddenFromLod(const std::string& name) {
+    return name == "mineshaft" || name == "mineshaft_mesa" || name == "trial_chambers" || name == "ancient_city" || name == "buried_treasure" ||
+           name == "nether_fossil";
+}
+
 std::uint64_t mix64(std::uint64_t z) {
     z += 0x9E3779B97F4A7C15ULL;
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
@@ -633,7 +640,10 @@ std::shared_ptr<const worldgen::Beardifier> Structures::beardFor(int chunkX, int
     return std::make_shared<const worldgen::Beardifier>(std::move(pieces), std::move(junctions));
 }
 
-void Structures::decorate(Chunk& chunk, int chunkX, int chunkZ) const {
+void Structures::decorate(Chunk& chunk, int chunkX, int chunkZ) const { decorateImpl(chunk, chunkX, chunkZ, false); }
+void Structures::decorateLod(Chunk& chunk, int chunkX, int chunkZ) const { decorateImpl(chunk, chunkX, chunkZ, true); }
+
+void Structures::decorateImpl(Chunk& chunk, int chunkX, int chunkZ, bool lod) const {
     // FALCON_STRUCTURE_LEGACY_GRID puts the buildings back where this client used to put them (a hash of the cell, not
     // the game's dice), so the comparison tool can measure what the game's own placement is worth on the same binary.
     static const bool legacyGrid = std::getenv("FALCON_STRUCTURE_LEGACY_GRID") != nullptr;
@@ -669,6 +679,7 @@ void Structures::decorate(Chunk& chunk, int chunkX, int chunkZ) const {
                 // place's, its ground is not what it wants) removes it and draws again among what is left. A set with a single
                 // entry is tried with no draw at all.
                 const auto tryKind = [&](const Kind& kind) {
+                    if (lod && hiddenFromLod(kind.name)) return false;
                     if (std::getenv("FALCON_STRUCTURE_DUMP") != nullptr) {
                         const int h = generator_.surfaceHeightAt(ox, oz);
                         std::fprintf(stderr, "[try] %s at %d %d ground %d biome %s\n", kind.name.c_str(), ox, oz, h,
@@ -736,8 +747,10 @@ void Structures::decorate(Chunk& chunk, int chunkX, int chunkZ) const {
             }
         }
     }
-    decorateStrongholds(chunk, chunkX, chunkZ);
-    mineshaftChunk(chunk, chunkX, chunkZ);
+    if (!lod) {
+        decorateStrongholds(chunk, chunkX, chunkZ);
+        mineshaftChunk(chunk, chunkX, chunkZ);
+    }
 }
 
 }  // namespace falcon
