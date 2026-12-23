@@ -418,6 +418,12 @@ public:
         deathRequested_ = false;
         return asked;
     }
+    // True once when the player goes through the End exit portal: the game shows the end credits.
+    [[nodiscard]] bool consumeWinRequest() {
+        const bool asked = winRequested_;
+        winRequested_ = false;
+        return asked;
+    }
     // Back at the spawn with full health (the death screen's Respawn).
     void respawn();
 
@@ -1248,6 +1254,7 @@ private:
     float exhaustion_ = 0.0f;  // At more than 4 the saturation (then the food) goes down by one
     bool dead_ = false;
     bool deathRequested_ = false;
+    bool winRequested_ = false;  // (the end credits: set by the exit portal, once)
     // The hearts blink after a hit (Hud.extractPlayerHealth's own bookkeeping).
     long long healthBlinkTime_ = 0;
     int lastHealthShown_ = 20;

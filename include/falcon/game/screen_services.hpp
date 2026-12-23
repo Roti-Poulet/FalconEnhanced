@@ -74,6 +74,8 @@ struct ScreenServices {
     // Falcon's own mods: the .wasm files of <game dir>/mods, sandboxed (mods/wasm/mod_host.hpp). Their HUDs, keys and events run beside the VM mods', and what they
     // registered goes into the same registries.
     std::shared_ptr<wasm::ModHost> wasmMods;
+    // A plain text file of the resources ("minecraft:texts/end.txt"), empty when it is not there: the end credits read it.
+    std::function<std::string(const std::string&)> assetText;
 };
 
 // A button handler that opens screen T on top of the current one (T's constructor takes the

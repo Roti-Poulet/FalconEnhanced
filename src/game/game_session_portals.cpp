@@ -368,8 +368,13 @@ void GameSession::placeEndPlatform() {
 }
 
 // Out of the End by its exit portal: the Overworld, at the spawn (or where the player's bed is).
+// WinScreen: stepping into the exit portal of the End ends the game. The player is put back at the Overworld's
+// spawn (ServerPlayer.respawn when the credits close; doing it here also leaves the saved world at the spawn)
+// and the client opens the end credits over it.
 void GameSession::returnFromEnd() {
+    if (winRequested_) return;
     travelTo(0, spawn_[0], spawn_[1], spawn_[2], false);
+    winRequested_ = true;
 }
 
 // The purple that fills the screen in a nether portal (Gui.renderPortalOverlay): the portal's own picture, stretched over the screen, stronger the longer the player stands there.

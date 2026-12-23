@@ -36,6 +36,7 @@
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/game_ui.hpp"
 #include "falcon/game/death_screen.hpp"
+#include "falcon/game/win_screen.hpp"
 #include "falcon/game/disconnected_screen.hpp"
 #include "falcon/game/join_multiplayer_screen.hpp"
 #include "falcon/game/remote_container_screen.hpp"
@@ -801,6 +802,10 @@ int Client::run() {
     if (options_.username && !options_.username->empty()) services.playerName = *options_.username;
     if (options_.uuid) services.playerUuid = *options_.uuid;
     services.accessToken = options_.accessToken;
+    services.assetText = [&resources](const std::string& id) {
+        const ResourceLocation loc = ResourceLocation::parse(id);
+        return resources.readText(loc).value_or(std::string());
+    };
     services.maxGuiScale = [&] { return calculateGuiScale(framebufferNowW, framebufferNowH, /*requested=*/0, false); };
     services.videoModes = [&window] { return window.videoModes(); };
     GameUiContext gameUi(services);  // what the UI library needs from the game
@@ -822,6 +827,7 @@ int Client::run() {
     bool testBoatsSpawned = false;
     bool testRailsLaid = false;
     bool testMinecartSpawned = false;
+    bool testWinShown = false;
     std::optional<std::array<float, 4>> pendingVitals = options_.vitals;
     // What a mod would put over the HUD, for screenshots of it: the big text, the action bar line and the boss bars (--title, --actionbar, --bossbar).
     std::optional<ScriptedTitle> pendingTitle = options_.title;
@@ -1460,6 +1466,11 @@ int Client::run() {
             const bool keepTicking = !activeSteering && (screens.back()->keepsWorldTicking() || session->isRemote());
             session->update(static_cast<double>(deltaTicks) * 0.05, activeSteering, fbW, fbH, keepTicking);
             if (session->consumeDeathRequest()) navigator.push(std::make_unique<DeathScreen>(navigator, services));  // "You Died!"
+            if (session->consumeWinRequest()) navigator.push(std::make_unique<WinScreen>(navigator, services));  // the end credits
+            if (session->ready() && !testWinShown && std::getenv("FALCON_TEST_WIN") != nullptr) {  // (a test aid: open the end credits at once)
+                testWinShown = true;
+                navigator.push(std::make_unique<WinScreen>(navigator, services));
+            }
             if (session->consumeContainerOpen() && session->remoteMenu() != nullptr) {  // a chest, a furnace ... that the server opened
                 auto containerScreen = std::make_unique<RemoteContainerScreen>(navigator, services, *session->remoteMenu(), session->remoteMenuTitle());
                 containerScreen->enchantmentName = [&session](int id, int level) { return session ? session->enchantmentName(id, level) : std::string(); };

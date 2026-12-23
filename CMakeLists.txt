@@ -635,6 +635,7 @@ add_library(falcon_core
     src/game/mod_screen.cpp
     src/game/mod_screens.cpp
     src/game/death_screen.cpp
+    src/game/win_screen.cpp
     src/game/lighting_audit.cpp
     src/game/vanilla_compare.cpp
     src/game/chat.cpp
