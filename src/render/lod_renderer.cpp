@@ -1864,19 +1864,11 @@ void LodRenderer::update(double camX, double camZ, int nearChunks, double upload
                 wantedTiles_.push_back(nullptr);
                 continue;
             }
-            // The zones order the queue: near stand-in, near tile, middle stand-in, middle tile, far.
+            // Request only the leaf that will actually be drawn. A coarse
+            // temporary stand-in overlaps its finer replacement and causes
+            // depth fighting while the replacement is building.
             const int zone = zoneOf(w.distance);
             const double zoneBase = zone == 0 ? 0.0 : (zone == 1 ? 2.0e7 : 4.0e7);
-            const int standInLevel = std::min(w.key.level + 3, topLevel_);
-            if (standInLevel > w.key.level) {
-                const int shift = standInLevel - w.key.level;
-                const TileKey standIn{standInLevel, w.key.tx >> shift, w.key.tz >> shift};
-                auto s = tiles_.find(standIn);
-                // A coarse stand-in is only there to fill the gap for a moment: the interpolated preliminary surface is the cheapest thing that looks like the place, and it is
-                // ready at once. (It is only ever drawn when nothing of the leaf itself exists, see render().)
-                if (s == tiles_.end()) request(standIn, zoneBase + w.distance * 0.001, worldgen::LodMode::Approximate);
-                else touch(s->second);
-            }
             wantedTiles_.push_back(request(w.key, zoneBase + 2.0e6 + w.distance, modeFor(w.distance, w.key.level)));
         }
     }
@@ -1974,11 +1966,6 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     const Frustum frustum = extractFrustum(viewProj);
 
     std::vector<Draw>& draws = draws_;  // (kept between frames: the draw list is filled without allocating)
-    constexpr double kTileFadeSeconds = 0.45;
-    const auto fadeOf = [&](const Tile* tile) -> float {
-        if (tile->fadeStartSec < 0.0) return 1.0f;
-        return static_cast<float>(std::clamp((nowSec_ - tile->fadeStartSec) / kTileFadeSeconds, 0.0, 1.0));
-    };
     // Which tiles stand in for which lives in the store, not in the camera: while the wanted leaves and the store are the
     // same as when the list was made, the list is still right — only the frustum test and the uniforms are per frame
     // (a frame that rebuilt it walked every wanted tile through the map again, 0.2 ms of a 3.5 ms frame).
@@ -2007,63 +1994,21 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
             return any;
         };
         for (const Wanted& w : wanted_) {
-            TileKey key = w.key;
-            float bias = 0.0f;
-            Tile* tile = nullptr;
-            for (;;) {
-                const auto it = tiles_.find(key);
-                if (it != tiles_.end() && it->second.state == State::Uploaded) {
-                    tile = &it->second;
-                    break;
-                }
-                // A stand-in is only drawn once nothing of this leaf is being made: a coarse tile at the same place, five centimetres off, is a coarser picture of the same ground
-                // and the two would change places back and forth while the leaf is built. Until the leaf is there the finer tiles that are stay (addFinerTiles), which is the ground
-                // as it was drawn a moment ago.
-                if (key == w.key && it != tiles_.end()) break;
-                if (key.level >= topLevel_) break;
-                // A coarser tile stands in, slightly biased to avoid z-fighting while maintaining true world elevation:
-                ++key.level;
-                key.tx >>= 1;
-                key.tz >>= 1;
-                bias = 0.05f;
-            }
-            // Nothing of this size or coarser is there yet: the finer tiles that are (the leaf was one tile when the camera was somewhere else, and its four were drawn: until the one
-            // that replaces them is made they stay, instead of a hole that shows the sky for the length of a build).
-            if (tile == nullptr) {
+            const auto it = tiles_.find(w.key);
+            if (it == tiles_.end() || it->second.state != State::Uploaded) {
+                // Keep already-uploaded finer children if they cover this
+                // region, but never climb to a parent fallback. This gives the
+                // renderer one authoritative mesh per region.
                 addFinerTiles(w.key, 3, addFinerTiles);
                 continue;
             }
+            Tile* tile = &it->second;
+            const TileKey key = w.key;
+            const float bias = 0.0f;
             if (tile->drawnFrame == frame_) continue;
             tile->drawnFrame = frame_;
-            // A newly finished tile fades in over its coarser parent instead of popping into place.
-            if (fadeOf(tile) < 1.0f && key.level < topLevel_) {
-                TileKey parentKey{key.level + 1, key.tx >> 1, key.tz >> 1};
-                const auto pit = tiles_.find(parentKey);
-                if (pit != tiles_.end() && pit->second.state == State::Uploaded && pit->second.drawnFrame != frame_) {
-                    pit->second.drawnFrame = frame_;
-                    touch(pit->second);
-                    draws.push_back({&pit->second, parentKey, 0.05f, true});
-                }
-            }
             draws.push_back({tile, key, bias, false});
         }
-        // A coarser tile that stands in for a leaf whose own tile is not there yet covers the leaf's brothers too, and they may have their tiles: both were drawn, nearly in the same plane (the
-        // coarse one 0.05 lower), and the two fought over every pixel (flicker, and the coarse hills showing through the fine ground). A tile with a tile above it is not drawn: the area changes
-        // from the coarse tile to the fine ones when all of them are there.
-        // (a tile drawn this frame has drawnFrame == frame_: a coarser tile in draws is one with that mark, so this needs no
-        // temporary set and no allocation for every draw)
-        std::erase_if(draws, [&](const Draw& d) {
-            if (d.underlay || (d.tile->fadeStartSec >= 0.0 && fadeOf(d.tile) < 1.0f)) return false;
-            TileKey up = d.key;
-            while (up.level < topLevel_) {
-                ++up.level;
-                up.tx >>= 1;
-                up.tz >>= 1;
-                const auto it = tiles_.find(up);
-                if (it != tiles_.end() && it->second.drawnFrame == frame_) return true;
-            }
-            return false;
-        });
         std::sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.tile->buffer < b.tile->buffer; });
         drawsValid_ = true;
         drawsVersion_ = storeVersion_;
@@ -2091,9 +2036,8 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     gl::BindVertexArray(vao_);
     int bound = -1;
     int levelsSeen = 0;
-    float currentFade = 1.0f;
     gl::Uniform1f(uTileFade_, 1.0f);
-    const auto drawOne = [&](const Draw& d, float fade) {
+    const auto drawOne = [&](const Draw& d) {
         // (Also the finer tiles that stand in for a leaf this frame, which are not in the wanted list: they are on the
         // screen, so they must not be let go while the list is only rebuilt when something changes.)
         touch(*d.tile);
@@ -2110,10 +2054,6 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         }
         gl::Uniform3f(uOffset_, rx, ry, rz);
         gl::Uniform1f(uCell_, static_cast<float>(cellOf(d.key.level)));
-        if (fade != currentFade) {
-            currentFade = fade;
-            gl::Uniform1f(uTileFade_, fade);
-        }
         const std::uint32_t quads = d.tile->count / 4;
         if (gl::DrawElementsBaseVertex != nullptr) {
             gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr, static_cast<gl::GLint>(d.tile->first));
@@ -2141,32 +2081,9 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         }
         levelsSeen |= 1 << d.key.level;
     };
-    // Solid tiles first, then the ones finishing their fade-in, blended over the parent/background they are replacing.
-    for (const Draw& d : draws) {
-        const float fade = d.underlay ? 1.0f : fadeOf(d.tile);
-        if (fade >= 1.0f) drawOne(d, 1.0f);
-    }
-    bool anyFading = false;
-    for (const Draw& d : draws) {
-        if (!d.underlay && fadeOf(d.tile) < 1.0f) {
-            anyFading = true;
-            break;
-        }
-    }
-    if (anyFading) {
-        gl::Enable(gl::BLEND);
-        gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
-        for (const Draw& d : draws) {
-            if (d.underlay) continue;
-            const float fade = fadeOf(d.tile);
-            if (fade < 1.0f) drawOne(d, fade);
-        }
-        gl::Disable(gl::BLEND);
-        if (currentFade != 1.0f) {
-            currentFade = 1.0f;
-            gl::Uniform1f(uTileFade_, 1.0f);
-        }
-    }
+    // A node becomes visible only after its mesh is ready. Never blend it over
+    // a parent fallback: one spatial region must have one authoritative mesh.
+    for (const Draw& d : draws) drawOne(d);
     for (int l = 0; l < 31; ++l) stats_.levels += (levelsSeen >> l) & 1;
     gl::BindVertexArray(0);
     stats_.drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drawStarted).count();
