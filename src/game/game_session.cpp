@@ -597,6 +597,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     dims_[0].decorator = renderer_.decoratorPtr();
     if (dims_[0].decorator) {  // (the window the Overworld's chunks are finished through: see DimensionState::features)
         dims_[0].features = dims_[0].decorator->featureTable();
+        dims_[0].structures = dims_[0].decorator->structures();
         const std::shared_ptr<const Decorator> decorator = dims_[0].decorator;
         dims_[0].build = [decorator](Chunk& chunk, int cx, int cz) { decorator->build(chunk, cx, cz); };
     }

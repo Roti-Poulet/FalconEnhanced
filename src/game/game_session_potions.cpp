@@ -172,6 +172,36 @@ void GameSession::tickPotions() {
         p.zo = p.z;
         ++p.age;
         const int blockX = static_cast<int>(std::floor(p.x)), blockZ = static_cast<int>(std::floor(p.z));
+        if (p.throwable == "ender_eye") {
+            // EyeOfEnder.tick: the eye does not fall or hit blocks. Once it has risen for a few ticks it turns toward
+            // the nearest stronghold, holds its height, and after eighty ticks it breaks (dropping itself four times in
+            // five). The game steers by 0.1 of the way to the stronghold each tick; the numbers here are the same shape.
+            int sx = 0, sz = 0;
+            const Structures* structures = dims_[static_cast<std::size_t>(dimension_)].structures;
+            const bool located = structures != nullptr && structures->nearestStronghold(blockX, blockZ, &sx, &sz);
+            if (p.age > 4 && located) {
+                const double dx = sx + 0.5 - p.x, dz = sz + 0.5 - p.z;
+                const double distance = std::sqrt(dx * dx + dz * dz);
+                if (distance > 1.0e-4) {
+                    constexpr double kEyeSpeed = 0.55;
+                    p.vx += ((dx / distance) * kEyeSpeed - p.vx) * 0.12;
+                    p.vz += ((dz / distance) * kEyeSpeed - p.vz) * 0.12;
+                }
+                p.vy += (0.12 - p.vy) * 0.12;
+            } else {
+                p.vy += (0.45 - p.vy) * 0.12;
+            }
+            p.x += p.vx;
+            p.y += p.vy;
+            p.z += p.vz;
+            if (p.age > 80) {
+                breakThrowable(p);
+                it = potions_.erase(it);
+                continue;
+            }
+            ++it;
+            continue;
+        }
         if (!renderer_.level().isLoaded(blockX, blockZ)) {  // (a bottle that flew into a chunk that is not there waits where it is)
             ++it;
             continue;
@@ -256,6 +286,15 @@ void GameSession::breakThrowable(const LocalPotion& shot) {
             log::line("ender pearl: an endermite came with it at %.2f %.2f %.2f\n", player_.x, player_.y, player_.z);  // (a test aid)
         }
         teleportToPearl(shot);
+        return;
+    }
+    if (kind == "ender_eye") {
+        // EyeOfEnder: it breaks with a small burst of purple and drops itself four times in five (the other throw is lost).
+        playWorldSound("entity.ender_eye.death", SoundSource::Players, 0.8f, 0.8f + randomFloat() * 0.4f, &where);
+        if (!remote_ && !dead_ && randomFloat() < 0.8f) {
+            itemEntities_.spawn(ItemStack(shot.item, 1), shot.x, shot.y, shot.z, 0.0, 0.0, 0.0, 10, randomFloat() * 6.2831855f);
+        }
+        log::line("eye of ender broke at %.2f %.2f %.2f\n", shot.x, shot.y, shot.z);  // (a test aid)
         return;
     }
     if (kind == "wind_charge") {

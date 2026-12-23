@@ -219,7 +219,7 @@ bool GameSession::throwThrowable(ItemStack& stack, bool offhand) {
     (void)offhand;
     if (remote_ || stack.isEmpty()) return false;
     const std::string& name = stack.type().name;
-    if (name != "snowball" && name != "egg" && name != "ender_pearl" && name != "wind_charge") return false;
+    if (name != "snowball" && name != "egg" && name != "ender_pearl" && name != "wind_charge" && name != "ender_eye") return false;
     const std::array<double, 3> look = Look{player_.yaw, player_.pitch}.forward();
     const std::array<double, 3> eye = player_.eyePosition(partialTick_);
     LocalPotion shot;
@@ -234,7 +234,7 @@ bool GameSession::throwThrowable(ItemStack& stack, bool offhand) {
     shot.zo = shot.z;
     double dir[3] = {look[0], look[1], look[2]};
     for (double& d : dir) d += static_cast<double>(randomFloat() - randomFloat()) * 0.0172275;  // (Projectile.shoot's triangle)
-    const double speed = 1.5;  // (ThrowableItemProjectile's throw)
+    const double speed = name == "ender_eye" ? 1.0 : 1.5;  // (ThrowableItemProjectile's throw; the eye of ender starts slower and finds its own way)
     const double length = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
     if (length > 1.0e-6) {
         for (double& d : dir) d *= speed / length;
@@ -242,8 +242,18 @@ bool GameSession::throwThrowable(ItemStack& stack, bool offhand) {
     shot.vx = dir[0];
     shot.vy = dir[1];
     shot.vz = dir[2];
-    playWorldSound(name == "ender_pearl" ? "entity.ender_pearl.throw" : name == "egg" ? "entity.egg.throw" : name == "wind_charge" ? "item.wind_charge.throw" : "entity.snowball.throw",
+    playWorldSound(name == "ender_eye" ? "entity.ender_eye.launch" : name == "ender_pearl" ? "entity.ender_pearl.throw" : name == "egg" ? "entity.egg.throw" :
+                   name == "wind_charge" ? "item.wind_charge.throw" : "entity.snowball.throw",
                    SoundSource::Players, 0.5f, 0.4f / (randomFloat() * 0.4f + 0.8f) + 0.1f);
+    if (name == "ender_eye") {  // (a test aid: the direction the eye will take, and where it is heading)
+        int sx = 0, sz = 0;
+        const Structures* structures = dims_[static_cast<std::size_t>(dimension_)].structures;
+        if (structures != nullptr && structures->nearestStronghold(static_cast<int>(std::floor(shot.x)), static_cast<int>(std::floor(shot.z)), &sx, &sz)) {
+            log::line("eye of ender: the nearest stronghold is at %d %d\n", sx, sz);
+        } else {
+            log::line("eye of ender: no stronghold in this dimension\n");
+        }
+    }
     potions_.push_back(std::move(shot));
     if (!creative()) {
         stack.shrink(1);

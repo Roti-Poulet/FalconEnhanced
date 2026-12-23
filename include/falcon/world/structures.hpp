@@ -75,6 +75,10 @@ public:
     // chunk, because the game's caverns are part of the density (worldgen/beardifier.cpp), not of the building.
     [[nodiscard]] std::shared_ptr<const worldgen::Beardifier> beardFor(int chunkX, int chunkZ) const;
 
+    // The middle of the nearest stronghold's starting chunk, for the eye of ender. Resolves the strongholds' biome
+    // searches once, on the first call, and remembers them; false in a dimension that has no stronghold.
+    [[nodiscard]] bool nearestStronghold(int blockX, int blockZ, int* outX, int* outZ) const;
+
     // The kinds that were read from the data, for the log and the tests ("desert_pyramid", "village_plains", "stronghold").
     [[nodiscard]] const std::vector<std::string>& kinds() const { return kindNames_; }
 

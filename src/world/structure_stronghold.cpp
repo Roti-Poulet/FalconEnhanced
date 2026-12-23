@@ -163,4 +163,36 @@ void Structures::decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const
     world.apply();
 }
 
+// LocateStructure / EyeOfEnder: the game keeps the strongholds' resolved ring positions in a map filled when the world
+// opens; here each place's 112-block biome search is done on the first lookup and kept, so the eye of ender points at
+// the spot the stronghold is actually built in and a second throw costs nothing.
+bool Structures::nearestStronghold(int blockX, int blockZ, int* outX, int* outZ) const {
+    if (strongholdPlaces_.empty()) return false;
+    std::lock_guard<std::mutex> lock(strongholdsMutex_);
+    bool found = false;
+    long long best = 0;
+    int bestX = 0, bestZ = 0;
+    for (StrongholdPlace& place : strongholdPlaces_) {
+        if (!place.resolved) {
+            place.chunk = worldgen::ringPosition(generator_, place.candidate, rings_.preferred);
+            place.resolved = true;
+        }
+        const long long x = static_cast<long long>(place.chunk[0]) * 16 + 8;
+        const long long z = static_cast<long long>(place.chunk[1]) * 16 + 8;
+        const long long dx = x - blockX, dz = z - blockZ;
+        const long long distance = dx * dx + dz * dz;
+        if (!found || distance < best) {
+            found = true;
+            best = distance;
+            bestX = static_cast<int>(x);
+            bestZ = static_cast<int>(z);
+        }
+    }
+    if (found) {
+        if (outX != nullptr) *outX = bestX;
+        if (outZ != nullptr) *outZ = bestZ;
+    }
+    return found;
+}
+
 }  // namespace falcon
