@@ -606,33 +606,17 @@ bool LodSurface::realColumn(const LodChunkSummary& summary, int worldX, int worl
         }
     }
 
-    // The real sky/block light (0..15), turned into the colour and brightness the game's own light map gives it
-    // (assets/shaders/core/lightmap.fsh): brightness = sky/(4 - 3*sky) + (block/(4 - 3*block))*1.4, the block light warm
-    // (#FFD88C, towards white at its brightest), clamped to 1. The curve matters as much as the value: a linear level/15
-    // was still 0.8 at level 12 where the game is at 0.5, and 0.47 at level 7 where the game is at 0.18, so the shaded
-    // cells of a valley or a pit came out 1.5 to 2.6 times too bright. The block light also lights a place warmly, which
-    // max() alone did not. A predicted column keeps the neighbour-shade LodSurface::shadeOf gives it.
-    const float sky = static_cast<float>(std::max<int>(c.sky, 0)) / 15.0f;
-    const float block = static_cast<float>(std::max<int>(c.block, 0)) / 15.0f;
-    const float parabolic = (2.0f * block - 1.0f) * (2.0f * block - 1.0f);
-    const float white = 0.9f * parabolic;  // how far the block light's colour has come towards white
+    // The chunk's own sky and block light levels travel to the LOD vertex and are sampled through the world's light map
+    // in the shader, exactly as the chunk shader does (so day/night, brightness, gamma and the warm block light colour
+    // all match without baking them into the tint). `shade` stays as the brightness for the column mesher.
+    out.sky = static_cast<std::uint8_t>(std::clamp<int>(c.sky, 0, 15));
+    out.block = static_cast<std::uint8_t>(std::clamp<int>(c.block, 0, 15));
+    const float sky = static_cast<float>(out.sky) / 15.0f;
+    const float block = static_cast<float>(out.block) / 15.0f;
     const float blockBrightness = block / (4.0f - 3.0f * block) * 1.4f;
     const float skyBrightness = sky / (4.0f - 3.0f * sky);
-    const float lr = std::min(1.0f, skyBrightness + blockBrightness);
-    const float lg = std::min(1.0f, skyBrightness + blockBrightness * ((1.0f - white) * 0.84705883f + white));
-    const float lb = std::min(1.0f, skyBrightness + blockBrightness * ((1.0f - white) * 0.54901963f + white));
-    const float brightest = std::max(lr, std::max(lg, lb));
+    const float brightest = std::min(1.0f, skyBrightness + blockBrightness);
     out.shade = byteOf(brightest * 255.0f);
-    if (brightest > 0.0f) {
-        // The hue of the light goes into the tints (the shade above carries its brightness), so a torch in a real column
-        // lights its wall warm instead of white. Sky light alone is white: the ratios are 1 and nothing changes.
-        const auto warm = [](std::uint8_t channel, float ratio) { return static_cast<std::uint8_t>(std::clamp(static_cast<float>(channel) * ratio + 0.5f, 0.0f, 255.0f)); };
-        out.r = warm(out.r, lr / brightest), out.g = warm(out.g, lg / brightest), out.b = warm(out.b, lb / brightest);
-        for (std::size_t i = 0; i < static_cast<std::size_t>(out.bandCount); ++i) {
-            LodBand& band = out.bands[i];
-            band.r = warm(band.r, lr / brightest), band.g = warm(band.g, lg / brightest), band.b = warm(band.b, lb / brightest);
-        }
-    }
     return true;
 }
 

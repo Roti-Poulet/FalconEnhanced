@@ -8,6 +8,7 @@ layout(location = 4) flat in float vFlat;
 layout(location = 5) in vec2 vXZ;
 layout(location = 6) in vec3 vPos;
 layout(location = 7) flat in float vFace;
+layout(location = 8) in vec2 vLight;
 layout(std140, set = 0, binding = 0) uniform Block {
     mat4 uViewProj;
     vec3 uOffset;
@@ -36,13 +37,11 @@ void main() {
             atTheEdge = true;
         }
     }
-    // The near-field chunk pass owns the complete chunk hole. Keeping LOD
-    // water there was the source of the dark rectangular ocean bands.
-    if (underChunks) discard;
-    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer));
+    if (underChunks && vFlat < 0.5) discard;
+    vec4 t = vFlat > 0.5 ? textureLod(uTex, vec3(vUv, vLayer), 16.0) : texture(uTex, vec3(vUv, vLayer), -0.5);
     if (t.a < 0.1 && vFlat < 0.5) discard;  // clean leaf cutout holes
     vec3 rgb = t.rgb;
-    vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;
+    vec3 light = texture(uLightmap, vLight * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;
     float d = max(0.0, vDist - u.uFogRange.x);
     float span = max(1.0, u.uFogRange.y - u.uFogRange.x);
     float fogNorm = clamp(d / span, 0.0, 1.0);
@@ -53,17 +52,23 @@ void main() {
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
     vec3 viewDir = normalize(-vPos);
     if (dot(n, viewDir) < 0.0) n = -n;
-    // Match the chunk pass: face shade is already baked into vColor and the
-    // lightmap supplies the time-of-day lighting.  A second fixed sun caused
-    // dark, moving LOD bands at the real/LOD boundary.
-    vec3 col = vFlat > 0.5 ? rgb : rgb * vColor;
+    vec3 col = rgb * vColor;
     if (vFlat > 0.5) {
         float fresnel = pow(clamp(vDist / max(100.0, u.uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
         fresnel = mix(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = mix(col, u.uFogColor, fresnel);
     }
     vec3 lit = col * light;
-    // Keep water lighting continuous across the real/LOD boundary. A
-    // chunk-quantized darkening term here creates rectangular ocean bands.
+    if (underChunks) lit = vec3(0.065);
+    else if (vFlat > 0.5) {
+        float seaMix = 1.0;
+        if (!atTheEdge && u.uHoleRadius2 >= 0.0) {
+            float radius = sqrt(max(u.uHoleRadius2, 0.0));
+            seaMix = clamp((length(chunk + vec2(0.5)) - radius) / 1.5, 0.0, 1.0);
+        } else if (atTheEdge) {
+            seaMix = 0.5;
+        }
+        lit = mix(vec3(0.065), lit, seaMix);
+    }
     frag = vec4(mix(lit, u.uFogColor, fog), u.uTileFade);
 }

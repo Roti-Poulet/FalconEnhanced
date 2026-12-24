@@ -440,8 +440,9 @@ struct VSOut {
     float2 vXZ : TEXCOORD5;
     float3 vPos : TEXCOORD6;
     float vFace : TEXCOORD7;
+    float2 vLight : TEXCOORD8;
 };
-VSOut main(float4 aPos : TEXCOORD0, float4 aColor : TEXCOORD1) {
+VSOut main(float4 aPos : TEXCOORD0, float4 aColor : TEXCOORD1, float4 aLight : TEXCOORD2) {
     VSOut o;
     float3 block = float3(aPos.x * uCell, aPos.y, aPos.z * uCell);
     float3 p = block + uOffset;
@@ -466,10 +467,10 @@ VSOut main(float4 aPos : TEXCOORD0, float4 aColor : TEXCOORD1) {
     float4 clip = mul(uViewProj, float4(p + grown, 1.0));
     clip.z = (clip.z + clip.w) * 0.5;
     o.pos = clip;
-    float ao = 0.56 + 0.14666667 * aoBits;
-    float wallAo = (face > 0.5 && (corner == 0.0 || corner == 3.0)) ? 0.9 : 1.0;
-    o.vColor = aColor.rgb * ao * wallAo;
+    float ao = 0.4 + 0.2 * aoBits;
+    o.vColor = aColor.rgb * ao;
     o.vFace = face;
+    o.vLight = aLight.xy;
     o.vDist = dist;
     o.vUv = face < 0.5 ? block.xz : (face < 2.5 ? float2(block.x, -block.y) : float2(block.z, -block.y));
     o.vLayer = aPos.w;
@@ -491,7 +492,7 @@ sampler2D uTex : register(s0);
 sampler2D uLightmap : register(s1);
 @ARRAY_HELPER@
 float4 main(float3 vColor : TEXCOORD0, float vDist : TEXCOORD1, float2 vUv : TEXCOORD2, float vLayer : TEXCOORD3, float vFlat : TEXCOORD4,
-            float2 vXZ : TEXCOORD5, float3 vPos : TEXCOORD6, float vFace : TEXCOORD7) : COLOR {
+            float2 vXZ : TEXCOORD5, float3 vPos : TEXCOORD6, float vFace : TEXCOORD7, float2 vLight : TEXCOORD8) : COLOR {
     float2 inChunk = (vXZ - uHoleOrigin) * (1.0 / 16.0);
     float2 chunk = floor(inChunk);
     bool underChunks = dot(chunk, chunk) <= uHoleRadius2;
@@ -515,7 +516,7 @@ float4 main(float3 vColor : TEXCOORD0, float vDist : TEXCOORD1, float2 vUv : TEX
     float4 t = vFlat > 0.5 ? d3d9ArraySample(uTex, vUv, vLayer, 16.0) : d3d9ArraySample(uTex, vUv, vLayer, lodBase - 0.5);
     if (t.a < 0.1 && vFlat < 0.5) discard;
     float3 rgb = t.rgb;
-    float3 light = tex2D(uLightmap, float2(1.0, 0.0) * (15.0 / 16.0) + float2(0.5 / 16.0, 0.5 / 16.0)).rgb;
+    float3 light = tex2D(uLightmap, vLight * (15.0 / 16.0) + float2(0.5 / 16.0, 0.5 / 16.0)).rgb;
     float d = max(0.0, vDist - uFogRange.x);
     float span = max(1.0, uFogRange.y - uFogRange.x);
     float fogNorm = clamp(d / span, 0.0, 1.0);
@@ -526,20 +527,11 @@ float4 main(float3 vColor : TEXCOORD0, float vDist : TEXCOORD1, float2 vUv : TEX
     float3 n = normalize(cross(ddx(vPos), ddy(vPos)));
     float3 viewDir = normalize(-vPos);
     if (dot(n, viewDir) < 0.0) n = -n;
-    float3 faceN = vFace < 0.5 ? float3(0.0, 1.0, 0.0) : (vFace < 1.5 ? float3(0.0, 0.0, -1.0) : (vFace < 2.5 ? float3(0.0, 0.0, 1.0) : (vFace < 3.5 ? float3(-1.0, 0.0, 0.0) : float3(1.0, 0.0, 0.0))));
-    float3 sunDir = normalize(float3(0.42, 0.82, 0.38));
-    float sun = clamp(dot(faceN, sunDir), 0.0, 1.0);
-    float relief = 0.78 + 0.22 * sun;
-    relief *= 0.96 + 0.04 * clamp(dot(n, sunDir), 0.0, 1.0);
-    float3 col = rgb * vColor * relief;
-    float3 halfDir = normalize(sunDir + viewDir);
+    float3 col = rgb * vColor;
     if (vFlat > 0.5) {
         float fresnel = pow(clamp(vDist / max(100.0, uFogRange.y), 0.0, 1.0), 3.0) * 0.35;
         fresnel = lerp(fresnel, pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35, 0.5);
         col = lerp(col, uFogColor, fresnel);
-        col += float3(0.12, 0.12, 0.12) * pow(max(dot(n, halfDir), 0.0), 48.0);
-    } else {
-        col += float3(0.035, 0.035, 0.035) * pow(max(dot(n, halfDir), 0.0), 32.0);
     }
     float3 lit = col * light;
     if (underChunks) lit = float3(0.065, 0.065, 0.065);
@@ -672,7 +664,7 @@ constexpr ShaderPair kPairs[] = {
     {"entity", {true, kEntityVertex}, {false, kEntityFragment}, kEntityUniforms, uniformCount(kEntityUniforms), "012", false, -1},
     {"arm", {true, kArmVertex}, {false, kArmFragment}, kArmUniforms, uniformCount(kArmUniforms), "012", false, -1},
     {"world", {true, kWorldVertex}, {false, kWorldFragmentHead}, kWorldUniforms, uniformCount(kWorldUniforms), "0123", false, 14},
-    {"lod", {true, kLodVertex}, {false, kLodFragmentHead}, kLodUniforms, uniformCount(kLodUniforms), "01", false, 11},
+    {"lod", {true, kLodVertex}, {false, kLodFragmentHead}, kLodUniforms, uniformCount(kLodUniforms), "012", false, 11},
     {"sprite", {true, kSpriteVertex}, {false, kSpriteFragmentHead}, kSpriteUniforms, uniformCount(kSpriteUniforms), "0123", false, 7},
 };
 

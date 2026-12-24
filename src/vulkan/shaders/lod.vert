@@ -2,7 +2,8 @@
 // The Vulkan twin of kVertexShader in src/render/lod_renderer.cpp (the levels of detail beyond the loaded chunks). Every uniform of the program is in the block; the fragment shader
 // declares the same.
 layout(location = 0) in vec4 aPos;     // x and z in cells, y in blocks, inside the tile; w: the layer of the picture
-layout(location = 1) in vec4 aColor;   // rgb: the tint with the shade of the face in it; a: the face (0 top, 1 north, 2 south, 3 west, 4 east) and, from bit 3, the corner of its quad
+layout(location = 1) in vec4 aColor;   // rgb: the tint with the shade of the face in it; a: the face (0 top, 1 north, 2 south, 3 west, 4 east), corner, flat bit and AO
+layout(location = 2) in vec4 aLight;   // sky light, block light (0..1: level / 15)
 layout(std140, set = 0, binding = 0) uniform Block {
     mat4 uViewProj;
     vec3 uOffset;
@@ -22,6 +23,7 @@ layout(location = 4) flat out float vFlat;
 layout(location = 5) out vec2 vXZ;
 layout(location = 6) out vec3 vPos;
 layout(location = 7) flat out float vFace;
+layout(location = 8) out vec2 vLight;
 void main() {
     vec3 block = vec3(aPos.x * u.uCell, aPos.y, aPos.z * u.uCell);
     vec3 p = block + u.uOffset;
@@ -42,10 +44,9 @@ void main() {
     gl_Position = u.uViewProj * vec4(p + grown, 1.0);
     gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;
     int aoBits = (bits >> 6) & 3;
-    // Aggregate LOD voxels are much larger than a block.  A full block-level
-    // AO floor makes their wall bases read as black bands beside real chunks.
-    float ao = 0.72 + 0.09333333 * float(aoBits);
+    float ao = 0.4 + 0.2 * float(aoBits);
     vColor = aColor.rgb * ao;
+    vLight = aLight.xy;
     vFace = float(face);
     vDist = dist;
     vPos = p;

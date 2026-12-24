@@ -62,6 +62,10 @@ struct LodColumn {
     LodGround ground = LodGround::Grass;
     bool bareSnow = false;    // snow over rock (a mountain top) rather than over earth (a cold plain)
     std::uint8_t shade = 255; // how the cell sits in the light: the top of a cliff the trees shade, a pit between two hills (the chunks' smooth lighting, 255 = open sky)
+    // The real chunk light at the top of the column (0..15): the light map is sampled per vertex with these, exactly as the
+    // chunks' shader does. Predicted columns have open sky (15) and no block light.
+    std::uint8_t sky = 15;
+    std::uint8_t block = 0;
     std::uint8_t canopy = 0;  // how many blocks of leaves stand on the ground in this column (height - canopy is the ground)
     std::uint8_t canopyCover = 0;  // 0..255: how much of a coarse cell's ground the canopy covers (surface stays in floor/height)
     std::int16_t canopyLow = 0;  // lowest leaf block of the crown above the ground (3D canopy: air below it, trunk only at the trunk column)
