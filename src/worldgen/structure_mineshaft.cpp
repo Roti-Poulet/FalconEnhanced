@@ -220,7 +220,9 @@ void generateAndAddPiece(const MineshaftPiece& reference, Builder& builder, Java
     if (!createRandomShaftPiece(builder, random, x, y, z, direction, genDepth + 1, child)) return;  // (the child's own depth)
     builder.pieces.push_back(child);
     const std::size_t index = builder.pieces.size() - 1;
-    addChildren(builder.pieces[index], reference, index, builder, random);
+    // A copy: the children are pushed into the same vector, which moves it, and a reference into it would dangle.
+    const MineshaftPiece piece = builder.pieces[index];
+    addChildren(piece, reference, index, builder, random);
 }
 
 // MineShaftCorridor.addChildren
@@ -409,7 +411,8 @@ std::shared_ptr<const MineshaftLayout> mineshaftLayout(const MineshaftStart& sta
     roomBox.y1 = 54 + random.nextInt(6);
     roomBox.z1 = roomBox.z0 + 7 + random.nextInt(6);
     builder.pieces.push_back(withBox(MineshaftPiece::Kind::Room, 0, roomBox));
-    addChildren(builder.pieces.front(), builder.pieces.front(), 0, builder, random);  // (the room is the reference every child is ranged against)
+    const MineshaftPiece room = builder.pieces.front();  // (a copy, for the same reason: the room is the reference every child is ranged against)
+    addChildren(room, room, 0, builder, random);
     const Box all = builder.boundingBox();
     if (start.type == MineshaftType::Mesa) {
         // A badlands shaft is put on the plateau the middle of the layout stands over: the ground under that column
