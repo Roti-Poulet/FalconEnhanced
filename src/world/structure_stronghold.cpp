@@ -23,8 +23,6 @@
 
 #include "features_internal.hpp"  // features::DecorationRandom: WorldgenRandom over Xoroshiro, the decoration stream
 
-#include <chrono>
-
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -166,31 +164,42 @@ void Structures::decorateStrongholds(Chunk& chunk, int chunkX, int chunkZ) const
 }
 
 // LocateStructure / EyeOfEnder: the game keeps the strongholds' resolved ring positions in a map filled when the world
-// opens; here each place's 112-block biome search is done on the first lookup and kept, so the eye of ender points at
-// the spot the stronghold is actually built in and a second throw costs nothing.
+// opens; here a ring place's 112-block biome search is done on the first lookup that could need it and kept. The
+// candidates are tried nearest first and the walk stops once even a place moved by the full search radius (seven
+// chunks each way) cannot beat the best one found, so the first throw resolves only a handful of the 128 places.
 bool Structures::nearestStronghold(int blockX, int blockZ, int* outX, int* outZ) const {
     if (strongholdPlaces_.empty()) return false;
-
-    // The first Eye of Ender used to resolve all ring places synchronously here.
-    // That is hundreds of thousands of biome lookups on the client thread.  Take
-    // the completed background result when available; until then, point at the
-    // cheap ring candidates and correct to the exact biome-resolved positions on
-    // the next tick.  This keeps the throw responsive without changing the final
-    // destination.
-    if (resolvedStrongholds_.empty() && strongholdResolve_.valid() &&
-        strongholdResolve_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        std::lock_guard<std::mutex> lock(strongholdsMutex_);
-        if (resolvedStrongholds_.empty()) resolvedStrongholds_ = strongholdResolve_.get();
-    }
-
     std::lock_guard<std::mutex> lock(strongholdsMutex_);
+    std::vector<std::size_t> order;
+    order.reserve(strongholdPlaces_.size());
+    for (std::size_t i = 0; i < strongholdPlaces_.size(); ++i) order.push_back(i);
+    const auto candidateDistance = [&](std::size_t i) {
+        const auto& chunk = strongholdPlaces_[i].candidate.chunk;
+        const long long dx = static_cast<long long>(chunk[0]) * 16 + 8 - blockX;
+        const long long dz = static_cast<long long>(chunk[1]) * 16 + 8 - blockZ;
+        return dx * dx + dz * dz;
+    };
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return candidateDistance(a) < candidateDistance(b); });
+    static constexpr long long kRingSearchBlocks = 7 * 16;
     bool found = false;
     long long best = 0;
     int bestX = 0, bestZ = 0;
-    for (std::size_t i = 0; i < strongholdPlaces_.size(); ++i) {
-        const auto chunk = resolvedStrongholds_.empty() ? strongholdPlaces_[i].candidate.chunk : resolvedStrongholds_[i];
-        const long long x = static_cast<long long>(chunk[0]) * 16 + 8;
-        const long long z = static_cast<long long>(chunk[1]) * 16 + 8;
+    for (const std::size_t i : order) {
+        StrongholdPlace& place = strongholdPlaces_[i];
+        const long long cx = static_cast<long long>(place.candidate.chunk[0]) * 16 + 8 - blockX;
+        const long long cz = static_cast<long long>(place.candidate.chunk[1]) * 16 + 8 - blockZ;
+        if (found) {
+            // The biome search moves a ring place up to 112 blocks in each axis.
+            const long long lx = std::max(0LL, std::llabs(cx) - kRingSearchBlocks);
+            const long long lz = std::max(0LL, std::llabs(cz) - kRingSearchBlocks);
+            if (lx * lx + lz * lz > best) break;
+        }
+        if (!place.resolved) {
+            place.chunk = worldgen::ringPosition(generator_, place.candidate, rings_.preferred);
+            place.resolved = true;
+        }
+        const long long x = static_cast<long long>(place.chunk[0]) * 16 + 8;
+        const long long z = static_cast<long long>(place.chunk[1]) * 16 + 8;
         const long long dx = x - blockX, dz = z - blockZ;
         const long long distance = dx * dx + dz * dz;
         if (!found || distance < best) {

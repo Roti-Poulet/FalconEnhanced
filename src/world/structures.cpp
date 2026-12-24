@@ -477,17 +477,6 @@ void Structures::placeStrongholds() {
     placement.spread = rings_.spread;
     strongholdPlaces_.clear();
     for (const worldgen::RingCandidate& candidate : worldgen::ringCandidates(placement, seed_)) strongholdPlaces_.push_back({candidate, false, {}});
-    resolvedStrongholds_.clear();
-    if (!strongholdPlaces_.empty()) {
-        strongholdResolve_ = std::async(std::launch::async, [this] {
-            std::vector<std::array<int, 2>> resolved;
-            resolved.reserve(strongholdPlaces_.size());
-            for (const StrongholdPlace& place : strongholdPlaces_) {
-                resolved.push_back(worldgen::ringPosition(generator_, place.candidate, rings_.preferred));
-            }
-            return resolved;
-        });
-    }
 }
 
 void Structures::roofEdge(Placer& at, int x0, int z0, int x1, int z1, int y, const char* stairName, Block fill) const {
