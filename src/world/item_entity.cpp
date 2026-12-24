@@ -29,9 +29,23 @@ ItemEntity& ItemEntities::spawn(ItemStack stack, double x, double y, double z, d
 }
 
 // ItemEntity.tick.
+namespace {
+constexpr double kMergeCell = 4.0;
+constexpr std::size_t kMergeGridMin = 48;  // (below this the plain scan is as fast)
+std::int64_t mergeCellKey(int cx, int cz) { return (static_cast<std::int64_t>(cx) << 32) ^ static_cast<std::int64_t>(static_cast<std::uint32_t>(cz)); }
+int mergeCellOf(double v) { return static_cast<int>(std::floor(v / kMergeCell)); }
+}  // namespace
+
 void ItemEntities::tick(const Level& level, const std::function<bool(int chunkX, int chunkZ)>& isChunkRendered) {
     ++tickCount_;
     const BlockRegistry& registry = blockRegistry();
+    mergeGridOn_ = items_.size() >= kMergeGridMin;
+    if (mergeGridOn_) {
+        mergeGrid_.clear();
+        for (std::size_t i = 0; i < items_.size(); ++i) {
+            if (!items_[i].stack.isEmpty()) mergeGrid_[mergeCellKey(mergeCellOf(items_[i].x), mergeCellOf(items_[i].z))].push_back(static_cast<int>(i));
+        }
+    }
     for (ItemEntity& e : items_) {
         if (e.stack.isEmpty()) continue;
         if (isChunkRendered && !isChunkRendered(chunkOf(blockFloor(e.x)), chunkOf(blockFloor(e.z)))) {
@@ -94,6 +108,7 @@ void ItemEntities::tick(const Level& level, const std::function<bool(int chunkX,
         ++e.age;
         if (e.age >= ItemEntity::kLifetimeTicks || e.y < static_cast<double>(kMinY) - 64.0) e.stack = ItemStack();
     }
+    mergeGridOn_ = false;
     items_.erase(std::remove_if(items_.begin(), items_.end(), [](const ItemEntity& e) { return e.stack.isEmpty(); }), items_.end());
 }
 
@@ -102,7 +117,21 @@ void ItemEntities::tick(const Level& level, const std::function<bool(int chunkX,
 void ItemEntities::mergeWithNeighbours(ItemEntity& item) {
     if (item.pickupDelay == ItemEntity::kNeverPickUp || item.age >= ItemEntity::kLifetimeTicks || item.stack.count >= item.stack.maxStackSize()) return;
     const Aabb near{item.x - 0.125 - 0.5, item.y, item.z - 0.125 - 0.5, item.x + 0.125 + 0.5, item.y + 0.25, item.z + 0.125 + 0.5};
-    for (ItemEntity& other : items_) {
+    // The candidates, in the order of the list (which neighbour is taken first is part of the result). The grid was made at the start of the tick: an item that
+    // has moved since is at most a block or two from its cell, well inside the next cell over.
+    std::vector<int> candidates;
+    if (mergeGridOn_) {
+        const int cx = mergeCellOf(item.x), cz = mergeCellOf(item.z);
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (const auto cell = mergeGrid_.find(mergeCellKey(cx + dx, cz + dz)); cell != mergeGrid_.end()) candidates.insert(candidates.end(), cell->second.begin(), cell->second.end());
+            }
+        }
+        std::sort(candidates.begin(), candidates.end());
+    }
+    const std::size_t count = mergeGridOn_ ? candidates.size() : items_.size();
+    for (std::size_t n = 0; n < count; ++n) {
+        ItemEntity& other = items_[mergeGridOn_ ? static_cast<std::size_t>(candidates[n]) : n];
         if (&other == &item || other.stack.isEmpty() || !other.box().intersects(near)) continue;
         if (other.pickupDelay == ItemEntity::kNeverPickUp || other.age >= ItemEntity::kLifetimeTicks) continue;
         if (!isSameItemSameComponents(item.stack, other.stack)) continue;

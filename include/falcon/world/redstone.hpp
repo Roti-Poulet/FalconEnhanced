@@ -93,6 +93,9 @@ public:
         // How many things hold the block's inventory open (ChestBlockEntity.getOpenCount): TrappedChestBlock.ownSignal is that count, capped at
         // fifteen, so a trapped chest gives a signal while its window is open -- and a strong one to the block under it. Null: nothing is open.
         std::function<int(int, int, int)> containerOpeners;
+        // Many block changes at once: between the two, the world only records the sections it touched and remeshes and relights them once, at the end
+        // (a wire that changes sixty times in one propagation used to remesh its section sixty times). Counted, so they may nest. May be null.
+        std::function<void()> beginBatch, endBatch;
     };
 
     Redstone(const Level& level, Host host, std::uint32_t seed, std::shared_ptr<const BlockBehaviours> behaviours = nullptr);
@@ -100,7 +103,9 @@ public:
     // One game tick: the delayed parts (torches, repeaters, buttons, lamps ...) and the pressure plates.
     void tick();
     // A block was put at (x, y, z) or changed: whatever redstone is near is looked at again, at once.
-    void blockChanged(int x, int y, int z);
+    // `previous` is the block that stood there before, when the caller knows it: a lamp that only lit up or a door that only opened cannot change the
+    // power any dust reads, so the wire networks already worked out in this pass are then left as they are.
+    void blockChanged(int x, int y, int z, const Block* previous = nullptr);
     // A right click on the block: a lever, button, door, trapdoor or fence gate does its thing. True if it did.
     bool use(int x, int y, int z);
     // TargetBlock.onProjectileHit: a projectile struck the block at a point of the given face (a face of the six directions), an arrow or something else: the
@@ -206,6 +211,17 @@ private:
     [[nodiscard]] int sensorRadius(Block b) const { return kindOf(b) == kCalibratedSculkSensor ? 16 : 8; }        // (VibrationUser.getListenerRadius)
     [[nodiscard]] int sensorActiveTicks(Block b) const { return kindOf(b) == kCalibratedSculkSensor ? 10 : 30; }  // (SculkSensorBlock.getActiveTicks)
 
+    // The dust network that the wire at (x, y, z) belongs to, worked out in one go instead of one wire at a time: every wire gets
+    // max(what the blocks round it give, the strongest dust it reads - 1), the fixed point the one-wire-at-a-time evaluation only creeps towards (a line
+    // that loses its source used to lose one level per round, each round touching every wire: quadratic in the length of the line, with a remesh and
+    // forty-odd queued blocks for each change). Every wire whose block changes is written once. False: not done (the wire has no floor, or the network is
+    // far too large), and the caller works the single wire out the old way.
+    bool solveWireNetwork(int x, int y, int z);
+    // The wires near a change are not "worked out" any more (see wireSettled_).
+    void invalidateWires(int x, int y, int z);
+    // Blocks that only take power and give none: a change in one of them (and nothing else) leaves every wire's input as it was.
+    [[nodiscard]] static bool passiveKind(Kind k);
+
     void evaluate(int x, int y, int z);
     void schedule(int x, int y, int z, int delay);
     void runScheduled(int x, int y, int z);
@@ -239,6 +255,11 @@ private:
     std::set<std::array<int, 3>> queued_;
     // (how many blocks may wait to be looked at at once: far more than any build, so that a loop cannot starve the frame)
     static constexpr std::size_t kMaxQueued = 1u << 16;
+    // The wires whose network was solved in the pass that is running (solveWireNetwork): they are not looked at again until a block near them
+    // changes. Empty outside process(), so nothing stale can survive a pass.
+    std::set<std::array<int, 3>> wireSettled_;
+    bool applyingWire_ = false;               // a solved wire is being written: the change it makes to itself does not unsettle the network it belongs to
+    std::array<int, 3> applyingAt_ = {0, 0, 0};
     std::set<std::array<int, 3>> plates_;  // pressure plates seen, checked every tick
     std::set<std::array<int, 3>> detectors_;  // daylight detectors seen, checked twenty ticks at a time
     // ComparatorBlockEntity.getOutputSignal: what a comparator is emitting now, which only changes on its own two-tick tick --

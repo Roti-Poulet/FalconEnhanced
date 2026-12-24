@@ -1,5 +1,7 @@
 #include "falcon/render/hand_renderer.hpp"
 
+#include "falcon/render/async_cull.hpp"
+
 #include "falcon/render/world_renderer.hpp"
 #include "falcon/util/log.hpp"
 #include "falcon/world/enchantments.hpp"
@@ -940,9 +942,16 @@ void HandRenderer::renderGroundItems(WorldRenderer& world, const Matrix4f& viewP
     gl::CullFace(gl::BACK);
     gl::FrontFace(gl::CCW);
     gl::Disable(gl::BLEND);
+    // Frustum culling: an item outside the view is neither lit nor drawn (its simulation is not touched: ItemEntities::tick runs as before).
+    // The planes come from the same camera-relative view-projection the items are drawn with, pushed out half a block, and the test is a
+    // sphere of 1.5 blocks round the item's middle: the bob, the spin, a stack's scattered copies and the largest ground model (a trident)
+    // all stay inside it, so nothing that can be seen is dropped. FALCON_NO_ITEM_CULL=1 turns it off, to compare the picture.
+    static const bool cullEnabled = std::getenv("FALCON_NO_ITEM_CULL") == nullptr;
+    const Frustum frustum = pushedOutFrustum(extractFrustum(viewProj), 0.5f);
     const auto draw = [&](const ItemEntity& e, const std::array<double, 3>& pos, double age) {
         const double px = pos[0] - cam[0], py = pos[1] - cam[1], pz = pos[2] - cam[2];
         if (px * px + py * py + pz * pz > 64.0 * 64.0) return;
+        if (cullEnabled && !frustumContainsSphere(frustum, static_cast<float>(px), static_cast<float>(py + 0.25), static_cast<float>(pz), 1.5f)) return;
         const DisplayModel& model = modelFor(e.stack, "ground", ItemIcons::stackProperties(e.stack));
         if (model.empty) return;
         const double bob = e.noBob ? 0.0 : std::sin(age / 10.0 + e.bobOffset) * 0.1 + 0.1;
