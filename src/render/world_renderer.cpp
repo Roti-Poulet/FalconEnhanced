@@ -1438,6 +1438,15 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     std::size_t handled = 0;
     for (; handled < done.size() && !overBudget(handled); ++handled) {
         ChunkResult& r = done[handled];
+        if (r.chunk == nullptr && r.summary != nullptr && lod_ != nullptr) {
+            // A structure-only summary (the LOD building overlay): it decorates a blank chunk, so it must never be
+            // put into the level as a real chunk. Hand its summary to the LOD store directly (and leave any real
+            // chunk request for the same place alone).
+            resolveLodLayers(*r.summary, models_);
+            lodStore_.write(r.pos, r.summary);
+            lod_->submitRealChunk(r.pos, std::shared_ptr<const worldgen::LodChunkSummary>(std::move(r.summary)));
+            continue;
+        }
         chunkRequested_.erase(r.pos);
         if (r.chunk == nullptr) {
             if (lodFill_.erase(r.pos) > 0) ++fillDone;  // (a fill chunk the worker dropped counts as done)
@@ -1762,8 +1771,6 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
                 if (lod_->hasRealChunk(pos)) { lodStructureAsked_.insert(pos); continue; }
             }
             lodStructureAsked_.insert(pos);
-            lodFill_.insert(pos);
-            chunkRequested_.insert(pos);
             ++generating_;
             ++askedStructures;
             const Structures* structures = structures_;
@@ -1785,7 +1792,6 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
                         for (const worldgen::LodRealColumn& column : summary->columns) columns += column.topBlock != 0 ? 1 : 0;
                         falcon::log::line("lod structure chunk %d %d: %d columns\n", pos.x, pos.z, columns);
                     }
-                    result.chunk = std::make_shared<Chunk>();
                     result.summary = std::move(summary);
                 }
                 {
