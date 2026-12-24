@@ -375,6 +375,8 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 physics_ = std::make_unique<BlockPhysics>(renderer_.level(), behaviours_, itemEntities_, std::move(host), static_cast<std::uint32_t>(rng_()));
                 Redstone::Host redstone;
                 redstone.setBlock = [this](int x, int y, int z, Block b) { return setBlock(x, y, z, b); };
+                redstone.beginBatch = [this] { renderer_.beginBatch(); };  // (one remesh per section for a whole propagation, not one per wire that changes)
+                redstone.endBatch = [this] { renderer_.endBatch(); };
                 redstone.sound = [this](const std::string& event, float volume, float pitch, double x, double y, double z) {
                     const std::array<double, 3> at = {x, y, z};
                     playWorldSound(event, SoundSource::Blocks, volume, pitch, &at);
@@ -967,7 +969,7 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
         if (isBlockNamed(block, "fire")) tryLightPortal(x, y, z);
         else if (isBlockNamed(old, "obsidian") || isBlockNamed(old, "nether_portal")) checkPortalsAround(x, y, z);
     }
-    if (redstone_) redstone_->blockChanged(x, y, z);  // power runs through what is near
+    if (redstone_) redstone_->blockChanged(x, y, z, &old);  // power runs through what is near
     if (support_ || physics_) {
         // The game's neighbour updates (updateShape): every block next to a change checks that it can still stand, and a plant that
         // cannot (its soil gone, the other half of a tall plant gone) disappears, which tells ITS neighbours in turn.

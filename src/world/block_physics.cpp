@@ -32,6 +32,18 @@ BlockPhysics::BlockPhysics(const Level& level, std::shared_ptr<const BlockBehavi
 // Ticking
 
 void BlockPhysics::tick() {
+    // Everything this tick changes (every bang of a chain of TNT, the blocks that fall and land) is remeshed once at the end of it, not once per explosion.
+    struct BatchScope {
+        const Host& host;
+        explicit BatchScope(const Host& h) : host(h) {
+            if (host.beginBatch) host.beginBatch();
+        }
+        ~BatchScope() {
+            if (host.endBatch) host.endBatch();
+        }
+        BatchScope(const BatchScope&) = delete;
+        BatchScope& operator=(const BatchScope&) = delete;
+    } batch(host_);
     ++time_;
     while (!due_.empty() && due_.begin()->first <= time_) {
         const std::array<int, 3> pos = due_.begin()->second;

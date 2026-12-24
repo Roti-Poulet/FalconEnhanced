@@ -1281,8 +1281,13 @@ void WorldRenderer::dropSections(ChunkPos pos) {
 
 void WorldRenderer::uploadMesh(MeshResult&& result) {
     const ChunkPos pos{result.key.x, result.key.z};
-    if (level_.chunk(pos) == nullptr || result.stamp != stampOf(pos) || !meshRequested_.contains(result.key)) return;  // stale
-    if (const auto g = meshGen_.find(result.key); g != meshGen_.end() && g->second != result.gen) return;           // a newer request is on its way
+    if (level_.chunk(pos) == nullptr || !meshRequested_.contains(result.key)) return;
+    if (result.stamp != stampOf(pos)) {  // stale
+        retryEditRemesh(result.key, result.gen);  // (a section that an edit batch gave to a worker is asked for again, not left as it was)
+        return;
+    }
+    if (const auto g = meshGen_.find(result.key); g != meshGen_.end() && g->second != result.gen) return;  // a newer request is on its way
+    editRemesh_.erase(result.key);
     meshPending_.erase(result.key);  // the latest request for this section is back (even if it has nothing to draw)
 
     auto existing = sections_.find(result.key);

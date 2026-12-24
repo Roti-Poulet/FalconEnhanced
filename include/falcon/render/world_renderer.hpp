@@ -452,6 +452,10 @@ private:
     void uploadMesh(MeshResult&& result);
     void dropSections(ChunkPos pos);
     void meshNow(const SectionKey& key);
+    // The same section, made by a worker thread (for the end of a big batch). The old mesh is drawn until the new one is back; if an edit in the same chunk
+    // makes that mesh stale (the stamp is per chunk), retryEditRemesh asks again, and after a few tries makes it here and now, so no section is left old.
+    void meshLater(const SectionKey& key);
+    void retryEditRemesh(const SectionKey& key, std::uint32_t gen);
     [[nodiscard]] std::uint32_t stampOf(ChunkPos pos) const;
     void destroySection(GpuSection& section);
     void measureGpu(bool begin);
@@ -620,6 +624,7 @@ private:
     std::unordered_map<ChunkPos, std::uint32_t, ChunkPosHash> lightStamps_;     // latest light request of each chunk
     std::unordered_map<ChunkPos, std::uint32_t, ChunkPosHash> editStamps_;
     int batchDepth_ = 0;
+    std::unordered_map<SectionKey, int, SectionKeyHash> editRemesh_;  // sections whose remesh after a batch is with a worker, and how many times it came back stale
     bool remote_ = false;
     std::mutex remoteMutex_;
     std::vector<std::pair<ChunkPos, std::shared_ptr<Chunk>>> remoteChunks_;
