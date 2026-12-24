@@ -668,6 +668,258 @@ constexpr ShaderPair kPairs[] = {
     {"sprite", {true, kSpriteVertex}, {false, kSpriteFragmentHead}, kSpriteUniforms, uniformCount(kSpriteUniforms), "0123", false, 7},
 };
 
+// ---- shader model 2.0 ----
+// ps_2_0 has 64 arithmetic and 32 texture instructions, no dynamic branches, no screen derivatives and no tex2Dlod. These stand in for the sources above where
+// those do not fit; the uniforms keep their registers. What is lost: the stars and the sunrise glow's exact shape, the mip level per pixel (it comes from the
+// distance), the specular highlights and the antialiased edge of the far terrain.
+
+constexpr char kBlurFragment2[] = R"HLSL(float2 uInSize : register(c0);
+float2 uBlurDir : register(c1);
+float uRadius : register(c2);
+sampler2D uInput : register(s0);
+float4 main(float2 texCoord : TEXCOORD0) : COLOR {
+    float2 sampleStep = uBlurDir / uInSize;
+    float spacing = uRadius * (2.0 / 7.0);
+    float4 blurred = float4(0.0, 0.0, 0.0, 0.0);
+    [unroll] for (int i = 0; i < 8; ++i) {
+        blurred += tex2D(uInput, texCoord + sampleStep * (spacing * i - uRadius));
+    }
+    return blurred * 0.125;
+}
+)HLSL";
+
+constexpr char kSkyFragment2[] = R"HLSL(float3 uForward : register(c0);
+float3 uRight : register(c1);
+float3 uUp : register(c2);
+float2 uTan : register(c3);
+float3 uHorizon : register(c4);
+float3 uZenith : register(c5);
+float3 uSunDir : register(c6);
+float4 uGlow : register(c9);
+float uMoon : register(c10);
+sampler2D uCelestial : register(s0);
+float4 main(float2 vNdc : TEXCOORD0) : COLOR {
+    float3 d = normalize(uForward + uRight * (vNdc.x * uTan.x) + uUp * (vNdc.y * uTan.y));
+    float3 color = lerp(uHorizon, uZenith, sqrt(saturate(d.y)));
+    float near = saturate(dot(d.xz, uSunDir.xz));
+    near *= near;
+    near *= near;
+    color = lerp(color, uGlow.rgb, uGlow.a * near * saturate(1.0 - 3.0 * abs(d.y)));
+    // The sun or the moon, whichever this half of the sky holds: the same square seen along uSunDir or against it.
+    float toSun = dot(d, uSunDir);
+    float side = toSun >= 0.0 ? 1.0 : -1.0;
+    float2 q = float2(d.z, d.y * uSunDir.x - d.x * uSunDir.y) / max(abs(toSun), 0.5);
+    q *= side > 0.0 ? 100.0 / 30.0 : 100.0 / 20.0;
+    float row = side > 0.0 ? 0.0 : 1.0 + uMoon;
+    float4 t = tex2D(uCelestial, float2(0.5 + side * 0.5 * q.x, (q.y * 0.5 + 0.5 + row) / 9.0));
+    float on = (abs(toSun) > 0.93 && max(abs(q.x), abs(q.y)) < 1.0) ? 1.0 : 0.0;
+    color += t.rgb * (t.a * on);
+    return float4(color, 1.0);
+}
+)HLSL";
+
+// The flattened atlas (see kArrayHelper) read at one mip level, chosen by the caller.
+constexpr char kArrayHelper2[] = R"HLSL(float4 g_d3d9Array : register(c@ARRAYREG@);
+float4 d3d9ArraySample(sampler2D s, float2 uv, float layer, float lod) {
+    float T = g_d3d9Array.y;
+    float l = clamp(floor(lod + 0.5), 0.0, g_d3d9Array.w);
+    float cl = floor(layer + 0.5);
+    float cy = floor((cl + 0.5) / g_d3d9Array.x);
+    float cx = cl - cy * g_d3d9Array.x;
+    float size = T * exp2(-l);
+    float smaller = step(0.5, l);
+    float2 origin = float2(cx + cx, cy) * T + smaller * float2(T, T - size - size);
+    return tex2D(s, (origin + floor(frac(uv) * size) + 0.5) * g_d3d9Array.z);
+}
+)HLSL";
+
+constexpr char kWorldVertex2[] = R"HLSL(float4x4 uViewProj : register(c0);
+float3 uOffset : register(c4);
+float2 uFogRange : register(c7);
+float2 uEnvFog : register(c8);
+float3 uHeldOrigin : register(c12);
+struct VSOut {
+    float4 pos : POSITION;
+    float4 vUvLayer : TEXCOORD0;  // u, v, layer, mip level
+    float3 vTint : TEXCOORD1;
+    float3 vLightFog : TEXCOORD2;  // sky light, block light, fog
+    float3 vHeld : TEXCOORD3;      // where the held light's volume is read
+};
+VSOut main(float4 aPos : TEXCOORD0, float2 aUv : TEXCOORD1, float4 aColor : TEXCOORD2, float4 aLight : TEXCOORD3) {
+    VSOut o;
+    float face = floor(aLight.z * 255.0 + 0.5);
+    float3 p = aPos.xyz * (1.0 / 1024.0) + uOffset;
+    float4 clip = mul(uViewProj, float4(p, 1.0));
+    clip.z = (clip.z + clip.w) * 0.5;
+    o.pos = clip;
+    float dist = length(p);
+    // (16 texels a block on a 720 to 1080 line picture: one texel a pixel at about 32 blocks)
+    o.vUvLayer = float4(aUv * (1.0 / 1024.0), aPos.w, log2(max(dist / 32.0, 1.0)));
+    o.vTint = aColor.rgb * aColor.a;
+    float fog = max(saturate((dist - uFogRange.x) * uFogRange.y), saturate((dist - uEnvFog.x) * uEnvFog.y));
+    o.vLightFog = float3(aLight.xy, fog);
+    // East, west, up, down, south, north (face 0 has no direction: no offset).
+    float f = face - 1.0;
+    float side = 1.0 - 2.0 * (f - floor(f * 0.5) * 2.0);
+    float3 n = face < 0.5 ? float3(0.0, 0.0, 0.0) : (f < 1.5 ? float3(side, 0.0, 0.0) : (f < 3.5 ? float3(0.0, side, 0.0) : float3(0.0, 0.0, side)));
+    if (dot(n, p) > 0.0) n = -n;
+    o.vHeld = (p + n * 0.5 - uHeldOrigin) * (1.0 / 32.0);
+    return o;
+}
+)HLSL";
+
+constexpr char kWorldFragment2[] = R"HLSL(float3 uFogColor : register(c6);
+float uAlphaCut : register(c9);
+float uFade : register(c11);
+float uHeldOn : register(c13);
+sampler2D uTex : register(s0);
+sampler3D uHeldLight : register(s1);
+sampler2D uLightmap : register(s2);
+@ARRAY_HELPER@
+float4 main(float4 vUvLayer : TEXCOORD0, float3 vTint : TEXCOORD1, float3 vLightFog : TEXCOORD2, float3 vHeld : TEXCOORD3) : COLOR {
+    float4 c = d3d9ArraySample(uTex, vUvLayer.xy, vUvLayer.z, vUvLayer.w);
+#ifndef NO_ALPHA_TEST
+    clip(c.a - uAlphaCut);
+#endif
+    float blockLight = max(vLightFog.y, tex3D(uHeldLight, vHeld).r * uHeldOn);
+    float3 light = tex2D(uLightmap, float2(vLightFog.x, blockLight) * (15.0 / 16.0) + 0.5 / 16.0).rgb;
+    return float4(lerp(c.rgb * vTint * light, uFogColor, vLightFog.z), c.a * uFade);
+}
+)HLSL";
+
+constexpr char kLodVertex2[] = R"HLSL(float4x4 uViewProj : register(c0);
+float3 uOffset : register(c4);
+float uCell : register(c5);
+float2 uFogRange : register(c7);
+float2 uEnvFog : register(c8);
+float2 uHoleOrigin : register(c9);
+float uHoleRadius2 : register(c10);
+struct VSOut {
+    float4 pos : POSITION;
+    float3 vColor : TEXCOORD0;
+    float4 vUvLayer : TEXCOORD1;  // u, v, layer, mip level
+    float3 vInfo : TEXCOORD2;     // fog, the sea's mirroring, flat (the sea)
+    float3 vChunk : TEXCOORD3;    // the position in chunks from the hole's middle; how fast the sea fades in past the hole
+};
+VSOut main(float4 aPos : TEXCOORD0, float4 aColor : TEXCOORD1) {
+    VSOut o;
+    float3 block = float3(aPos.x * uCell, aPos.y, aPos.z * uCell);
+    float3 p = block + uOffset;
+    float dist = length(p);
+    float bits = floor(aColor.a * 255.0 + 0.5);
+    float face = bits - floor(bits / 8.0) * 8.0;
+    float rest = floor(bits / 8.0);
+    float corner = rest - floor(rest / 4.0) * 4.0;
+    float flatBit = floor(bits / 32.0) - floor(bits / 64.0) * 2.0;
+    float aoBits = floor(bits / 64.0);
+    float grow = min(0.04, 0.005 + 0.00002 * dist);
+    float alongX = corner >= 1.5 ? 1.0 : -1.0;
+    float alongZ = (corner == 1.0 || corner == 2.0) ? 1.0 : -1.0;
+    float down = (corner == 0.0 || corner == 3.0) ? -1.0 : 0.0;
+    float3 grown = float3(0.0, down * grow, alongX * grow);
+    if (face < 0.5) grown = float3(alongX, 0.0, alongZ) * grow;
+    else if (face < 2.5) grown = float3(alongX * grow, down * grow, 0.0);
+    float4 clip = mul(uViewProj, float4(p + grown, 1.0));
+    clip.z = (clip.z + clip.w) * 0.5;
+    o.pos = clip;
+    float ao = 0.56 + 0.14666667 * aoBits;
+    float wallAo = (face > 0.5 && (corner == 0.0 || corner == 3.0)) ? 0.9 : 1.0;
+    float3 faceN = face < 0.5 ? float3(0.0, 1.0, 0.0) : (face < 1.5 ? float3(0.0, 0.0, -1.0) : (face < 2.5 ? float3(0.0, 0.0, 1.0) : (face < 3.5 ? float3(-1.0, 0.0, 0.0) : float3(1.0, 0.0, 0.0))));
+    float sun = saturate(dot(faceN, normalize(float3(0.42, 0.82, 0.38))));
+    o.vColor = aColor.rgb * (ao * wallAo * (0.78 + 0.22 * sun));
+    float2 uv = face < 0.5 ? block.xz : (face < 2.5 ? float2(block.x, -block.y) : float2(block.z, -block.y));
+    // (the sea is its average colour: the smallest mip)
+    o.vUvLayer = float4(uv, aPos.w, flatBit > 0.5 ? 16.0 : log2(max(dist / 32.0, 1.0)));
+    float span = max(1.0, uFogRange.y - uFogRange.x);
+    float farOnly = saturate((saturate((dist - uFogRange.x) / span) - 0.58) / 0.42);
+    float env = saturate((dist - uEnvFog.x) / max(1.0, uEnvFog.y - uEnvFog.x));
+    float mirror = saturate(dist / max(100.0, uFogRange.y));
+    o.vInfo = float3(max(farOnly * farOnly, env), flatBit > 0.5 ? mirror * mirror * mirror * 0.35 : 0.0, flatBit);
+    // (the fade is 1.5 chunks wide: in squared distances that is 3 radii, worked out here to spare the pixel shader the square roots)
+    float fade = uHoleRadius2 >= 0.0 ? 1.0 / (3.0 * max(sqrt(abs(uHoleRadius2)), 1.0)) : 1000.0;
+    o.vChunk = float3((p.xz - uHoleOrigin) * (1.0 / 16.0), fade);
+    return o;
+}
+)HLSL";
+
+constexpr char kLodFragment2[] = R"HLSL(float3 uFogColor : register(c6);
+float uHoleRadius2 : register(c10);
+float uTileFade : register(c12);
+sampler2D uTex : register(s0);
+sampler2D uLightmap : register(s1);
+@ARRAY_HELPER@
+float4 main(float3 vColor : TEXCOORD0, float4 vUvLayer : TEXCOORD1, float3 vInfo : TEXCOORD2, float3 vChunk : TEXCOORD3) : COLOR {
+    float2 chunk = floor(vChunk.xy);
+    float outside = dot(chunk, chunk) - uHoleRadius2;
+    float flatness = vInfo.z - 0.5;
+    float4 t = d3d9ArraySample(uTex, vUvLayer.xy, vUvLayer.z, vUvLayer.w);
+    // Under the drawn chunks only the sea is kept.
+    clip(flatness > 0.0 ? 1.0 : min(outside - 0.001, t.a - 0.1));
+    float3 col = lerp(t.rgb * vColor, uFogColor, vInfo.y);
+    float3 lit = col * tex2D(uLightmap, float2(15.5 / 16.0, 0.5 / 16.0)).rgb;
+    float seaMix = outside <= 0.0 ? 0.0 : saturate((outside + chunk.x + chunk.y + 0.5) * vChunk.z);
+    lit = lerp(float3(0.065, 0.065, 0.065), lit, flatness > 0.0 ? seaMix : 1.0);
+    return float4(lerp(lit, uFogColor, vInfo.x), uTileFade);
+}
+)HLSL";
+
+constexpr char kSpriteVertex2[] = R"HLSL(float4x4 uViewProj : register(c0);
+float2 uFogRange : register(c6);
+struct VSOut {
+    float4 pos : POSITION;
+    float2 vUv : TEXCOORD0;
+    float4 vColor : TEXCOORD1;
+    float4 vInfo : TEXCOORD2;  // fog, layer, from the block pictures, mip level
+};
+VSOut main(float3 aPos : TEXCOORD0, float2 aUv : TEXCOORD1, float4 aColor : TEXCOORD2, float2 aInfo : TEXCOORD3) {
+    VSOut o;
+    float4 p = mul(uViewProj, float4(aPos, 1.0));
+    p.z = (p.z + p.w) * 0.5;
+    o.pos = p;
+    o.vUv = aUv;
+    o.vColor = aColor;
+    float dist = length(aPos);
+    float fog = saturate((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x));
+    o.vInfo = float4(fog, aInfo.x, aInfo.y, log2(max(dist / 32.0, 1.0)));
+    return o;
+}
+)HLSL";
+
+constexpr char kSpriteFragment2[] = R"HLSL(float3 uFogColor : register(c4);
+float uFullbright : register(c5);
+sampler2D uPicture : register(s0);
+sampler2D uPictures : register(s1);
+sampler2D uLightmap : register(s2);
+@ARRAY_HELPER@
+float4 main(float2 vUv : TEXCOORD0, float4 vColor : TEXCOORD1, float4 vInfo : TEXCOORD2) : COLOR {
+    float4 block = d3d9ArraySample(uPictures, vUv, vInfo.y, vInfo.w);
+    float4 picture = tex2D(uPicture, vUv);
+    float4 t = vInfo.z > 0.5 ? block : picture;
+    float2 d = vUv * 2.0 - 1.0;
+    bool soft = vInfo.y < -1.5;
+    float alpha = vColor.a * (soft ? saturate(1.0 - dot(d, d)) : t.a);
+    float3 col = soft ? vColor.rgb : t.rgb * vColor.rgb;
+    clip(alpha - 0.02);
+    float3 light = tex2D(uLightmap, float2(15.5 / 16.0, 0.5 / 16.0)).rgb;
+    col *= max(light, uFullbright);  // (0 or 1)
+    return float4(lerp(col, uFogColor, vInfo.x), alpha);
+}
+)HLSL";
+
+// The stages that have a 2.0 source of their own; every other one is compiled from the 3.0 source.
+struct Sm2Source {
+    const char* pair;
+    const char* vertex;
+    const char* fragment;
+};
+constexpr Sm2Source kSm2Sources[] = {
+    {"blur", nullptr, kBlurFragment2},
+    {"sky", nullptr, kSkyFragment2},
+    {"world", kWorldVertex2, kWorldFragment2},
+    {"lod", kLodVertex2, kLodFragment2},
+    {"sprite", kSpriteVertex2, kSpriteFragment2},
+};
+
 }  // namespace
 
 const ShaderPair* findShaderPair(const std::string& source, bool vertex, std::uint32_t& specMask, std::string& why) {
@@ -699,12 +951,18 @@ const ShaderPair* findShaderPair(const std::string& source, bool vertex, std::ui
     return nullptr;
 }
 
-std::string stageHlsl(const ShaderPair& pair, bool vertex) {
+std::string stageHlsl(const ShaderPair& pair, bool vertex, bool sm2) {
     std::string text = vertex ? pair.vertex.hlsl : pair.fragment.hlsl;
+    if (sm2) {
+        for (const Sm2Source& source : kSm2Sources) {
+            if (std::strcmp(source.pair, pair.name) != 0) continue;
+            if (const char* own = vertex ? source.vertex : source.fragment; own != nullptr) text = own;
+        }
+    }
     const std::string helper = "@ARRAY_HELPER@";
     const std::size_t at = text.find(helper);
     if (at != std::string::npos) {
-        std::string expanded = kArrayHelper;
+        std::string expanded = sm2 ? kArrayHelper2 : kArrayHelper;
         const std::string marker = "@ARRAYREG@";
         const std::size_t reg = expanded.find(marker);
         if (reg != std::string::npos) expanded.replace(reg, marker.size(), std::to_string(pair.arrayParamReg));

@@ -12,8 +12,8 @@ namespace falcon::d3d9 {
 
 namespace {
 
-// D3DCompile is loaded from the runtime compiler DLL: d3dcompiler_47.dll on Windows 8.1 and newer, d3dcompiler_43.dll on Windows 7 (which also compiles
-// vs_3_0 / ps_3_0). Nothing is linked against either.
+// D3DCompile is loaded from the runtime compiler DLL: d3dcompiler_47.dll on Windows 8.1 and newer, d3dcompiler_43.dll on Windows 7 and XP (on XP it comes
+// with the DirectX End-User Runtime). Nothing is linked against either.
 pD3DCompile g_compile = nullptr;
 HMODULE g_compilerModule = nullptr;
 
@@ -54,7 +54,7 @@ bool compileShader(const ShaderPair& pair, bool vertex, std::uint32_t specMask, 
         sh.log = "no Direct3D shader compiler (d3dcompiler_47.dll / d3dcompiler_43.dll)";
         return false;
     }
-    const std::string hlsl = stageHlsl(pair, vertex);
+    const std::string hlsl = stageHlsl(pair, vertex, d.sm2);
     D3D_SHADER_MACRO macros[4] = {};
     int macroCount = 0;
     if (!vertex && std::strcmp(pair.name, "world") == 0) {
@@ -64,8 +64,8 @@ bool compileShader(const ShaderPair& pair, bool vertex, std::uint32_t specMask, 
     }
     ID3DBlob* blob = nullptr;
     ID3DBlob* errors = nullptr;
-    const HRESULT hr = g_compile(hlsl.c_str(), hlsl.size(), pair.name, macros, nullptr, "main", vertex ? "vs_3_0" : "ps_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob,
-                                 &errors);
+    const HRESULT hr = g_compile(hlsl.c_str(), hlsl.size(), pair.name, macros, nullptr, "main", d.sm2 ? (vertex ? "vs_2_0" : "ps_2_0") : (vertex ? "vs_3_0" : "ps_3_0"),
+                                 D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob, &errors);
     if (FAILED(hr) || blob == nullptr) {
         sh.log = std::string("Direct3D shader '") + pair.name + (vertex ? ".vert" : ".frag") + "' failed to compile";
         if (errors != nullptr) {
