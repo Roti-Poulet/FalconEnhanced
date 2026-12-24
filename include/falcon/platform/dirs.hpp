@@ -7,7 +7,7 @@ namespace falcon {
 
 // The folders Falcon looks in, by the rules of the system it runs on.
 //
-//   Windows   game folder  %APPDATA%\.minecraft              Falcon's own  %LOCALAPPDATA%\Falcon
+//   Windows   game folder  %APPDATA%\.minecraft              Falcon's own  %LOCALAPPDATA%\Falcon (%APPDATA%\Falcon on XP)
 //   Linux     game folder  ~/.minecraft                      Falcon's own  $XDG_DATA_HOME/Falcon (~/.local/share/Falcon)
 //
 // Both are empty when the system gives no place for them (no home folder, no environment).

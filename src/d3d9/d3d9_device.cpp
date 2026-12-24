@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace falcon::d3d9 {
@@ -77,6 +78,29 @@ void resetGlState() { gls() = GlState{}; }
 
 std::string versionText() { return device().versionText; }
 
+IDirect3D9* createDirect3D9() {
+    using CreateFn = decltype(&Direct3DCreate9);
+    static const CreateFn create = [] {
+        const HMODULE module = LoadLibraryW(L"d3d9.dll");
+        return module != nullptr ? reinterpret_cast<CreateFn>(reinterpret_cast<void*>(GetProcAddress(module, "Direct3DCreate9"))) : nullptr;
+    }();
+    return create != nullptr ? create(D3D_SDK_VERSION) : nullptr;
+}
+
+bool checkDeviceCaps(const D3DCAPS9& caps, bool& sm2, std::string& reason) {
+    // Only the pixel shader has to be the card's own: vertices can always be processed by the CPU (Intel's GMA 950 has no vertex shader hardware).
+    if (caps.PixelShaderVersion < D3DPS_VERSION(2, 0)) {
+        char text[128];
+        std::snprintf(text, sizeof text, "the graphics adapter has no shader model 2.0 (ps %u.%u)", static_cast<unsigned>(caps.PixelShaderVersion >> 8) & 0xFFu,
+                      static_cast<unsigned>(caps.PixelShaderVersion) & 0xFFu);
+        reason = text;
+        return false;
+    }
+    const char* forced = std::getenv("FALCON_D3D9_SM2");
+    sm2 = (forced != nullptr && *forced == '1') || caps.PixelShaderVersion < D3DPS_VERSION(3, 0) || caps.VertexShaderVersion < D3DVS_VERSION(3, 0);
+    return true;
+}
+
 bool createDevice(void* nativeWindow, int width, int height, bool presentable, bool vsync, std::string& reason) {
     (void)presentable;
     Device& d = device();
@@ -86,7 +110,7 @@ bool createDevice(void* nativeWindow, int width, int height, bool presentable, b
         reason = "Direct3D 9 needs the window's handle";
         return false;
     }
-    d.d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    d.d3d = createDirect3D9();
     if (d.d3d == nullptr) {
         reason = "Direct3D 9 is not available (Direct3DCreate9 failed)";
         return false;
@@ -97,20 +121,20 @@ bool createDevice(void* nativeWindow, int width, int height, bool presentable, b
         d.d3d = nullptr;
         return false;
     }
-    if (d.caps.VertexShaderVersion < D3DVS_VERSION(3, 0) || d.caps.PixelShaderVersion < D3DPS_VERSION(3, 0)) {
-        char text[128];
-        std::snprintf(text, sizeof text, "the graphics adapter has no shader model 3.0 (vs %u.%u, ps %u.%u)", static_cast<unsigned>(d.caps.VertexShaderVersion >> 8) & 0xFFu,
-                      static_cast<unsigned>(d.caps.VertexShaderVersion) & 0xFFu, static_cast<unsigned>(d.caps.PixelShaderVersion >> 8) & 0xFFu, static_cast<unsigned>(d.caps.PixelShaderVersion) & 0xFFu);
-        reason = text;
+    if (!checkDeviceCaps(d.caps, d.sm2, reason)) {
         d.d3d->Release();
         d.d3d = nullptr;
         return false;
     }
+    // The CPU processes the vertices when the card lacks something the renderers use: the shader version, byte colours, a stream offset or 32-bit indices.
+    const DWORD wantedVs = d.sm2 ? D3DVS_VERSION(2, 0) : D3DVS_VERSION(3, 0);
+    d.softwareVertex = d.caps.VertexShaderVersion < wantedVs || (d.caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT) == 0 ||
+                       (d.caps.DeclTypes & D3DDTCAPS_UBYTE4N) == 0 || (d.caps.DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) == 0 || d.caps.MaxVertexIndex <= 0xFFFFu;
     D3DADAPTER_IDENTIFIER9 id{};
     if (SUCCEEDED(d.d3d->GetAdapterIdentifier(D3DADAPTER_DEFAULT, 0, &id))) {
         d.deviceName = id.Description;
         char text[128];
-        std::snprintf(text, sizeof text, "Direct3D 9 (shader model 3.0, driver %u.%u.%u.%u)", static_cast<unsigned>((id.DriverVersion.QuadPart >> 48) & 0xFFFFu),
+        std::snprintf(text, sizeof text, "Direct3D 9 (shader model %d.0, driver %u.%u.%u.%u)", d.sm2 ? 2 : 3, static_cast<unsigned>((id.DriverVersion.QuadPart >> 48) & 0xFFFFu),
                       static_cast<unsigned>((id.DriverVersion.QuadPart >> 32) & 0xFFFFu), static_cast<unsigned>((id.DriverVersion.QuadPart >> 16) & 0xFFFFu),
                       static_cast<unsigned>(id.DriverVersion.QuadPart) & 0xFFFFu);
         d.versionText = text;
@@ -149,6 +173,7 @@ bool createDevice(void* nativeWindow, int width, int height, bool presentable, b
                                  D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE};
     HRESULT hr = E_FAIL;
     for (const DWORD behaviour : behaviours) {
+        if (d.softwareVertex && (behaviour & D3DCREATE_HARDWARE_VERTEXPROCESSING) != 0) continue;
         hr = d.d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, d.hwnd, behaviour, &pp, &d.dev);
         if (SUCCEEDED(hr)) break;
     }

@@ -144,8 +144,8 @@ else()
     set(_falcon_d3d11_default OFF)
 endif()
 option(FALCON_HAS_D3D11 "Build the Direct3D 11 renderer (Windows)" ${_falcon_d3d11_default})
-# The Direct3D 9 renderer (src/d3d9/): Windows only, for old hardware. d3d9.lib is linked; the HLSL twins are compiled at run time by d3dcompiler_47.dll
-# (d3dcompiler_43.dll on Windows 7, which has vs_3_0 / ps_3_0), loaded by hand, so nothing is needed at build time beyond the headers.
+# The Direct3D 9 renderer (src/d3d9/): Windows only, for old hardware. nothing is linked against it: d3d9.dll and the
+# shader compiler (d3dcompiler_47.dll, else d3dcompiler_43.dll: Windows 7 and XP) are loaded when the renderer is used. Shader model 3.0, else 2.0.
 if(WIN32)
     set(_falcon_d3d9_default ON)
 else()
@@ -398,7 +398,6 @@ if(WIN32 AND FALCON_HAS_D3D9)
         src/d3d9/d3d9_textures.cpp
     )
     target_compile_definitions(falcon_base PUBLIC FALCON_HAS_D3D9=1)
-    target_link_libraries(falcon_base PRIVATE d3d9)
 endif()
 target_include_directories(falcon_base PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

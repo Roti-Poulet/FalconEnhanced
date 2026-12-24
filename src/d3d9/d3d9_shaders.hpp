@@ -1,6 +1,6 @@
 #pragma once
 
-// The HLSL twins of the game's GLSL shaders, compiled at run time with D3DCompile to vs_3_0 / ps_3_0 (the same "// vk: <name>" line chooses the twin, as for the
+// The HLSL twins of the game's GLSL shaders, compiled at run time with D3DCompile to vs_3_0 / ps_3_0, or vs_2_0 / ps_2_0 with simpler sources where those do not fit (the same "// vk: <name>" line chooses the twin, as for the
 // Vulkan shaders). Each pair also carries the constant-register layout: which uniform lives in which cN, and which sampler in which sN. The HLSL sources and the
 // tables must agree on those numbers; they are written side by side in d3d9_shaders.cpp.
 
@@ -47,6 +47,6 @@ struct ShaderPair {
 // The twin of a tagged shader source, or null (with `why`) when this backend has none for it.
 [[nodiscard]] const ShaderPair* findShaderPair(const std::string& source, bool vertex, std::uint32_t& specMask, std::string& why);
 // The HLSL text of one stage of a pair, with the system array register filled in.
-[[nodiscard]] std::string stageHlsl(const ShaderPair& pair, bool vertex);
+[[nodiscard]] std::string stageHlsl(const ShaderPair& pair, bool vertex, bool sm2);
 
 }  // namespace falcon::d3d9

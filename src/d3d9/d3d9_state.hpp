@@ -238,6 +238,8 @@ struct Device {
     bool resizing = false;
 
     D3DCAPS9 caps{};
+    bool sm2 = false;             // the shaders are compiled to vs_2_0 / ps_2_0 (the card has no shader model 3.0)
+    bool softwareVertex = false;  // vertices are processed by the CPU
     int maxTextureSize = 4096;
     bool separateAlphaBlend = false;
     bool floatLightmap = false;  // D3DFMT_A16B16G16R16F may be sampled with a linear filter
@@ -344,6 +346,10 @@ inline void setScissorRect(Device& d, const RECT& r) {
 // ---- shared between the d3d9_*.cpp files -----------------------------------------------------------------------------------------------------------------
 
 // device (d3d9_device.cpp)
+// Direct3DCreate9 out of d3d9.dll, which is loaded here: the exe does not import it. Null when there is none.
+[[nodiscard]] IDirect3D9* createDirect3D9();
+// Whether the adapter can run one of the two shader sets; `sm2` says which (FALCON_D3D9_SM2=1 asks for the 2.0 one, to test it on a newer card).
+[[nodiscard]] bool checkDeviceCaps(const D3DCAPS9& caps, bool& sm2, std::string& reason);
 bool createDevice(void* nativeWindow, int width, int height, bool presentable, bool vsync, std::string& reason);
 // Whether a shader compiler DLL (d3dcompiler_47.dll, else d3dcompiler_43.dll) can be loaded: the D3D9 shaders are compiled at run time.
 bool compilerAvailable(std::string* reason);

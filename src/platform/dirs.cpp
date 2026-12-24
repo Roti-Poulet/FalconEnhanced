@@ -32,6 +32,8 @@ std::optional<std::filesystem::path> minecraftDir() {
 std::optional<std::filesystem::path> falconDataDir() {
 #ifdef _WIN32
     if (const auto local = environmentPath("LOCALAPPDATA")) return *local / "Falcon";
+    // Windows XP and Server 2003 (NT 5.x) and older have no LOCALAPPDATA.
+    if (const auto appData = environmentPath("APPDATA")) return *appData / "Falcon";
     return std::nullopt;
 #elif defined(__APPLE__)
     // A Mac's own place for a program's data, as the game itself uses it.
