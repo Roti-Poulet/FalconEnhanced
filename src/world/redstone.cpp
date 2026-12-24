@@ -23,6 +23,19 @@ constexpr int kRightTurn[6] = {kS, kN, 0, 0, kW, kE};   // index by face: E->S, 
 constexpr int kLeftTurn[6] = {kN, kS, 0, 0, kE, kW};    // E->N, W->S, S->E, N->W
 int opp(int face) { return face ^ 1; }
 
+// Holds the world's batch open for as long as it lives (see Redstone::Host::beginBatch).
+struct BatchScope {
+    const std::function<void()>& end;
+    BatchScope(const std::function<void()>& begin, const std::function<void()>& endFn) : end(endFn) {
+        if (begin) begin();
+    }
+    ~BatchScope() {
+        if (end) end();
+    }
+    BatchScope(const BatchScope&) = delete;
+    BatchScope& operator=(const BatchScope&) = delete;
+};
+
 // The six directions as offsets, three ways: one cell along `face` from a place, `n` cells along it, and the face a one-cell offset is.
 std::array<int, 3> unit(int face) { return {kDx[face], kDy[face], kDz[face]}; }
 std::array<int, 3> step(const std::array<int, 3>& from, int face, int n) {
@@ -1153,6 +1166,9 @@ void Redstone::enqueue(int x, int y, int z) {
 void Redstone::process() {
     if (processing_) return;
     processing_ = true;
+    // Every block this pass changes is remeshed once, at the end, not once per change; and no wire network is "worked out" from an earlier pass.
+    const BatchScope batch(host_.beginBatch, host_.endBatch);
+    wireSettled_.clear();
     std::size_t head = 0;
     int budget = 40000;
     while (head < queue_.size() && budget-- > 0) {
@@ -1165,6 +1181,7 @@ void Redstone::process() {
         }
     }
     queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(head));
+    wireSettled_.clear();
     processing_ = false;
 }
 
@@ -1178,7 +1195,39 @@ void Redstone::enqueueAround(int x, int y, int z) {
     }
 }
 
-void Redstone::blockChanged(int x, int y, int z) {
+bool Redstone::passiveKind(Kind k) {
+    switch (k) {
+        case kLamp:
+        case kDoor:
+        case kIronDoor:
+        case kTrapdoor:
+        case kIronTrapdoor:
+        case kGate:
+        case kTnt:
+        case kDispenser:
+        case kCrafter:
+        case kNoteBlock:
+        case kCopperBulb: return true;
+        default: return false;
+    }
+}
+
+void Redstone::invalidateWires(int x, int y, int z) {
+    if (wireSettled_.empty()) return;
+    // The blocks a wire reads are at most two steps from it, the same reach enqueueAround looks again at.
+    wireSettled_.erase({x, y, z});
+    for (int d = 0; d < 6; ++d) {
+        wireSettled_.erase({x + kDx[d], y + kDy[d], z + kDz[d]});
+        for (int e = 0; e < 6; ++e) wireSettled_.erase({x + kDx[d] + kDx[e], y + kDy[d] + kDy[e], z + kDz[d] + kDz[e]});
+    }
+}
+
+void Redstone::blockChanged(int x, int y, int z, const Block* previous) {
+    {
+        const bool ownWrite = applyingWire_ && applyingAt_[0] == x && applyingAt_[1] == y && applyingAt_[2] == z;
+        const bool passive = previous != nullptr && passiveKind(kindOf(*previous)) && passiveKind(kindOf(block(x, y, z)));
+        if (!ownWrite && !passive) invalidateWires(x, y, z);
+    }
     // An observer looking at the block sees it change.
     for (int d = 0; d < 6; ++d) {
         const int ox = x + kDx[d], oy = y + kDy[d], oz = z + kDz[d];
@@ -1317,6 +1366,94 @@ void Redstone::daylightCheck(int x, int y, int z) {
     }
 }
 
+bool Redstone::solveWireNetwork(int sx, int sy, int sz) {
+    constexpr std::size_t kMaxNetwork = 8192;
+    if (!sturdy(block(sx, sy - 1, sz))) return false;  // (a wire without a floor is broken by the single-wire path)
+    struct Node {
+        int x, y, z;
+        Block b;
+        int ext;
+        int power;
+        std::vector<int> reads;  // the wires this one takes its dust power from (RedStoneWireBlock.calculateTargetStrength)
+    };
+    std::vector<Node> nodes;
+    std::map<std::array<int, 3>, int> index;
+    std::vector<int> pending;
+    const auto addNode = [&](int x, int y, int z) -> int {
+        const std::array<int, 3> key = {x, y, z};
+        if (const auto found = index.find(key); found != index.end()) return found->second;
+        const Block b = block(x, y, z);
+        if (kindOf(b) != kWire || !sturdy(block(x, y - 1, z))) return -1;
+        const int i = static_cast<int>(nodes.size());
+        nodes.push_back(Node{x, y, z, b, 0, 0, {}});
+        index.emplace(key, i);
+        pending.push_back(i);
+        return i;
+    };
+    addNode(sx, sy, sz);
+    while (!pending.empty()) {
+        if (nodes.size() > kMaxNetwork) return false;
+        const int i = pending.back();
+        pending.pop_back();
+        const int x = nodes[static_cast<std::size_t>(i)].x, y = nodes[static_cast<std::size_t>(i)].y, z = nodes[static_cast<std::size_t>(i)].z;
+        const bool aboveBlocks = conductor(block(x, y + 1, z));
+        std::vector<int> reads;
+        const auto read = [&](int px, int py, int pz) {
+            const int j = addNode(px, py, pz);
+            if (j >= 0) reads.push_back(j);
+        };
+        for (const int d : kHorizontal) {
+            const int nx = x + kDx[d], nz = z + kDz[d];
+            const Block side = block(nx, y, nz);
+            read(nx, y, nz);
+            if (conductor(side) && !aboveBlocks) read(nx, y + 1, nz);
+            else if (!conductor(side)) read(nx, y - 1, nz);
+        }
+        nodes[static_cast<std::size_t>(i)].reads = std::move(reads);
+    }
+    // What the blocks round each wire give it (dust gives nothing here: wiresGivePower_ is off), then the dust spreads, one level less a block,
+    // from the strongest first.
+    wiresGivePower_ = false;
+    for (Node& n : nodes) {
+        n.ext = bestNeighborSignal(n.x, n.y, n.z);
+        n.power = n.ext;
+    }
+    wiresGivePower_ = true;
+    std::vector<std::vector<int>> readers(nodes.size());
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        for (const int j : nodes[i].reads) readers[static_cast<std::size_t>(j)].push_back(static_cast<int>(i));
+    }
+    std::array<std::vector<int>, 16> level;
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].power > 0) level[static_cast<std::size_t>(std::min(15, nodes[i].power))].push_back(static_cast<int>(i));
+    }
+    for (int p = 15; p >= 2; --p) {
+        for (std::size_t k = 0; k < level[static_cast<std::size_t>(p)].size(); ++k) {
+            const int i = level[static_cast<std::size_t>(p)][k];
+            if (nodes[static_cast<std::size_t>(i)].power != p) continue;  // (raised since it was put here)
+            for (const int w : readers[static_cast<std::size_t>(i)]) {
+                if (nodes[static_cast<std::size_t>(w)].power < p - 1) {
+                    nodes[static_cast<std::size_t>(w)].power = p - 1;
+                    level[static_cast<std::size_t>(p - 1)].push_back(w);
+                }
+            }
+        }
+    }
+    // Written once each. They count as worked out before the first is written, so that the changes they make to one another queue nothing more.
+    for (const Node& n : nodes) wireSettled_.insert(std::array<int, 3>{n.x, n.y, n.z});
+    for (const Node& n : nodes) {
+        const Block current = block(n.x, n.y, n.z);  // (an earlier write may have changed what stands here)
+        if (kindOf(current) != kWire) continue;
+        const Block next = registry_.with(wireState(n.x, n.y, n.z, current), "power", std::to_string(n.power));
+        if (next == current) continue;
+        applyingWire_ = true;
+        applyingAt_ = {n.x, n.y, n.z};
+        host_.setBlock(n.x, n.y, n.z, next);
+        applyingWire_ = false;
+    }
+    return true;
+}
+
 void Redstone::evaluate(int x, int y, int z) {
     const Block b = block(x, y, z);
     const Kind k = kindOf(b);
@@ -1325,6 +1462,8 @@ void Redstone::evaluate(int x, int y, int z) {
     if (k != kComparator && !comparatorOut_.empty()) comparatorOut_.erase({x, y, z});
     switch (k) {
         case kWire: {
+            if (wireSettled_.count(std::array<int, 3>{x, y, z}) != 0) return;  // (its network was worked out in this pass and nothing near it has changed since)
+            if (solveWireNetwork(x, y, z)) return;
             if (!sturdy(block(x, y - 1, z))) {  // dust needs a floor
                 host_.setBlock(x, y, z, Block::Air);
                 if (const auto item = itemRegistry().find("redstone"); item && host_.drop) host_.drop(ItemStack(*item, 1), x + 0.5, y + 0.3, z + 0.5);
@@ -1754,6 +1893,8 @@ void Redstone::runScheduled(int x, int y, int z) {
 }
 
 void Redstone::tick() {
+    // A tick can change a great many blocks (a piston's structure, a row of lamps, a clock's dust): one remesh per section at the end of it.
+    const BatchScope batch(host_.beginBatch, host_.endBatch);
     ++time_;
     while (!due_.empty() && due_.begin()->first <= time_) {
         const std::array<int, 3> pos = due_.begin()->second;

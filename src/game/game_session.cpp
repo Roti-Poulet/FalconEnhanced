@@ -375,6 +375,8 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 physics_ = std::make_unique<BlockPhysics>(renderer_.level(), behaviours_, itemEntities_, std::move(host), static_cast<std::uint32_t>(rng_()));
                 Redstone::Host redstone;
                 redstone.setBlock = [this](int x, int y, int z, Block b) { return setBlock(x, y, z, b); };
+                redstone.beginBatch = [this] { renderer_.beginBatch(); };  // (one remesh per section for a whole propagation, not one per wire that changes)
+                redstone.endBatch = [this] { renderer_.endBatch(); };
                 redstone.sound = [this](const std::string& event, float volume, float pitch, double x, double y, double z) {
                     const std::array<double, 3> at = {x, y, z};
                     playWorldSound(event, SoundSource::Blocks, volume, pitch, &at);
@@ -619,6 +621,7 @@ GameSession::~GameSession() {
     if (services_.wasmMods) services_.wasmMods->setBridge({});  // (nothing of this world may be reached from a mod once it is gone)
     if (remote_) net::setComponentTranslator(nullptr);
     save();
+    finishSaving();  // (save() returns early in some cases: an autosave may still be writing)
 }
 
 // What loadSave() puts back: the player (where they stood, what they carried and how they were), and the items lying about. The block edits are read into
@@ -632,6 +635,7 @@ void GameSession::loadSave() {
     }
     WorldSave saved;
     std::string error;
+    finishSaving();
     if (!readWorldSave(savePath_, saved, *edits_, *registry_, error)) {
         if (!error.empty()) falcon::log::line("%s: starting from the spawn\n", error.c_str());
         return;
@@ -703,9 +707,10 @@ void GameSession::loadSave() {
     if ((saved.dimension == 1 || saved.dimension == 2) && saved.hasPlayer) travelTo(saved.dimension, saved.player.x, saved.player.y, saved.player.z, false);  // (back in the Nether or the End)
 }
 
-void GameSession::save() {
+void GameSession::save(bool inBackground) {
     static const bool forced = std::getenv("FALCON_SAVE") != nullptr;  // (test runs do not save unless asked to)
     if (!ready_ || !info_.madeByFalcon || (!forced && (!savingEnabled_ || pinnedPose_))) return;
+    finishSaving();  // (one writer at a time)
     if (wasm::ModHost* wasmHost = wasmMods()) wasmHost->worldSaved();  // (before the file is written: a mod may still be changing things)
     WorldSave out;
     out.hasPlayer = true;
@@ -758,7 +763,14 @@ void GameSession::save() {
     out.dimension = dead_ ? 0 : dimension_;
     out.dragonState = dragonDead_ ? 2 : dragonStarted_ ? 1 : 0;
     out.gameTime = gameTime_;
-    const std::string error = writeWorldSave(savePath_, out, *dims_[0].edits, *registry_);
+    // Everything to be written is now a copy (the block edits, shared with the game, lock themselves): making the files and writing them needs no more of the game.
+    struct OtherDimension {
+        int dimension;
+        std::filesystem::path file;
+        std::shared_ptr<WorldEdits> edits;
+        WorldSave save;
+    };
+    std::vector<OtherDimension> others;
     for (int d = 1; d <= 2; ++d) {  // the Nether and the End, if the player has been
         const DimensionState& dim = dims_[static_cast<std::size_t>(d)];
         if (!dim.visited || !dim.edits) continue;
@@ -772,15 +784,27 @@ void GameSession::save() {
         other.maps = dim.maps;
         other.mobs = dim.mobs;
         other.modData = dim.modData;
-        const std::string otherError = writeWorldSave(dimensionSavePath(d), other, *dim.edits, *registry_);
-        if (!otherError.empty()) falcon::log::line("could not save the %s: %s\n", d == 1 ? "Nether" : "End", otherError.c_str());
-    }
-    if (!error.empty()) {
-        falcon::log::line("could not save the world: %s\n", error.c_str());
-        return;
+        others.push_back({d, dimensionSavePath(d), dim.edits, std::move(other)});
     }
     lastSaveTicks_ = playerAgeTicks_;
-    falcon::log::line("saved the world: %zu edited blocks in %zu chunks\n", edits_->size(), edits_->chunkCount());
+    auto write = [file = savePath_, out = std::move(out), edits = dims_[0].edits, registry = registry_, others = std::move(others)] {
+        try {
+            const std::string error = writeWorldSave(file, out, *edits, *registry);
+            for (const OtherDimension& other : others) {
+                const std::string otherError = writeWorldSave(other.file, other.save, *other.edits, *registry);
+                if (!otherError.empty()) falcon::log::line("could not save the %s: %s\n", other.dimension == 1 ? "Nether" : "End", otherError.c_str());
+            }
+            if (!error.empty()) {
+                falcon::log::line("could not save the world: %s\n", error.c_str());
+                return;
+            }
+            falcon::log::line("saved the world: %zu edited blocks in %zu chunks\n", edits->size(), edits->chunkCount());
+        } catch (const std::exception& e) {
+            falcon::log::line("could not save the world: %s\n", e.what());
+        }
+    };
+    if (inBackground) saveThread_ = std::thread(std::move(write));
+    else write();
 }
 
 int GameSession::renderDistance() const { return std::clamp(services_.options.renderDistance, kMinRenderDistance, kMaxRenderDistance); }
@@ -967,7 +991,7 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
         if (isBlockNamed(block, "fire")) tryLightPortal(x, y, z);
         else if (isBlockNamed(old, "obsidian") || isBlockNamed(old, "nether_portal")) checkPortalsAround(x, y, z);
     }
-    if (redstone_) redstone_->blockChanged(x, y, z);  // power runs through what is near
+    if (redstone_) redstone_->blockChanged(x, y, z, &old);  // power runs through what is near
     if (support_ || physics_) {
         // The game's neighbour updates (updateShape): every block next to a change checks that it can still stand, and a plant that
         // cannot (its soil gone, the other half of a tall plant gone) disappears, which tells ITS neighbours in turn.
@@ -1151,6 +1175,8 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     renderer_.setSmoothLighting(services_.options.ambientOcclusion);
     renderer_.setCutoutLeaves(services_.options.cutoutLeaves);
     renderer_.setMergeVariants(services_.options.mergeVariants);
+    // (at the render distance there is nothing to limit: the chunks just past it, the corners of the view, keep their plants)
+    renderer_.setPlantDistance(services_.options.limitPlantDistance && services_.options.plantDistance < renderDistance() ? services_.options.plantDistance : 0);
     renderer_.setGraphicsApi(services_.graphicsApi);  // (which shader variants exist: the Vulkan twins are precompiled)
     renderer_.setLods({services_.options.lodsEnabled, services_.options.lodChunkRadius, services_.options.lodDetail, services_.options.lodRealRadius});
     {   // A spyglass, or the zoom key of Falcon Extras, looks far, and what is far is a LOD: the chunks it looks at are made and
@@ -1338,7 +1364,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     tickOverlays(frameSeconds);  // the big text and the action bar go on while a menu is open (Gui.tick), so they are not stopped with the world
     if (playerAgeTicks_ - lastSaveTicks_ >= 6000.0) {  // every five minutes of play, as the game does
         lastSaveTicks_ = playerAgeTicks_;
-        save();
+        save(true);
     }
 }
 

@@ -479,7 +479,7 @@ void test_graphics_api_setting() {
     CHECK(falcon::parseGraphicsApi("default") == GraphicsApi::OpenGL && falcon::parseGraphicsApi("nonsense", GraphicsApi::Vulkan) == GraphicsApi::Vulkan);  // not a choice any more
     CHECK(falcon::graphicsApiTranslationKey(GraphicsApi::OpenGL) == "options.graphicsApi.opengl" && falcon::graphicsApiTranslationKey(GraphicsApi::Vulkan) == "options.graphicsApi.vulkan");
     // The list is one table in gfx/graphics_api.cpp: the two OpenGL flavours, Vulkan and the three Direct3D ones, each with an id, a name and a requirement.
-    CHECK(falcon::kGraphicsApiCount == 6);
+    CHECK(falcon::kGraphicsApiCount == 7);
     for (int i = 0; i < falcon::kGraphicsApiCount; ++i) {
         const auto api = static_cast<falcon::GraphicsApi>(i);
         CHECK(!falcon::graphicsApiId(api).empty() && !falcon::graphicsApiName(api).empty() && !falcon::graphicsApiRequirement(api).empty());

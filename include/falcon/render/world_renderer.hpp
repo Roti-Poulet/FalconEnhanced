@@ -257,12 +257,14 @@ public:
     // The Leaves video option: true draws leaves see-through (Cutout), false solid (Opaque). Re-meshes the world on a change.
     void setCutoutLeaves(bool on);
     void setMergeVariants(bool on);
+    // Ground plants are drawn out to this many chunks only; 0: as far as everything else.
+    void setPlantDistance(int chunks) { plantDistance_ = chunks; }
     // Which graphics API this renderer draws with: the discard-free variants of the world shader (the opaque pass's early-Z work)
     // are built on the APIs whose shader translators know the NO_ALPHA_TEST variant (OpenGL, Direct3D 11/12), not on Vulkan
     // (whose twins are precompiled without it) or Direct3D 9 (its separate variants do not pick up the right uniforms). Direct3D 9
     // also has no multi-draw: one section is drawn at a time, with opaque and cutout combined (see the one-section path).
     void setGraphicsApi(GraphicsApi api) {
-        glApi_ = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31 || api == GraphicsApi::Direct3D11 || api == GraphicsApi::Direct3D12;
+        glApi_ = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31 || api == GraphicsApi::Direct3D11 || api == GraphicsApi::Direct3D12 || api == GraphicsApi::Software;
         combineOpaqueCutout_ = api == GraphicsApi::Direct3D9;
     }
     // The world's edits: every block changed through setBlock() is recorded in them, and every chunk made (again) has its edits put back before it is
@@ -395,13 +397,7 @@ private:
         int translucentVertices = 0;
         // How many vertices of the opaque and of the cutout part face each way (east, west, up, down, south, north, other): the parts are
         // stored in that order, so the draw can skip the directions that turn away from the camera.
-        std::array<int, kFacingGroups> opaqueGroups{}, cutoutGroups{};  // in the canonical (mesh) group order
-        // With multi-draw the section's vertices are put in the order of the groups that face the camera first, so one command
-        // draws the opaque part and one the cutout part (the hidden groups sit behind them in the same buffer). The CPU copy
-        // is kept in the canonical order to reorder again when the camera crosses one of the section's planes.
-        std::vector<MeshVertex> cpuVerts;
-        int visibleOpaqueVertices = 0, visibleCutoutVertices = 0;
-        unsigned facingMask = 0xFFFFFFFFu;
+        std::array<int, kFacingGroups> opaqueGroups{}, cutoutGroups{};  // vertices per group, in mesh order
         bool hasEndPortal = false;  // holds an End portal or gateway face
         // The Chunk Fade option: a section that has just been built is drawn blended, from nothing (fade 0) to itself (1) over that many seconds.
         bool fadeSeen = false;    // it has been through a frame since it was built
@@ -453,6 +449,10 @@ private:
     void uploadMesh(MeshResult&& result);
     void dropSections(ChunkPos pos);
     void meshNow(const SectionKey& key);
+    // The same section, made by a worker thread (for the end of a big batch). The old mesh is drawn until the new one is back; if an edit in the same chunk
+    // makes that mesh stale (the stamp is per chunk), retryEditRemesh asks again, and after a few tries makes it here and now, so no section is left old.
+    void meshLater(const SectionKey& key);
+    void retryEditRemesh(const SectionKey& key, std::uint32_t gen);
     [[nodiscard]] std::uint32_t stampOf(ChunkPos pos) const;
     void destroySection(GpuSection& section);
     void measureGpu(bool begin);
@@ -491,6 +491,7 @@ private:
     ShaderProgram worldSolid_;
     bool solidReady_ = false;
     bool glApi_ = true;  // the graphics API this renderer draws with (setGraphicsApi): the variants above need OpenGL
+    int plantDistance_ = 0;
     bool combineOpaqueCutout_ = false;  // (Direct3D 9: one alpha-tested draw per section for the solid and cutout blocks together)
     ShaderProgram sky_;
     ShaderProgram lines_;
@@ -626,6 +627,7 @@ private:
     std::unordered_map<ChunkPos, std::uint32_t, ChunkPosHash> lightStamps_;     // latest light request of each chunk
     std::unordered_map<ChunkPos, std::uint32_t, ChunkPosHash> editStamps_;
     int batchDepth_ = 0;
+    std::unordered_map<SectionKey, int, SectionKeyHash> editRemesh_;  // sections whose remesh after a batch is with a worker, and how many times it came back stale
     bool remote_ = false;
     std::mutex remoteMutex_;
     std::vector<std::pair<ChunkPos, std::shared_ptr<Chunk>>> remoteChunks_;
@@ -701,6 +703,7 @@ private:
     // Chunks that were let go of, kept compressed (a few KB each) for when the player comes back or raises the Render Distance.
     ChunkCache chunkCache_{128u * 1024u * 1024u};
     std::vector<VisibleSection> visible_;  // reused every frame
+    std::vector<VisibleSection> visibleScratch_;  // working space of sortByDistance
     std::array<double, 3> lastCameraPos_{};
     Frustum lastFrustum_{};
     // The chunks the last frame drew, made from visible_ only when isChunkVisible() asks for it (the

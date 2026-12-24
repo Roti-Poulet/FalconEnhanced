@@ -18,14 +18,14 @@ GLFWwindow* g_window = nullptr;
 
 bool compiledIn() { return true; }
 
-// Whether Direct3D 9 and a shader compiler are on this PC: a device with shader model 3.0 (the HLSL is vs_3_0 / ps_3_0), and d3dcompiler_47.dll or _43.dll.
+// Whether Direct3D 9 and a shader compiler are on this PC: a device with pixel shader 2.0 or newer, and d3dcompiler_47.dll or _43.dll.
 bool usable(std::string* reason) {
     std::string why;
     if (!compilerAvailable(&why)) {
         if (reason != nullptr) *reason = why;
         return false;
     }
-    IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    IDirect3D9* d3d = createDirect3D9();
     if (d3d == nullptr) {
         if (reason != nullptr) *reason = "Direct3D 9 is not available (Direct3DCreate9 failed)";
         return false;
@@ -37,8 +37,9 @@ bool usable(std::string* reason) {
         if (reason != nullptr) *reason = "no Direct3D 9 device (GetDeviceCaps failed)";
         return false;
     }
-    if (caps.VertexShaderVersion < D3DVS_VERSION(3, 0) || caps.PixelShaderVersion < D3DPS_VERSION(3, 0)) {
-        if (reason != nullptr) *reason = "the graphics adapter has no shader model 3.0";
+    bool sm2 = false;
+    if (!checkDeviceCaps(caps, sm2, why)) {
+        if (reason != nullptr) *reason = why;
         return false;
     }
     if (reason != nullptr) reason->clear();

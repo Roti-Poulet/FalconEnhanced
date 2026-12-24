@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace falcon {
 namespace fs = std::filesystem;
@@ -72,8 +73,15 @@ AssetSearchResult locateAssets(const std::optional<fs::path>& explicitDir) {
     //    unpacks the game here, and the data tables (registries.json, data/, ...) sit next to the assets folder, which
     //    is also where the client's default --data looks. This is the normal fallback when Falcon.exe is started
     //    directly rather than through the launcher (which passes --assets itself).
-    if (const auto falcon = falconDataDir()) {
-        const fs::path game = *falcon / "game";
+    // %APPDATA%\Falcon is looked in too (it is Falcon's folder where Windows has no %LOCALAPPDATA%).
+    std::vector<fs::path> falconDirs;
+    if (const auto falcon = falconDataDir()) falconDirs.push_back(*falcon);
+    if (const char* appdata = std::getenv("APPDATA"); appdata != nullptr && *appdata != '\0') {
+        const fs::path roaming = fs::path(appdata) / "Falcon";
+        if (falconDirs.empty() || falconDirs.front() != roaming) falconDirs.push_back(roaming);
+    }
+    for (const fs::path& falcon : falconDirs) {
+        const fs::path game = falcon / "game";
         const fs::path own = game / "26.4" / "assets";
         if (isValidAssetRoot(normalizeRoot(own))) {
             result.location = AssetLocation{normalizeRoot(own), "the Falcon launcher's 26.4 game assets"};
@@ -81,7 +89,8 @@ AssetSearchResult locateAssets(const std::optional<fs::path>& explicitDir) {
         }
         std::error_code ec;
         for (fs::directory_iterator version(game, ec), end; !ec && version != end; version.increment(ec)) {
-            if (!version->is_directory()) continue;
+            std::error_code dirEc;
+            if (!version->is_directory(dirEc)) continue;
             const fs::path assets = normalizeRoot(version->path() / "assets");
             if (!isValidAssetRoot(assets)) continue;
             result.location = AssetLocation{assets, "the Falcon launcher's " + version->path().filename().string() + " game assets"};

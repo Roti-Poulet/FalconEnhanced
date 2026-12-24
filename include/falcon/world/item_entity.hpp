@@ -5,7 +5,9 @@
 #include "falcon/world/item_stack.hpp"
 
 #include <array>
+#include <cstdint>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 namespace falcon {
@@ -72,6 +74,10 @@ public:
 
 private:
     void mergeWithNeighbours(ItemEntity& item);
+    // With many items about (a bang's debris), merging looks at the items in the same and the next cells of a grid made at the start of the tick instead of
+    // at all of them: it was every item against every item. The cells are wide enough for what an item moves in the tick.
+    std::unordered_map<std::int64_t, std::vector<int>> mergeGrid_;
+    bool mergeGridOn_ = false;
     std::vector<ItemEntity> items_;
     int nextId_ = 1;
     long long tickCount_ = 0;

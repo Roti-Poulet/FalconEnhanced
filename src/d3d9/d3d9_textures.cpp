@@ -546,6 +546,9 @@ void samplerFor(int unit, int kind, SamplerBinding& out) {
         out.addrU = wrapOf(t->wrapS);
         out.addrV = wrapOf(t->wrapT);
         out.addrW = wrapOf(t->wrapR);
+        // (many shader model 2.0 cards read a texture whose size is not a power of two only when it is clamped)
+        const auto oddSize = [](int v) { return (v & (v - 1)) != 0; };
+        if ((device().caps.TextureCaps & D3DPTEXTURECAPS_POW2) != 0 && (oddSize(t->width) || oddSize(t->height))) out.addrU = out.addrV = D3DTADDRESS_CLAMP;
         out.flattenedArray = false;
     }
     if (entry != nullptr) {

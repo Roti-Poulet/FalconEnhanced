@@ -6,6 +6,7 @@
 namespace falcon {
 
 void registerOpenGlBackends();
+void registerSoftwareBackend();
 #ifdef FALCON_HAS_VULKAN
 void registerVulkanBackend();
 #endif

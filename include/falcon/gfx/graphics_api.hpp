@@ -16,10 +16,11 @@ enum class GraphicsApi : unsigned char {
     OpenGL31,    // OpenGL 3.1 core, the lowest the renderers are made to run on (no multi-draw, no depth-only prepass)
     Vulkan,      // Vulkan 1.3 (the existing renderer in src/vulkan/, brought in under the GfxDevice interface)
     Direct3D11,  // Direct3D 11 (Windows): GLSL translated to HLSL 5.0
-    Direct3D9,   // Direct3D 9 (Windows, Windows 7 era cards): GLSL translated to HLSL 3.0 / shader model 3.0
+    Direct3D9,   // Direct3D 9 (Windows, Windows 7 era cards): HLSL twins, shader model 3.0 or 2.0
     Direct3D12,  // Direct3D 12 (Windows): the Direct3D 11 renderer over a Direct3D 12 device and command queue (D3D11On12)
+    Software,    // the CPU (src/software/): what is left when no graphics API works, Windows 2000 and Linux included
 };
-inline constexpr int kGraphicsApiCount = 6;
+inline constexpr int kGraphicsApiCount = 7;
 
 // "opengl", "opengl31", "vulkan", "d3d11", "d3d9", "d3d12": how the choice is kept in the options file.
 [[nodiscard]] std::string_view graphicsApiId(GraphicsApi api);
