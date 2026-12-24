@@ -82,15 +82,19 @@ out vec3 vTint;    // the tint colour times the shade of the face's direction (a
 out vec2 vLight;   // sky light, block light: interpolated as levels, turned into a colour per pixel (as the game's light map is)
 out vec3 vPos;     // where this is, relative to the camera
 out float vDist;
+#ifdef END_PORTAL
 out vec4 vTexProj; // projection_from_position(gl_Position), for the End portals' screen-space starfield
+#endif
 void main() {
     vFace = floor(aLight.z * 255.0 + 0.5);
     vec3 p = aPos.xyz * (1.0 / 1024.0) + (uInstanced > 0.5 ? aSectionOffset.xyz : uOffset);
     gl_Position = uViewProj * vec4(p, 1.0);
+#ifdef END_PORTAL
     vec4 projection = gl_Position * 0.5;
     projection.xy = vec2(projection.x + projection.w, projection.y + projection.w);
     projection.zw = gl_Position.zw;
     vTexProj = projection;
+#endif
     vUv = aUv * (1.0 / 1024.0);
     vLayer = aPos.w;
     vTint = aColor.rgb * aColor.a;
@@ -112,7 +116,9 @@ in vec3 vTint;
 in vec2 vLight;
 in vec3 vPos;
 in float vDist;
+#ifdef END_PORTAL
 in vec4 vTexProj;
+#endif
 uniform sampler2DArray uTex;
 uniform vec3 uFogColor;
 uniform vec2 uFogRange;               // the render distance's fog: start, end (distance from the camera)
@@ -167,6 +173,7 @@ vec3 faceNormal(int f) {
 #endif
 // rendertype_end_portal.fsh: 16 dark colours over the sky picture and fifteen layers of end_portal.png, each rotated, scaled and scrolled by
 // the game time, sampled by the fragment's projected screen position.
+#ifdef END_PORTAL
 const vec3 kEndPortalColors[16] = vec3[16](
     vec3(0.022087, 0.098399, 0.110818), vec3(0.011892, 0.095924, 0.089485), vec3(0.027636, 0.101689, 0.100326),
     vec3(0.046564, 0.109883, 0.114838), vec3(0.064901, 0.117696, 0.097189), vec3(0.063761, 0.086895, 0.123646),
@@ -191,15 +198,17 @@ mat4 endPortalLayer(float layer) {
     return mat4(scale * rotate) * translate * scaleTranslate;
 }
 vec3 endPortalColor(vec4 texProj, int layers) {
-    vec3 color = textureProj(uEndSky, texProj).rgb * kEndPortalColors[0];
+    vec3 color = textureProjLod(uEndSky, texProj, 0.0).rgb * kEndPortalColors[0];
     for (int i = 0; i < 16; ++i) {
         if (i >= layers) break;
-        color += textureProj(uEndPortal, texProj * endPortalLayer(float(i + 1))).rgb * kEndPortalColors[i];
+        color += textureProjLod(uEndPortal, texProj * endPortalLayer(float(i + 1)), 0.0).rgb * kEndPortalColors[i];
     }
     return color;
 }
+#endif
 out vec4 frag;
 void main() {
+#ifdef END_PORTAL
     if (uEndPortalLayer >= 0.0 && (abs(vLayer - uEndPortalLayer) < 0.5 || abs(vLayer - uEndGatewayLayer) < 0.5)) {
         int layers = abs(vLayer - uEndPortalLayer) < 0.5 ? 15 : 16;
         vec3 starfield = endPortalColor(vTexProj, layers);
@@ -207,6 +216,7 @@ void main() {
         frag = vec4(mix(starfield, uFogColor, fog), vFade);
         return;
     }
+#endif
     vec4 c = texture(uTex, vec3(vUv, vLayer));
 #ifndef NO_ALPHA_TEST
     if (c.a < vAlphaCut) discard;
@@ -230,11 +240,14 @@ void main() {
 }
 )";
 
-std::string worldShaderSource(const char* body, bool alphaTest = true) {
+std::string worldShaderSource(const char* body, bool alphaTest = true, bool endPortal = false) {
     std::string source = "#version 330 core\n";
     if (!optionOff("FALCON_NO_LIGHTLUT")) source += "#define LIGHT_LUT\n";
     if (!optionOff("FALCON_NO_FLATNORMAL")) source += "#define FLAT_NORMAL\n";
     if (!alphaTest) source += "#define NO_ALPHA_TEST\n";   // the opaque pass, and the cutout pass after its depth prepass: no discard, so the card may keep early-Z
+    // The starfield is compiled in only for the frames that show a portal: on old cards (GeForce 9) its mere presence in the terrain
+    // shader costs several times the GPU time, even when no pixel takes the branch.
+    if (endPortal) source += "#define END_PORTAL\n";
     source += body;
     return source;
 }
@@ -463,6 +476,28 @@ void WorldRenderer::ensureVariantPrograms() {
         uniSolid_ = queryUniforms(worldSolid_);
         solidReady_ = true;
     }
+}
+
+void WorldRenderer::selectWorldPrograms(bool endPortal) {
+    if (endPortal == portalBound_) return;
+    if (!portalReady_) {
+        const std::string vertex = worldShaderSource(kWorldVertexBody, true, true);
+        portalWorld_ = ShaderProgram("world", vertex.c_str(), worldShaderSource(kWorldFragmentBody, true, true).c_str());
+        portalUni_ = queryUniforms(portalWorld_);
+        if (solidReady_) {
+            portalWorldSolid_ = ShaderProgram("world_solid", vertex.c_str(), worldShaderSource(kWorldFragmentBody, false, true).c_str());
+            portalUniSolid_ = queryUniforms(portalWorldSolid_);
+        }
+        portalReady_ = true;
+    }
+    // world_ and worldSolid_ are always the programs to draw with: the other pair waits in the portal* members.
+    std::swap(world_, portalWorld_);
+    std::swap(uni_, portalUni_);
+    if (solidReady_) {
+        std::swap(worldSolid_, portalWorldSolid_);
+        std::swap(uniSolid_, portalUniSolid_);
+    }
+    portalBound_ = endPortal;
 }
 
 WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyle style, unsigned workerThreads,
@@ -1345,6 +1380,9 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     s.visibleOpaqueVertices = s.opaqueVertices;
     s.visibleCutoutVertices = s.cutoutVertices;
     s.facingMask = 0xFFFFFFFFu;
+    s.hasEndPortal = endPortalLayer_ >= 0 && std::any_of(result.vertices.begin(), result.vertices.end(), [this](const MeshVertex& v) {
+        return v.layer == endPortalLayer_ || v.layer == endGatewayLayer_;
+    });
     s.cpuVerts = std::move(result.vertices);
     meshBytes_ += static_cast<std::size_t>(verts) * sizeof(MeshVertex);
     quadsTotal_ += verts / 4;
