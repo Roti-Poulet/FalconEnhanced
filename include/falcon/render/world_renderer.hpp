@@ -262,7 +262,7 @@ public:
     // (whose twins are precompiled without it) or Direct3D 9 (its separate variants do not pick up the right uniforms). Direct3D 9
     // also has no multi-draw: one section is drawn at a time, with opaque and cutout combined (see the one-section path).
     void setGraphicsApi(GraphicsApi api) {
-        glApi_ = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31 || api == GraphicsApi::Direct3D11 || api == GraphicsApi::Direct3D12;
+        glApi_ = api == GraphicsApi::OpenGL || api == GraphicsApi::OpenGL31 || api == GraphicsApi::Direct3D11 || api == GraphicsApi::Direct3D12 || api == GraphicsApi::Software;
         combineOpaqueCutout_ = api == GraphicsApi::Direct3D9;
     }
     // The world's edits: every block changed through setBlock() is recorded in them, and every chunk made (again) has its edits put back before it is

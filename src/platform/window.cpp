@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <exception>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -132,7 +133,9 @@ Window::Window(int width, int height, const std::string& title, bool background,
         }
     }
 
-    if (handle_ == nullptr) {
+    // (FALCON_NO_OPENGL: behaves as on a PC whose OpenGL does not work, to try the fallbacks)
+    const bool noOpenGl = std::getenv("FALCON_NO_OPENGL") != nullptr;
+    if (handle_ == nullptr && !noOpenGl) {
         glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
         // OpenGL 4.5 first: its multi-draw-indirect lets the world be drawn in a few calls instead of thousands. Everything the game uses is
         // part of 3.3 core, so a graphics driver that cannot do 4.5 gets a 3.3 context and the game draws sections one by one (FALCON_GL33
@@ -163,14 +166,62 @@ Window::Window(int width, int height, const std::string& title, bool background,
             }
             if (!want31) break;
         }
-        if (handle_ == nullptr) {
-            glfwTerminate();
-            throw std::runtime_error("failed to create a window with an OpenGL 3.1 or newer context");
-        }
         // First launch asks for plain OpenGL: OpenGL 4.5 or 3.3 when the driver makes one, and OpenGL 3.1 (the same renderer in its older-shader mode)
         // when it does not. Say so in the log when that fallback was needed.
         if (api == GraphicsApi::OpenGL && api_ == GraphicsApi::OpenGL31 && apiNote_.empty()) {
             apiNote_ = "opengl 3.3 could not be created: drawing with opengl31";
+        }
+    }
+    // The entry points are loaded here: a driver that makes a context but lacks functions counts as not working too.
+    std::string openGlFailure = "no OpenGL 3.1 or newer context could be made";
+    if (handle_ != nullptr && !backendOwned_) {
+        try {
+            glfwMakeContextCurrent(handle_);
+            gl::requestOpenGl31(api_ == GraphicsApi::OpenGL31);
+            gl::load();
+        } catch (const std::exception& e) {
+            openGlFailure = e.what();
+            glfwMakeContextCurrent(nullptr);
+            glfwDestroyWindow(handle_);
+            handle_ = nullptr;
+        }
+    }
+    // Neither the chosen API nor OpenGL works: Direct3D 9 (Windows), then the processor.
+    if (handle_ == nullptr) {
+        gl::requestOpenGl31(false);
+        std::string tried;
+        for (const GraphicsApi fallback : {GraphicsApi::Direct3D9, GraphicsApi::Software}) {
+            if (fallback == api && fallback != GraphicsApi::Software) continue;  // (already tried)
+            std::string reason;
+            if (!gfxBackendUsable(fallback, &reason)) continue;
+            glfwDefaultWindowHints();
+            if (startHidden || background) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            if (borderless_) glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+            if (background) glfwWindowHint(GLFW_FOCUSED, GLFW_FALSE);
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            handle_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+#if defined(__linux__)
+            // The software renderer shows its picture through X11: on a Wayland desktop, start again on XWayland.
+            if (handle_ != nullptr && fallback == GraphicsApi::Software && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+                glfwDestroyWindow(handle_);
+                glfwTerminate();
+                glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+                handle_ = glfwInit() == GLFW_TRUE ? glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr) : nullptr;
+            }
+#endif
+            if (handle_ != nullptr && gfxStart(fallback, handle_, !background, !background, reason)) {
+                api_ = fallback;
+                backendOwned_ = true;
+                apiNote_ = "opengl cannot be used (" + openGlFailure + "): drawing with " + std::string(graphicsApiId(fallback));
+                break;
+            }
+            tried += " " + std::string(graphicsApiId(fallback)) + ": " + reason + ".";
+            if (handle_ != nullptr) glfwDestroyWindow(handle_);
+            handle_ = nullptr;
+        }
+        if (handle_ == nullptr) {
+            glfwTerminate();
+            throw std::runtime_error("no renderer could be started: " + openGlFailure + "." + tried);
         }
     }
     useDarkTitleBar(handle_);  // before the window is first shown, so the title bar never flashes light
@@ -178,10 +229,7 @@ Window::Window(int width, int height, const std::string& title, bool background,
     if (borderless_) makeBorderless(glfwGetWin32Window(handle_));
 #endif
     if (!backendOwned_) {
-        glfwMakeContextCurrent(handle_);
         glfwSwapInterval(background ? 0 : 1);
-        gl::requestOpenGl31(api_ == GraphicsApi::OpenGL31);
-        gl::load();
         refreshOpenGlCaps();  // (the backend rows: multi-draw, instancing and the timer, as this driver has them)
         gfxSetActiveApi(api_);
     }

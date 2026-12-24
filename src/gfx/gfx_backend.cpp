@@ -43,6 +43,7 @@ void registerGfxBackend(const GfxBackend& backend) {
 
 void registerBuiltInGfxBackends() {
     registerOpenGlBackends();
+    registerSoftwareBackend();
 #ifdef FALCON_HAS_VULKAN
     registerVulkanBackend();
 #endif
@@ -75,7 +76,8 @@ bool gfxBackendCompiled(GraphicsApi api) {
     // what the build has; the registered row is the authority when there is one, this is the answer when there is not.
     switch (api) {
         case GraphicsApi::OpenGL:
-        case GraphicsApi::OpenGL31: return true;
+        case GraphicsApi::OpenGL31:
+        case GraphicsApi::Software: return true;
         case GraphicsApi::Vulkan:
 #ifdef FALCON_HAS_VULKAN
             return true;
