@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { call } from '../bridge';
-import { Check, Folder, Search, Spinner, Sparkles } from '../icons';
+import { Check, Cross, Download, Folder, Search, Sparkles, Spinner } from '../icons';
 import type { LauncherState, ShaderListing, ShaderPackInfo } from '../types';
 import { ErrorCard } from './ErrorCard';
 
@@ -19,7 +19,7 @@ function ShaderPackCard({ pack, state, onEnable, onRemove }: ShaderPackCardProps
         <img className="shader-icon" src={pack.icon} alt="" width={64} height={64} draggable={false} />
       ) : (
         <span className="shader-icon placeholder" aria-hidden="true">
-          <Sparkles size={24} />
+          <Sparkles size={26} />
         </span>
       )}
       <div className="shader-text">
@@ -44,7 +44,7 @@ function ShaderPackCard({ pack, state, onEnable, onRemove }: ShaderPackCardProps
           </button>
         )}
         <button className="btn small danger" onClick={() => onRemove(pack.id)} aria-label="Remove">
-          <span className="remove-icon" aria-hidden="true">×</span>
+          <Cross size={14} /> Remove
         </button>
       </div>
     </li>
@@ -64,7 +64,7 @@ function ShaderListingCard({ listing, onInstall, busy }: ShaderListingCardProps)
         <img className="shader-icon" src={listing.icon} alt="" width={64} height={64} draggable={false} />
       ) : (
         <span className="shader-icon placeholder" aria-hidden="true">
-          <Sparkles size={24} />
+          <Sparkles size={26} />
         </span>
       )}
       <div className="shader-text">
@@ -73,17 +73,19 @@ function ShaderListingCard({ listing, onInstall, busy }: ShaderListingCardProps)
         </div>
         <p className="shader-desc">{listing.description || 'No description'}</p>
         <div className="shader-meta">
-          <span>{listing.downloads.toLocaleString()} downloads</span>
+          <span>
+            <Download size={13} /> {listing.downloads.toLocaleString()} downloads
+          </span>
         </div>
       </div>
       <div className="shader-action">
         {busy ? (
           <button className="btn small" disabled>
-            <span className="spinner" aria-hidden="true">⟳</span> Installing
+            <Spinner size={14} /> Installing
           </button>
         ) : (
           <button className="btn small brand" onClick={() => onInstall(listing)}>
-            <span className="download-icon" aria-hidden="true">⬇</span> Install
+            <Download size={14} /> Install
           </button>
         )}
       </div>
@@ -151,23 +153,29 @@ export function ShadersPage({ state }: { state: LauncherState }) {
   const more = listings.length < total;
 
   return (
-    <div className="stack">
-      <section className="card shaders-bar">
-        <div className="shaders-tabs">
-          <button
-            className={`shader-tab ${tab === 'installed' ? 'active' : ''}`}
-            onClick={() => setTab('installed')}
-          >
-            <Sparkles size={16} /> Installed ({installedPacks.length})
-          </button>
-          <button
-            className={`shader-tab ${tab === 'modrinth' ? 'active' : ''}`}
-            onClick={() => setTab('modrinth')}
-          >
-            <Search size={16} /> Modrinth ({total})
+    <div className="page">
+      <header className="page-head">
+        <div>
+          <h1>Shaders</h1>
+          <p>Full-screen effects for Falcon: its own native packs and Iris/OptiFine packs from Modrinth.</p>
+        </div>
+        <div className="page-head-actions">
+          <button className="btn on-crimson" onClick={openFolder}>
+            <Folder size={15} /> Open shader packs folder
           </button>
         </div>
-        <div className="shaders-search">
+      </header>
+
+      <div className="stack">
+        <section className="card toolbar">
+          <div className="segmented" role="tablist" aria-label="Shader packs">
+            <button className={`seg-btn ${tab === 'installed' ? 'active' : ''}`} role="tab" aria-selected={tab === 'installed'} onClick={() => setTab('installed')}>
+              <Sparkles size={15} /> Installed ({installedPacks.length})
+            </button>
+            <button className={`seg-btn ${tab === 'modrinth' ? 'active' : ''}`} role="tab" aria-selected={tab === 'modrinth'} onClick={() => setTab('modrinth')}>
+              <Search size={15} /> Modrinth ({total})
+            </button>
+          </div>
           {tab === 'modrinth' && (
             <label className="search">
               <Search size={15} />
@@ -181,53 +189,54 @@ export function ShadersPage({ state }: { state: LauncherState }) {
               />
             </label>
           )}
-          <button className="btn small" onClick={openFolder}>
-            <Folder size={14} /> Open shader packs folder
-          </button>
-        </div>
-        <p className="muted shaders-note">
-          Shader packs are full-screen effects. Falcon runs its own native packs and Iris/OptiFine packs. Packs come from <strong>Modrinth</strong> and are saved as .zip files in <span className="path">{shaders.dir}</span>.
+        </section>
+
+        <p className="muted page-note">
+          Packs come from <strong>Modrinth</strong> and are saved as .zip files in <span className="path">{shaders.dir}</span>.
         </p>
-      </section>
 
-      {notice && <div className="shaders-status" role="alert">{notice}</div>}
-      {error && <ErrorCard error={error} onRetry={() => search(text.trim())} />}
+        {notice && (
+          <div className="shaders-status" role="alert">
+            {notice}
+          </div>
+        )}
+        {error && <ErrorCard error={error} onRetry={() => search(text.trim())} />}
 
-      <ul className="shader-packs">
-        {tab === 'installed'
-          ? installedPacks.map((pack) => (
-              <ShaderPackCard
-                key={pack.id}
-                pack={pack}
-                state={state}
-                onEnable={enable}
-                onRemove={remove}
-              />
-            ))
-          : listings.map((listing) => (
+        {tab === 'installed' && installedPacks.length > 0 && (
+          <ul className="content-list">
+            {installedPacks.map((pack) => (
+              <ShaderPackCard key={pack.id} pack={pack} state={state} onEnable={enable} onRemove={remove} />
+            ))}
+          </ul>
+        )}
+        {tab === 'modrinth' && listings.length > 0 && (
+          <ul className="content-list">
+            {listings.map((listing) => (
               <ShaderListingCard key={listing.projectId} listing={listing} onInstall={install} busy={shaders.busy[listing.projectId] || false} />
             ))}
-      </ul>
+          </ul>
+        )}
 
-      {loading && (
-        <div className="shaders-status" role="status">
-          <Spinner size={16} /> {listings.length === 0 ? 'Looking on Modrinth…' : 'Loading…'}
-        </div>
-      )}
-      {!loading && !error && (tab === 'installed' ? installedPacks.length === 0 : listings.length === 0) && (
-        <div className="shaders-status">
-          {tab === 'installed'
-            ? 'No shader packs installed. Download one from Modrinth or drop a .zip here.'
-            : `No shader packs found${text ? ` for “${text}”` : ''}.`}
-        </div>
-      )}
-      {!loading && tab === 'modrinth' && more && (
-        <div className="btn-row shaders-more">
-          <button className="btn" onClick={() => search(text.trim())}>
-            Show more
-          </button>
-        </div>
-      )}
+        {loading && (
+          <div className="list-status" role="status">
+            <Spinner size={16} /> {listings.length === 0 ? 'Looking on Modrinth…' : 'Loading…'}
+          </div>
+        )}
+        {!loading && !error && (tab === 'installed' ? installedPacks.length === 0 : listings.length === 0) && (
+          <div className="list-status">
+            {tab === 'installed'
+              ? 'No shader packs installed. Download one from Modrinth or drop a .zip here.'
+              : `No shader packs found${text ? ` for “${text}”` : ''}.`}
+          </div>
+        )}
+        {!loading && tab === 'modrinth' && more && (
+          <div className="btn-row list-more">
+            <button className="btn" onClick={() => search(text.trim())}>
+              Show more
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

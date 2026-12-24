@@ -1,16 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { call } from '../bridge';
 import { buyUrl, dashedUuid, formatBytes, profileUrl } from '../format';
-import { Box, Check, Copy, Cpu, Download, External, Folder, Play, Refresh, ShieldAlert, Spinner, Terminal, Sparkles } from '../icons';
+import { Check, Copy, Cpu, Download, External, Folder, Play, ShieldAlert, Spinner } from '../icons';
 import { falconLogo } from '../logo';
 import type { LauncherState } from '../types';
 import { Avatar } from './Avatar';
 import { ErrorCard } from './ErrorCard';
-import { ModsPage } from './ModsPage';
-import { ShadersPage } from './ShadersPage';
-
-type Tab = 'overview' | 'mods' | 'logs' | 'shaders';
 
 function Notice({ title, actions, children }: { title: string; actions: ReactNode; children: ReactNode }) {
   return (
@@ -145,53 +141,7 @@ function Overview({ state }: { state: LauncherState }) {
   );
 }
 
-function Logs() {
-  const [text, setText] = useState('');
-  const [loaded, setLoaded] = useState(false);
-  const box = useRef<HTMLPreElement>(null);
-  const load = useCallback(() => {
-    call<{ text: string }>('getLog')
-      .then((result) => setText(result.text))
-      .catch(() => setText('The log could not be read.'))
-      .finally(() => setLoaded(true));
-  }, []);
-  useEffect(() => {
-    load();
-    const timer = window.setInterval(load, 4000);
-    return () => window.clearInterval(timer);
-  }, [load]);
-  useEffect(() => {
-    if (box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [text]);
-  return (
-    <section className="card logs">
-      <div className="logs-bar">
-        <h2>Client log</h2>
-        <div className="btn-row">
-          <button className="btn small" onClick={load}>
-            <Refresh size={14} /> Refresh
-          </button>
-          <CopyButton text={text} label="Copy" />
-          <button className="btn small" onClick={() => void call('openFolder', { which: 'logs' })}>
-            <Folder size={14} /> Open folder
-          </button>
-        </div>
-      </div>
-      <pre className="log-view" ref={box} tabIndex={0}>
-        {text || (loaded ? 'The log is empty.' : 'Loading…')}
-      </pre>
-    </section>
-  );
-}
-
 export function InstancePage({ state }: { state: LauncherState }) {
-  const [tab, setTab] = useState<Tab>(() => {
-    const hash = window.location.hash;
-    if (hash === '#logs') return 'logs';
-    if (hash === '#mods') return 'mods';
-    if (hash === '#shaders') return 'shaders';
-    return 'overview';
-  });
   const account = state.account;
   if (!account) return null;
 
@@ -250,27 +200,27 @@ export function InstancePage({ state }: { state: LauncherState }) {
 
   return (
     <div className="page">
-      <header className="instance-header">
-        <div className="instance-icon">
-          <img src={falconLogo} alt="" width={72} height={72} draggable={false} />
+      <header className="hero">
+        <div className="hero-icon">
+          <img src={falconLogo} alt="" width={68} height={68} draggable={false} />
         </div>
-        <div className="instance-meta">
-          <div className="instance-name">
+        <div className="hero-meta">
+          <div className="hero-title">
             <h1>Falcon</h1>
-            <span className="instance-chip">v{state.app.version}</span>
+            <span className="hero-chip">v{state.app.version}</span>
           </div>
-          <div className="instance-sub">
+          <div className="hero-sub">
             <span>
               <Cpu size={14} /> Minecraft Java Edition {game.version}
             </span>
-            <span className="sep" />
-            <span>
+            <span className="hero-sep" />
+            <span className="status-pill">
               <span className={`dot ${statusDot}`} /> {statusText}
             </span>
           </div>
         </div>
-        <div className="instance-actions">
-          <button className="btn brand large" disabled={running || working} onClick={() => void call('launch')}>
+        <div className="hero-actions">
+          <button className="btn play large" disabled={running || working} onClick={() => void call('launch')}>
             {working ? <Spinner size={18} /> : missing ? <Download size={18} /> : <Play size={18} />}
             {running ? 'Running' : working ? 'Working' : missing ? 'Install & play' : 'Play'}
           </button>
@@ -280,22 +230,7 @@ export function InstancePage({ state }: { state: LauncherState }) {
         </div>
       </header>
 
-      <div className="tabs" role="tablist">
-        <button className={`tab ${tab === 'overview' ? 'active' : ''}`} role="tab" aria-selected={tab === 'overview'} onClick={() => setTab('overview')}>
-          Overview
-        </button>
-        <button className={`tab ${tab === 'mods' ? 'active' : ''}`} role="tab" aria-selected={tab === 'mods'} onClick={() => setTab('mods')}>
-          <Box size={14} /> Mods
-        </button>
-        <button className={`tab ${tab === 'shaders' ? 'active' : ''}`} role="tab" aria-selected={tab === 'shaders'} onClick={() => setTab('shaders')}>
-          <Sparkles size={14} /> Shaders
-        </button>
-        <button className={`tab ${tab === 'logs' ? 'active' : ''}`} role="tab" aria-selected={tab === 'logs'} onClick={() => setTab('logs')}>
-          <Terminal size={14} /> Logs
-        </button>
-      </div>
-
-      {tab === 'overview' ? <Overview state={state} /> : tab === 'mods' ? <ModsPage state={state} /> : tab === 'shaders' ? <ShadersPage state={state} /> : <Logs />}
+      <Overview state={state} />
     </div>
   );
 }

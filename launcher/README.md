@@ -11,7 +11,7 @@ A small native launcher for Falcon (Windows, Linux and macOS), written in C++20 
 - **Checks that you own Minecraft: Java Edition** before it does anything else, and shows your skin's head and your player name.
 - **Pressing Play** downloads the game's assets from Mojang the first time (the client jar's `assets/` and `data/`, plus the sounds and languages, all hash-verified), and Falcon's data tables (one zip of about 2.4 MB from Falcon's own GitHub release, checked against a SHA-256 the launcher carries), then starts Falcon with your account's name and a 1280x720 window. (The launcher's own window has no system title bar, it draws its own; the game keeps an ordinary one.)
 
-The interface follows the layout of launchers such as Modrinth App: an icon sidebar (Home, Settings, and your account at the bottom), a Falcon page with an Overview, a Mods and a Logs tab, and a Settings page.
+The interface follows the layout of launchers such as Modrinth App, in Falcon's red and black: a left sidebar with the Home, Mods, Shaders and Logs pages, Settings, and your account at the bottom; Home is the Falcon instance with its hero and Play button, an overview of the game files and the account.
 
 ## Build
 

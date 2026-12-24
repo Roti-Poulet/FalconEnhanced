@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { call } from '../bridge';
 import { dashedUuid } from '../format';
-import { Check, Copy, Gear, HomeIcon, SignOut } from '../icons';
+import { Box, Check, Copy, Gear, HomeIcon, SignOut, Sparkles, Terminal } from '../icons';
 import { falconLogo } from '../logo';
 import type { Account } from '../types';
 import { Avatar } from './Avatar';
 
-export type Page = 'home' | 'settings';
+export type Page = 'home' | 'mods' | 'shaders' | 'logs' | 'settings';
 
 function NavButton({ label, active, onClick, children }: { label: string; active: boolean; onClick: () => void; children: ReactNode }) {
   return (
@@ -85,7 +85,7 @@ export function Sidebar({ page, onPage, account, running }: { page: Page; onPage
   return (
     <nav className="sidebar" aria-label="Main">
       <div className="sidebar-mark">
-        <img src={falconLogo} alt="" width={26} height={26} draggable={false} />
+        <img src={falconLogo} alt="" width={30} height={30} draggable={false} />
         <span>Falcon</span>
       </div>
       <div className="sidebar-group">
@@ -93,11 +93,22 @@ export function Sidebar({ page, onPage, account, running }: { page: Page; onPage
           <HomeIcon size={18} />
           {running && <span className="nav-live" aria-label="Falcon is running" />}
         </NavButton>
+        <NavButton label="Mods" active={page === 'mods'} onClick={() => onPage('mods')}>
+          <Box size={18} />
+        </NavButton>
+        <NavButton label="Shaders" active={page === 'shaders'} onClick={() => onPage('shaders')}>
+          <Sparkles size={18} />
+        </NavButton>
+        <NavButton label="Logs" active={page === 'logs'} onClick={() => onPage('logs')}>
+          <Terminal size={18} />
+        </NavButton>
+      </div>
+      <div className="sidebar-group sidebar-foot">
         <NavButton label="Settings" active={page === 'settings'} onClick={() => onPage('settings')}>
           <Gear size={18} />
         </NavButton>
+        {account && account.hasProfile && <AccountMenu account={account} />}
       </div>
-      <div className="sidebar-group sidebar-foot">{account && account.hasProfile && <AccountMenu account={account} />}</div>
     </nav>
   );
 }

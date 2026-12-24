@@ -29,7 +29,12 @@ export function SettingsPage({ state }: { state: LauncherState }) {
   const account = state.account;
   return (
     <div className="page narrow">
-      <h1 className="page-title">Settings</h1>
+      <header className="page-head">
+        <div>
+          <h1>Settings</h1>
+          <p>How the launcher updates, where its files live, and the account it uses.</p>
+        </div>
+      </header>
 
       <section className="card">
         <h2>General</h2>

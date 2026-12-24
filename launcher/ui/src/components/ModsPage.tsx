@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { call } from '../bridge';
 import { formatCount } from '../format';
-import { Check, Download, Folder, Search, ShieldAlert, Spinner } from '../icons';
+import { Box, Check, Download, Folder, Search, ShieldAlert, Spinner } from '../icons';
 import type { LauncherState, ModHit, ModSearchResult } from '../types';
 import { ErrorCard } from './ErrorCard';
 
@@ -18,7 +18,13 @@ function ModCard({ hit, state, onInstall, failure }: { hit: ModHit; state: Launc
   const busy = state.mods.busy[hit.projectId];
   return (
     <li className={hit.blocked ? 'mod blocked' : 'mod'}>
-      {hit.icon ? <img className="mod-icon" src={hit.icon} alt="" width={64} height={64} draggable={false} /> : <span className="mod-icon placeholder" aria-hidden="true" />}
+      {hit.icon ? (
+        <img className="mod-icon" src={hit.icon} alt="" width={64} height={64} draggable={false} />
+      ) : (
+        <span className="mod-icon placeholder" aria-hidden="true">
+          <Box size={26} />
+        </span>
+      )}
       <div className="mod-text">
         <div className="mod-head">
           <span className="mod-title">{hit.title}</span>
@@ -26,7 +32,9 @@ function ModCard({ hit, state, onInstall, failure }: { hit: ModHit; state: Launc
         </div>
         <p className="mod-desc">{hit.description}</p>
         <div className="mod-meta">
-          <span>{formatCount(hit.downloads)} downloads</span>
+          <span>
+            <Download size={13} /> {formatCount(hit.downloads)} downloads
+          </span>
           {hit.categories.slice(0, 4).map((category) => (
             <span className="chip" key={category}>
               {category}
@@ -60,7 +68,7 @@ function ModCard({ hit, state, onInstall, failure }: { hit: ModHit; state: Launc
   );
 }
 
-/** Said at the top of the tab, always: optimization mods are not compatible with Falcon, and the launcher does not install them. */
+/** Said at the top of the page, always: optimization mods are not compatible with Falcon, and the launcher does not install them. */
 function OptimizationNotice({ state }: { state: LauncherState }) {
   return (
     <>
@@ -100,7 +108,7 @@ function OptimizationNotice({ state }: { state: LauncherState }) {
   );
 }
 
-/** The Mods tab: search Modrinth for mods of this game version and install their .jar into Falcon's mods folder. */
+/** The Mods page: search Modrinth for mods of this game version and install their .jar into Falcon's mods folder. */
 export function ModsPage({ state }: { state: LauncherState }) {
   const [text, setText] = useState('');
   const [loader, setLoader] = useState('');
@@ -146,10 +154,23 @@ export function ModsPage({ state }: { state: LauncherState }) {
 
   const more = hits.length < total;
   return (
-    <div className="stack">
-      <OptimizationNotice state={state} />
-      <section className="card mods-bar">
-        <div className="mods-search">
+    <div className="page">
+      <header className="page-head">
+        <div>
+          <h1>Mods</h1>
+          <p>Browse Modrinth for mods of Minecraft {state.mods.gameVersion} and install them into Falcon&rsquo;s mods folder.</p>
+        </div>
+        <div className="page-head-actions">
+          <button className="btn on-crimson" onClick={() => void call('openFolder', { which: 'mods' })}>
+            <Folder size={15} /> Open mods folder
+          </button>
+        </div>
+      </header>
+
+      <div className="stack">
+        <OptimizationNotice state={state} />
+
+        <section className="card toolbar">
           <label className="search">
             <Search size={15} />
             <input type="search" placeholder={`Search mods for Minecraft ${state.mods.gameVersion}`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} aria-label="Search mods" />
@@ -161,36 +182,36 @@ export function ModsPage({ state }: { state: LauncherState }) {
               </option>
             ))}
           </select>
-          <button className="btn small" onClick={() => void call('openFolder', { which: 'mods' })}>
-            <Folder size={14} /> Open mods folder
-          </button>
-        </div>
-        <p className="muted mods-note">
+        </section>
+
+        <p className="muted page-note">
           Mods come from <strong>Modrinth</strong> and are saved as .jar files in <span className="path">{state.mods.dir}</span>. Falcon is not built on Java, so it does not run .jar mods itself yet; installing one only puts the file there.
         </p>
-      </section>
 
-      {error && <ErrorCard error={error} onRetry={() => search(text.trim(), loader, 0)} />}
+        {error && <ErrorCard error={error} onRetry={() => search(text.trim(), loader, 0)} />}
 
-      <ul className="mods">
-        {hits.map((hit) => (
-          <ModCard key={hit.projectId} hit={hit} state={state} onInstall={install} failure={failures[hit.projectId]} />
-        ))}
-      </ul>
+        {hits.length > 0 && (
+          <ul className="content-list">
+            {hits.map((hit) => (
+              <ModCard key={hit.projectId} hit={hit} state={state} onInstall={install} failure={failures[hit.projectId]} />
+            ))}
+          </ul>
+        )}
 
-      {loading && (
-        <div className="mods-status" role="status">
-          <Spinner size={16} /> {hits.length === 0 ? 'Looking on Modrinth…' : 'Loading…'}
-        </div>
-      )}
-      {!loading && !error && hits.length === 0 && <div className="mods-status">No mods found{text ? ` for “${text}”` : ''}.</div>}
-      {!loading && more && (
-        <div className="btn-row mods-more">
-          <button className="btn" onClick={() => search(text.trim(), loader, hits.length)}>
-            Show more
-          </button>
-        </div>
-      )}
+        {loading && (
+          <div className="list-status" role="status">
+            <Spinner size={16} /> {hits.length === 0 ? 'Looking on Modrinth…' : 'Loading…'}
+          </div>
+        )}
+        {!loading && !error && hits.length === 0 && <div className="list-status">No mods found{text ? ` for “${text}”` : ''}.</div>}
+        {!loading && more && (
+          <div className="btn-row list-more">
+            <button className="btn" onClick={() => search(text.trim(), loader, hits.length)}>
+              Show more
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
