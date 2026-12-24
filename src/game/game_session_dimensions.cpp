@@ -58,6 +58,7 @@ bool GameSession::prepareDimension(int dimension) {
     // What the player left there before.
     WorldSave saved;
     std::string readError;
+    finishSaving();
     if (info_.madeByFalcon && readWorldSave(dimensionSavePath(dimension), saved, *dim.edits, *registry_, readError)) {
         dim.items = std::move(saved.items);
         dim.orbs = std::move(saved.orbs);

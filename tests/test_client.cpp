@@ -65,6 +65,8 @@ int main() {
     test_world_storage();
     test_terrain();
     test_mesher();
+    test_distance_sort();
+    test_facing_runs();
     test_survival_hud();
     test_system_info();
     test_world_sounds();

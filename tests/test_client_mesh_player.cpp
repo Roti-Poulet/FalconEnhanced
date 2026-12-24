@@ -1,6 +1,11 @@
 // Client tests: mesh, player.
 #include "test_support.hpp"
 
+#include "falcon/util/distance_sort.hpp"
+#include "falcon/util/facing_runs.hpp"
+
+#include <algorithm>
+
 void test_mesher() {
     using falcon::Block;
     using falcon::kMeshScale;
@@ -120,7 +125,7 @@ void test_mesher() {
     {
         struct Turned : falcon::BlockRenderProvider {
             falcon::StateRender stone, air;
-            explicit Turned(bool overlayOnEast) {
+            explicit Turned(bool overlayOnEast, bool overlayUpright = true) {
                 auto quads = std::make_shared<std::vector<falcon::ModelQuad>>();
                 const float corners[6][4][3] = {{{1, 1, 1}, {1, 0, 1}, {1, 0, 0}, {1, 1, 0}}, {{0, 1, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 1}},
                                                 {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}}, {{0, 0, 1}, {0, 0, 0}, {1, 0, 0}, {1, 0, 1}},
@@ -136,7 +141,13 @@ void test_mesher() {
                     q.cullFace = static_cast<std::int8_t>(face);
                     quads->push_back(q);
                 }
-                if (overlayOnEast) quads->push_back((*quads)[falcon::kEast]);
+                if (overlayOnEast) {
+                    falcon::ModelQuad over = (*quads)[falcon::kEast];
+                    over.layer = 8;
+                    over.type = falcon::RenderType::Cutout;
+                    if (!overlayUpright) std::rotate(over.uv.begin(), over.uv.begin() + 1, over.uv.end());
+                    quads->push_back(over);
+                }
                 falcon::ModelPart part;
                 part.variants.resize(2);
                 for (auto& v : part.variants) {
@@ -154,13 +165,28 @@ void test_mesher() {
         floor.fillLayers(0, 1, cb.stone);
         const Turned turned(false), withOverlay(true);
         CHECK(turned.stone.mergeFaces == 63);
-        CHECK(withOverlay.stone.mergeFaces == (63 & ~(1 << falcon::kEast)));
+        CHECK(withOverlay.stone.mergeFaces == 63);
+        CHECK(withOverlay.stone.overlayFaces == (1 << falcon::kEast));
         const auto off = meshSection(around(floor.build()), turned, 0, 0, 0);
         const auto on = meshSection(around(floor.build()), turned, 0, 0, 0, true, true, true);
         CHECK(falcon::quadCount(off.opaque.size()) == 256 + 256 + 64);
         CHECK(falcon::quadCount(on.opaque.size()) == 6);
-        // The side with a second quad stays block by block, each block once: 16 of it, twice.
-        CHECK(falcon::quadCount(meshSection(around(floor.build()), withOverlay, 0, 0, 0, true, true, true).opaque.size()) == 5 + 32);
+        // The overlay merges with the side under it: one more quad, cut out, with the very corners of the solid one.
+        const auto over = meshSection(around(floor.build()), withOverlay, 0, 0, 0, true, true, true);
+        CHECK(falcon::quadCount(over.opaque.size()) == 6);
+        CHECK(falcon::quadCount(over.cutout.size()) == 1);
+        int matched = 0;
+        for (const auto& v : over.cutout) {
+            CHECK(v.layer == 8);
+            for (const auto& w : over.opaque) matched += w.x == v.x && w.y == v.y && w.z == v.z && w.u == v.u && w.v == v.v && w.x == 16 * kMeshScale;
+        }
+        CHECK(matched >= 4);
+        // An overlay whose picture is turned keeps its side block by block: 16 of it, the solid picture and the overlay.
+        const Turned turnedOverlay(true, false);
+        CHECK(turnedOverlay.stone.mergeFaces == (63 & ~(1 << falcon::kEast)));
+        const auto kept = meshSection(around(floor.build()), turnedOverlay, 0, 0, 0, true, true, true);
+        CHECK(falcon::quadCount(kept.opaque.size()) == 5 + 16);
+        CHECK(falcon::quadCount(kept.cutout.size()) == 16);
     }
 
     // Different pictures do not merge.
@@ -813,4 +839,53 @@ void test_player_sneak_edge_and_poses() {
         r.ticks(3);
         CHECK(r.p.pose() == falcon::PlayerPose::Standing && !r.p.isMovingSlowly());
     }
+}
+
+// The order of the visible sections: the same as a plain sort, below and above the size where the radix sort takes over.
+void test_distance_sort() {
+    struct Item {
+        float distance2;
+        int id;
+    };
+    std::vector<Item> scratch;
+    std::uint32_t seed = 1;
+    for (const std::size_t count : {std::size_t{0}, std::size_t{7}, falcon::kRadixSortFrom - 1, falcon::kRadixSortFrom, std::size_t{6000}}) {
+        std::vector<Item> items(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            items[i] = {static_cast<float>(seed >> 12) / 8.0f, static_cast<int>(i)};
+        }
+        std::vector<float> expected;
+        for (const Item& it : items) expected.push_back(it.distance2);
+        std::sort(expected.begin(), expected.end());
+        const std::vector<Item> original = items;
+        falcon::sortByDistance(items, scratch);
+        CHECK(items.size() == count);
+        std::vector<bool> seen(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            CHECK(items[i].distance2 == expected[i]);
+            const auto id = static_cast<std::size_t>(items[i].id);
+            CHECK(!seen[id] && original[id].distance2 == items[i].distance2);
+            seen[id] = true;
+        }
+    }
+}
+
+// The runs a section is drawn in: hidden groups split them unless they are small, and hidden plants (the last group) are never drawn.
+void test_facing_runs() {
+    const std::array<int, 5> groups{8, 4, 0, 1000, 16};
+    const auto runs = [&](std::array<bool, 5> seen, std::uint32_t gap) {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+        falcon::forEachVisibleRun(groups, seen, gap, [&](std::uint32_t first, std::uint32_t count) { out.emplace_back(first, count); });
+        return out;
+    };
+    using Runs = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+    CHECK((runs({true, true, true, true, true}, 0) == Runs{{0, 1028}}));
+    CHECK((runs({true, false, true, true, true}, 0) == Runs{{0, 8}, {12, 1016}}));
+    CHECK((runs({true, false, true, true, true}, 4) == Runs{{0, 1028}}));
+    CHECK((runs({true, true, false, false, true}, 256) == Runs{{0, 12}, {1012, 16}}));
+    CHECK((runs({false, true, false, true, false}, 0) == Runs{{8, 1004}}));
+    CHECK(runs({false, false, false, false, false}, 256).empty());
+    CHECK(falcon::isGroundPlant("minecraft:short_grass") && falcon::isGroundPlant("poppy") && falcon::isGroundPlant("leaf_litter"));
+    CHECK(!falcon::isGroundPlant("grass_block") && !falcon::isGroundPlant("potted_poppy") && !falcon::isGroundPlant("wheat") && !falcon::isGroundPlant("oak_leaves"));
 }

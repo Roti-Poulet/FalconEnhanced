@@ -283,6 +283,8 @@ void test_block_registry();
 void test_world_storage();
 void test_terrain();
 void test_mesher();
+void test_distance_sort();
+void test_facing_runs();
 void test_player_input_and_walking();
 void test_player_jump_and_fall();
 void test_player_flying();

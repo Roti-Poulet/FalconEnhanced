@@ -341,6 +341,7 @@ bool WorldEdits::fromNbt(const NbtTag& tag, const BlockRegistry& registry) {
 
 std::string WorldEdits::saveRegions(const std::filesystem::path& directory, const BlockRegistry& registry) {
     std::vector<RegionSnapshot> regions;
+    std::vector<ChunkPos> taken;  // the chunks marked dirty when the snapshot was made
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (dirty_.empty()) return {};
@@ -362,13 +363,17 @@ std::string WorldEdits::saveRegions(const std::filesystem::path& directory, cons
             });
         }
         std::sort(regions.begin(), regions.end(), [](const RegionSnapshot& a, const RegionSnapshot& b) { return a.x != b.x ? a.x < b.x : a.z < b.z; });
+        // Unmarked now, not after the write: a block changed while the files are written marks its chunk again and goes out with the next save.
+        taken.assign(dirty_.begin(), dirty_.end());
+        dirty_.clear();
     }
     for (const RegionSnapshot& region : regions) {
         const std::string error = writeFileAtomically(regionFile(directory, region.x, region.z), wrap(kRegionMagic, encodeRegion(region, registry)));
-        if (!error.empty()) return error;
-        // The file is on disk: its chunks no longer need saving. (The others stay marked if a later region fails.)
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& [pos, edits] : region.chunks) dirty_.erase(pos);
+        if (!error.empty()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            dirty_.insert(taken.begin(), taken.end());  // (all of them are written again: which ones made it is not worth keeping track of)
+            return error;
+        }
     }
     return {};
 }

@@ -224,8 +224,8 @@ terrain): rolling hills 14 227 to 13 089 (-8 %), walls and overhangs 6 760 to 2 
 (among them those with several random variants) do not take part.
 
 **Merge Block Variants** (Video Settings, off by default and set by no preset; `mergeVariants:true` in `falcon_options.txt`): experimental. The sides of a block with
-random variants that are one full picture, the same in every variant but for its turn, are drawn unturned and merged. A side with a second quad on it (the sides of a
-grass block) stays as it was. Not yet measured in the game.
+random variants that are one full picture, the same in every variant but for its turn, are drawn unturned and merged. The sides of a grass block are merged too: the
+green edge lying on them is a second quad with the very corners of the dirt side under it (split further only where the biome colour changes). Not yet measured in the game.
 
 ## Mesher CPU (2026-12-21)
 
@@ -233,3 +233,17 @@ The greedy mask is no longer cleared before every slice (the merge leaves it emp
 `meshSection` over 24 synthetic sections (grass, dirt, stone, water, noisy sky light; not game terrain): 119.6 M to 100.0 M instructions (callgrind, -16 %), about
 430 to 355 us a section in alternated timed runs. The meshes are byte for byte the same. This is worker-thread time: chunks appear sooner, the frame itself is
 not shorter.
+
+## Visible section order (2026-12-23)
+
+With occlusion culling on, the visible sections are sorted nearest first every frame. From 2048 sections up (a render distance of about 20 or more) this is now a
+radix sort on the distance (`util/distance_sort.hpp`). In a synthetic timing of the sort alone, 5532 sections (render distance 32) took 150-250 µs with `std::sort` and
+40-50 µs with the radix sort; at 8 and 16 the sort is 3-15 µs and is left as it was. Not measured in the game.
+
+## Mesh copy, plant distance and autosave (2026-12-23)
+
+* The renderer no longer keeps a copy of every section's mesh in memory. It was used to put the quads that face the camera first; now a section gives one draw
+  command for each run of them (1 to 3 where it gave one, with small hidden gaps drawn through). The memory saved is about the F3 "meshes" figure. Not measured in the game.
+* **Limit Plant Distance** / **Plant Distance** (Video Settings, off by default): grass, ferns, flowers and ground foliage sit at the end of each section's cutout
+  quads and are left out beyond that many chunks, with no remeshing. Not measured in the game.
+* The five-minute autosave copies what it needs on the frame thread and writes the files on a thread of its own. Leaving the world and `/save-all` still write at once.

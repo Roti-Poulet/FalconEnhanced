@@ -54,6 +54,7 @@ struct VideoSettingsModel {
         std::function<void(GameOptions&, int)> write;
         std::function<void(GameOptions&, int)> set;
         std::function<bool(const GameOptions&)> enabled;  // (empty: always)
+        std::function<int(const GameOptions&)> maxOf;     // Range whose end follows another option (empty: `max` stays)
         float hover = 0.0f;                            // 0..1, eased: the red of the hovered row
     };
     struct Page {
@@ -337,6 +338,16 @@ void buildPages(VideoSettingsModel& m, ScreenServices& services, const std::func
              "Experimental. Stone, dirt, sand, grass tops and other blocks with random variants are drawn unturned, so that their faces merge: fewer triangles, "
              "but the pattern repeats visibly. No preset changes this.",
              Impact::Medium, &GameOptions::mergeVariants, false);
+    b.toggle(1, 3, "Limit Plant Distance", "Draws grass, ferns, flowers and ground foliage only near you, out to the Plant Distance. Fewer triangles; they appear as you walk up.",
+             Impact::Medium, &GameOptions::limitPlantDistance, false);
+    {
+        Option& plants = b.range(
+            1, 3, "Plant Distance", "How far grass, flowers and ground foliage are drawn. Never further than the Render Distance.", Impact::Medium, 2, 32,
+            [](const GameOptions& g) { return std::clamp(g.plantDistance, 2, std::max(2, g.renderDistance)); },
+            [](GameOptions& g, int v) { g.plantDistance = v; }, chunks, false);
+        plants.enabled = [](const GameOptions& g) { return g.limitPlantDistance; };
+        plants.maxOf = [](const GameOptions& g) { return std::max(2, g.renderDistance); };
+    }
     b.intRange(1, 3, tr("options.accessibility.menu_background_blurriness"), tr("options.accessibility.menu_background_blurriness.tooltip"), Impact::Low, 0, 10,
                &GameOptions::menuBackgroundBlurriness, offOr, true);
 
@@ -1155,6 +1166,7 @@ void VideoSettingsScreen::render(GuiGraphics& g, int mouseX, int mouseY, const F
             rowTop += 9 + 8;
         }
         for (Option* option : block.options) {
+            if (option->maxOf) option->max = option->maxOf(m.pending);
             const int y = rowTop;
             rowTop += kWidgetHeight + kItemMargin;
             if (y + kWidgetHeight < l.listY || y > l.listY + l.listHeight) continue;
@@ -1458,6 +1470,7 @@ bool VideoSettingsScreen::mouseClicked(double x, double y, int button) {
         if (y < row.y || y >= row.y + kWidgetHeight) continue;
         Option& o = *row.option;
         if (o.enabled && !o.enabled(m.pending)) return true;
+        if (o.maxOf) o.max = o.maxOf(m.pending);
         const int controlWidth = std::min(static_cast<int>(static_cast<float>(itemWidth) * 0.5f) - 8, 120);
         const int controlX = l.listX + itemWidth - controlWidth - 8;
         if (x < controlX) return true;

@@ -2,6 +2,8 @@
 #include "falcon/render/world_renderer.hpp"
 #include "falcon/gfx/iris_pipeline.hpp"
 #include "falcon/jvm/vm.hpp"
+#include "falcon/util/distance_sort.hpp"
+#include "falcon/util/facing_runs.hpp"
 #include "falcon/util/log.hpp"
 #include "world_renderer_internal.hpp"
 
@@ -428,7 +430,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                        visible_.end());
     }
     if (occlusionNow) {  // (draw the nearest sections first, so the depth test rejects the hidden pixels of the ones behind)
-        std::sort(visible_.begin(), visible_.end(), [](const VisibleSection& a, const VisibleSection& b) { return a.distance2 < b.distance2; });
+        sortByDistance(visible_, visibleScratch_);
     }
     visibleChunksValid_ = false;  // isChunkVisible() builds the set from visible_ when it is first asked
     // Water and the like are drawn farthest first (they blend over what is behind them).
@@ -450,31 +452,26 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     // shifted and quads that sit inside their block). Back faces were thrown away after the vertex work before; now they cost nothing.
     // `emit(first, length)` gets each run of vertices (in the section's part) that is to be drawn.
     static const bool everything = std::getenv("FALCON_NO_FACING_CULL") != nullptr;  // (for checking that the picture is the same without it)
+    // Ground plants beyond the Plant Distance are left out, chunk by chunk.
+    const int cameraChunkX = chunkOf(static_cast<int>(std::floor(camera.x))), cameraChunkZ = chunkOf(static_cast<int>(std::floor(camera.z)));
+    const auto plantsShown = [&](const VisibleSection& v) {
+        const int dx = v.chunkX - cameraChunkX, dz = v.chunkZ - cameraChunkZ;
+        return plantDistance_ <= 0 || dx * dx + dz * dz <= plantDistance_ * plantDistance_;
+    };
+    // The vertices of the plants at the end of the cutout part that are not to be drawn.
+    const auto hiddenPlants = [&](const VisibleSection& v) { return plantsShown(v) ? 0 : v.section->cutoutGroups[kPlantFacing]; };
+    // Small gaps are drawn through (see forEachVisibleRun). Direct3D 11 makes one draw call of every command of a multi-draw, so there a command costs more.
+    const std::uint32_t gapLimit = everything ? 0u : gfxActiveApi() == GraphicsApi::Direct3D11 ? 2048u : 256u;
     const auto forEachRun = [&](const VisibleSection& v, const std::array<int, kFacingGroups>& groups, const auto& emit) {
-        bool seen[kFacingGroups];
-        for (int g = 0; g < kFacingGroups; ++g) {
+        std::array<bool, kFacingGroups> seen{};
+        for (std::size_t g = 0; g < kFacingGroups; ++g) {
             const int face = kFacingGroupFace[g];
-            seen[g] = everything || face == kFacingGroups - 1 ||
+            seen[g] = everything || face >= kFaceCount ||
                       (face == 0 ? v.ox < 1.0f : face == 1 ? v.ox > -17.0f : face == 2 ? v.oy < 1.0f : face == 3 ? v.oy > -17.0f : face == 4 ? v.oz < 1.0f : v.oz > -17.0f);
+            if (face == kPlantFacing && !plantsShown(v)) seen[g] = false;
         }
-        std::uint32_t offset = 0, runStart = 0, runLength = 0;
-        const auto flush = [&] {
-            if (runLength == 0) return;
-            emit(runStart, runLength);
-            runLength = 0;
-        };
-        for (int g = 0; g < kFacingGroups; ++g) {
-            const auto count = static_cast<std::uint32_t>(groups[static_cast<std::size_t>(g)]);
-            if (count == 0) continue;
-            if (seen[g]) {
-                if (runLength == 0) runStart = offset;
-                runLength += count;
-            } else {
-                flush();
-            }
-            offset += count;
-        }
-        flush();
+        // (hidden plants are at the very end, after the last run: no gap limit brings them back)
+        forEachVisibleRun(groups, seen, gapLimit, emit);
     };
 
     // Drawing the opaque part, the cutout part (leaves, plants, glass: texels with less than half alpha are discarded - the game's own
@@ -496,74 +493,6 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             }
         }
     }
-    // While the Chunk Fade is on, the sections that are mid-fade are left out of the multi-draw batch and drawn one by one afterwards (see below): everything else keeps the
-    // fast path.
-    // The face groups visible from the camera (the groups of directions that turn away are not drawn; the section's vertices
-    // are kept with the visible groups first, reordered only when the camera crosses one of its planes).
-    static const bool everyFacing = std::getenv("FALCON_NO_FACING_CULL") != nullptr;
-    const auto facingMaskOf = [&](const VisibleSection& v) {
-        unsigned mask = 0;
-        for (int g = 0; g < kFacingGroups; ++g) {
-            const int face = kFacingGroupFace[g];
-            const bool seen = everyFacing || face == kFacingGroups - 1 ||
-                              (face == 0 ? v.ox < 1.0f : face == 1 ? v.ox > -17.0f : face == 2 ? v.oy < 1.0f : face == 3 ? v.oy > -17.0f : face == 4 ? v.oz < 1.0f : v.oz > -17.0f);
-            if (seen) mask |= 1u << g;
-        }
-        return mask;
-    };
-    std::vector<MeshVertex> reorderScratch;
-    const auto reorderSection = [&](GpuSection& s, unsigned mask, bool mergeParts) {
-        const int total = s.opaqueVertices + s.cutoutVertices;
-        if (total <= 0 || static_cast<int>(s.cpuVerts.size()) < total) {
-            s.facingMask = mask;
-            return;
-        }
-        // Direct3D 9: no rewriting in place while the camera moves (see uploadMesh: it sends most of the arena to the card again). The section is
-        // drawn whole, and the card culls the back faces.
-        if (gfxActiveApi() == GraphicsApi::Direct3D9) {
-            s.visibleOpaqueVertices = s.opaqueVertices;
-            s.visibleCutoutVertices = s.cutoutVertices;
-            s.facingMask = mask;
-            return;
-        }
-        reorderScratch.resize(static_cast<std::size_t>(total));
-        const auto groupStart = [](const std::array<int, kFacingGroups>& groups, int g) {
-            int sum = 0;
-            for (int i = 0; i < g; ++i) sum += groups[static_cast<std::size_t>(i)];
-            return sum;
-        };
-        int to = 0;
-        const auto copyGroups = [&](int base, const std::array<int, kFacingGroups>& groups, int want, int& visibleOut) {
-            for (int g = 0; g < kFacingGroups; ++g) {
-                if (((mask >> g) & 1u) != static_cast<unsigned>(want)) continue;
-                const int count = groups[static_cast<std::size_t>(g)];
-                if (count <= 0) continue;
-                std::memcpy(reorderScratch.data() + to, s.cpuVerts.data() + base + groupStart(groups, g), static_cast<std::size_t>(count) * sizeof(MeshVertex));
-                to += count;
-                if (want == 1) visibleOut += count;
-            }
-        };
-        if (mergeParts) {  // (one draw holds the visible opaque and cutout vertices together: their visible parts come first)
-            s.visibleOpaqueVertices = 0;
-            s.visibleCutoutVertices = 0;
-            copyGroups(0, s.opaqueGroups, 1, s.visibleOpaqueVertices);
-            copyGroups(s.opaqueVertices, s.cutoutGroups, 1, s.visibleCutoutVertices);
-            int hidden = 0;
-            copyGroups(0, s.opaqueGroups, 0, hidden);
-            copyGroups(s.opaqueVertices, s.cutoutGroups, 0, hidden);
-        } else {
-            s.visibleOpaqueVertices = 0;
-            s.visibleCutoutVertices = 0;
-            copyGroups(0, s.opaqueGroups, 1, s.visibleOpaqueVertices);
-            copyGroups(0, s.opaqueGroups, 0, s.visibleOpaqueVertices);
-            copyGroups(s.opaqueVertices, s.cutoutGroups, 1, s.visibleCutoutVertices);
-            copyGroups(s.opaqueVertices, s.cutoutGroups, 0, s.visibleCutoutVertices);
-        }
-        gl::BindBuffer(gl::ARRAY_BUFFER, arenaBuffer_);
-        gl::BufferSubData(gl::ARRAY_BUFFER, static_cast<gl::GLintptr>(s.arenaBase) * static_cast<gl::GLintptr>(sizeof(MeshVertex)),
-                          static_cast<gl::GLsizeiptr>(total) * static_cast<gl::GLsizeiptr>(sizeof(MeshVertex)), reorderScratch.data());
-        s.facingMask = mask;
-    };
     // A shader pack's own programs over the chunks: its shadow map first, then the gbuffers the pack
     // shades from. The game's world shader is left out (the pack replaces it), and one section is
     // drawn at a time because the pack is told where it is.
@@ -576,7 +505,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 drawArenaElements(v.section->translucentVertices / 4 * 6, static_cast<gl::GLint>(v.section->arenaBase) + v.section->opaqueVertices + v.section->cutoutVertices, arenaBuffer_);
                 return;
             }
-            const int vertices = v.section->opaqueVertices + v.section->cutoutVertices;
+            const int vertices = v.section->opaqueVertices + v.section->cutoutVertices - hiddenPlants(v);
             if (vertices == 0) return;
             drawArenaElements(static_cast<gl::GLsizei>(vertices / 4 * 6), static_cast<gl::GLint>(v.section->arenaBase), arenaBuffer_);
         };
@@ -638,12 +567,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         gl::Enable(gl::CULL_FACE);
     } else if (useMultiDraw_) {
         // Every pass's commands are made first and sent to the GPU in one go; then each pass is one call.
-        // Each visible section's vertices are kept with the groups that face the camera first (reordered only when the camera
-        // crosses one of the section's planes), so the whole opaque part and the whole cutout part are one command each.
-        for (const VisibleSection& v : visible_) {
-            const unsigned mask = facingMaskOf(v);
-            if (v.section->facingMask != mask) reorderSection(*const_cast<GpuSection*>(v.section), mask, false);
-        }
+        // A section gives one command for each run of quads that face the camera.
         commands_.clear();
         commandOffsets_.clear();
         const auto add = [&](const VisibleSection& v, std::uint32_t indexCount, std::int32_t baseVertex, float fade, float alphaCut) {
@@ -654,19 +578,24 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             commandOffsets_.push_back(fade);
             commandOffsets_.push_back(alphaCut);
         };
+        const auto addRuns = [&](const VisibleSection& v, const std::array<int, kFacingGroups>& groups, std::uint32_t base, float fade, float alphaCut, std::size_t* counted) {
+            forEachRun(v, groups, [&](std::uint32_t first, std::uint32_t length) {
+                add(v, length / 4 * 6, static_cast<std::int32_t>(base + first), fade, alphaCut);
+                if (counted != nullptr) {
+                    quads += length / 4;
+                    *counted += length / 4;
+                }
+            });
+        };
+        const auto cutoutBase = [](const GpuSection& s) { return s.arenaBase + static_cast<std::uint32_t>(s.opaqueVertices); };
         for (const VisibleSection& v : visible_) {
-            if (v.section->visibleOpaqueVertices == 0 || v.section->fade < 1.0f) continue;  // (a section that is fading is drawn apart)
-            add(v, static_cast<std::uint32_t>(v.section->visibleOpaqueVertices / 4 * 6), static_cast<std::int32_t>(v.section->arenaBase), 1.0f, 0.0f);
-            quads += static_cast<std::size_t>(v.section->visibleOpaqueVertices / 4);
-            quadsOpaque += static_cast<std::size_t>(v.section->visibleOpaqueVertices / 4);
+            if (v.section->opaqueVertices == 0 || v.section->fade < 1.0f) continue;  // (a section that is fading is drawn apart)
+            addRuns(v, v.section->opaqueGroups, v.section->arenaBase, 1.0f, 0.0f, &quadsOpaque);
         }
         const std::size_t cutoutBegin = commands_.size();
         for (const VisibleSection& v : visible_) {
-            if (v.section->visibleCutoutVertices == 0 || v.section->fade < 1.0f) continue;
-            add(v, static_cast<std::uint32_t>(v.section->visibleCutoutVertices / 4 * 6),
-                static_cast<std::int32_t>(v.section->arenaBase + static_cast<std::uint32_t>(v.section->opaqueVertices)), 1.0f, 0.5f);
-            quads += static_cast<std::size_t>(v.section->visibleCutoutVertices / 4);
-            quadsCutout += static_cast<std::size_t>(v.section->visibleCutoutVertices / 4);
+            if (v.section->cutoutVertices == 0 || v.section->fade < 1.0f) continue;
+            addRuns(v, v.section->cutoutGroups, cutoutBase(*v.section), 1.0f, 0.5f, &quadsCutout);
         }
         const std::size_t translucentBegin = commands_.size();
         for (const VisibleSection* v : translucentOrder_) {
@@ -684,13 +613,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             for (const VisibleSection& v : visible_) {
                 if (v.section->fade >= 1.0f) continue;
                 const float fade = v.section->fade;
-                if (v.section->visibleOpaqueVertices > 0) {
-                    add(v, static_cast<std::uint32_t>(v.section->visibleOpaqueVertices / 4 * 6), static_cast<std::int32_t>(v.section->arenaBase), fade, 0.0f);
-                }
-                if (v.section->visibleCutoutVertices > 0) {
-                    add(v, static_cast<std::uint32_t>(v.section->visibleCutoutVertices / 4 * 6),
-                        static_cast<std::int32_t>(v.section->arenaBase + static_cast<std::uint32_t>(v.section->opaqueVertices)), fade, 0.5f);
-                }
+                addRuns(v, v.section->opaqueGroups, v.section->arenaBase, fade, 0.0f, nullptr);
+                addRuns(v, v.section->cutoutGroups, cutoutBase(*v.section), fade, 0.5f, nullptr);
                 if (v.section->translucentVertices > 0) {
                     add(v, static_cast<std::uint32_t>(v.section->translucentVertices / 4 * 6),
                         static_cast<std::int32_t>(v.section->arenaBase) + v.section->opaqueVertices + v.section->cutoutVertices, fade, 0.01f);
@@ -791,19 +715,15 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         // colour step use the discard-free variant exactly as the batch above does (see there).
         gl::BindVertexArray(arenaVao_);  // (every section's mesh lives in the one arena buffer: the vertex array is bound once)
         if (combineOpaqueCutout_) {
-            // Direct3D 9 has no multi-draw and is slow at a draw call per run: each section's visible opaque and cutout
-            // vertices are put first (reordered only when the camera crosses one of its planes) and drawn in one alpha-tested
-            // call (opaque texels are opaque, so the threshold leaves them be), then its translucent part in one more.
-            for (const VisibleSection& v : visible_) {
-                const unsigned mask = facingMaskOf(v);
-                if (v.section->facingMask != mask) reorderSection(*const_cast<GpuSection*>(v.section), mask, true);
-            }
+            // Direct3D 9 has no multi-draw and is slow at a draw call per run: each section's opaque and cutout vertices are drawn whole in one
+            // alpha-tested call (opaque texels are opaque, so the threshold leaves them be; the card culls the back faces), then its translucent part in one more.
             world_.use();
             bindTerrainState(uni_);
             gl::BindVertexArray(arenaVao_);
             gl::Uniform1f(uni_.alphaCut, 0.5f);
             const auto drawWhole = [&](const VisibleSection& v) {
-                const int visibleVertices = v.section->visibleOpaqueVertices + v.section->visibleCutoutVertices;
+                const int cutout = v.section->cutoutVertices - hiddenPlants(v);
+                const int visibleVertices = v.section->opaqueVertices + cutout;
                 if (visibleVertices == 0) return;
                 gl::Uniform3f(uni_.offset, v.ox, v.oy, v.oz);
                 const bool fadingIn = v.section->fade < 1.0f;
@@ -814,8 +734,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 }
                 drawArenaElements(static_cast<gl::GLsizei>(visibleVertices / 4 * 6), static_cast<gl::GLint>(v.section->arenaBase), arenaBuffer_);
                 quads += static_cast<std::size_t>(visibleVertices / 4);
-                quadsOpaque += static_cast<std::size_t>(v.section->visibleOpaqueVertices / 4);
-                quadsCutout += static_cast<std::size_t>(v.section->visibleCutoutVertices / 4);
+                quadsOpaque += static_cast<std::size_t>(v.section->opaqueVertices / 4);
+                quadsCutout += static_cast<std::size_t>(cutout / 4);
                 ++drawCalls;
                 ++drawCommands;
                 if (fadingIn) {
@@ -1125,7 +1045,7 @@ void WorldRenderer::collectVisibleByScan(const Camera& camera, const Frustum& fr
         const float cy = oy + 8.0f;
         visible_.push_back({&section, ox, oy, oz, horizontal2 + cy * cy, key.x, key.z});
     }
-    std::sort(visible_.begin(), visible_.end(), [](const VisibleSection& a, const VisibleSection& b) { return a.distance2 < b.distance2; });
+    sortByDistance(visible_, visibleScratch_);
 }
 
 // The sections that may be seen, found by walking from the camera's own section through the faces that connect. A section is reached

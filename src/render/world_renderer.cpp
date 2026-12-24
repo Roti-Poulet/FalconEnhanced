@@ -1342,10 +1342,6 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     s.translucentVertices = result.translucentVertices;
     s.opaqueGroups = result.opaqueGroups;
     s.cutoutGroups = result.cutoutGroups;
-    s.visibleOpaqueVertices = s.opaqueVertices;
-    s.visibleCutoutVertices = s.cutoutVertices;
-    s.facingMask = 0xFFFFFFFFu;
-    s.cpuVerts = std::move(result.vertices);
     meshBytes_ += static_cast<std::size_t>(verts) * sizeof(MeshVertex);
     quadsTotal_ += verts / 4;
 }
