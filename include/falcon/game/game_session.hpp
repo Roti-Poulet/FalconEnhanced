@@ -81,6 +81,7 @@
 #include <unordered_set>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace falcon {
@@ -430,7 +431,7 @@ public:
     // ---- saving ----
     // Writes the player, the items lying about and every changed block to <world>/falcon_save.dat. Only worlds Falcon made are saved (a world made by
     // Minecraft is not ours to write into), and not from test runs (a pinned camera, --capture, --bench) unless FALCON_SAVE=1. Also done every five minutes.
-    void save();
+    void save(bool inBackground = false);
     void setSavingEnabled(bool enabled) {
         savingEnabled_ = enabled;
         renderer_.setLodStoreWritable(enabled || std::getenv("FALCON_SAVE") != nullptr);  // (the LOD folder follows the save switch)
@@ -1212,6 +1213,10 @@ private:
     std::filesystem::path savePath_;
     bool savingEnabled_ = true;
     double lastSaveTicks_ = 0.0;
+    std::thread saveThread_;  // writes the autosave's files; joined before anything else reads or writes them
+    void finishSaving() {
+        if (saveThread_.joinable()) saveThread_.join();
+    }
     std::mt19937 rng_{std::random_device{}()};
     ItemEntities itemEntities_;
     std::vector<ItemPickup> pickups_;

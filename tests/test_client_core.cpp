@@ -661,6 +661,17 @@ void test_world_save() {
     CHECK(contents(dir / "edits" / "r.0.0.falcedit") == untouchedRegion);
     // A world that was never saved says nothing; a damaged file falls back on the spare, and with no spare says so.
     falcon::WorldSave none;
+    {   // A save that fails leaves its chunks marked: the next one writes them.
+        falcon::WorldEdits unsaved;
+        unsaved.set(1, 70, 2, falcon::commonBlocks().stone);
+        const auto blocked = dir / "not_a_directory";
+        std::ofstream(blocked) << "x";
+        CHECK(!unsaved.saveRegions(blocked / "edits", registry).empty());
+        CHECK(unsaved.saveRegions(dir / "retried", registry).empty());
+        falcon::WorldEdits back;
+        std::string note;
+        CHECK(back.loadRegions(dir / "retried", registry, note) && back.size() == 1);
+    }
     falcon::WorldEdits noneEdits;
     CHECK(!falcon::readWorldSave(dir / "missing.dat", none, noneEdits, registry, error) && error.empty());
     {

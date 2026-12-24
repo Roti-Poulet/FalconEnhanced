@@ -867,6 +867,7 @@ const StateRender* BlockModels::bake(Block block) const {
     const StateInfo& info = registry_.state(block);
     const BlockType& type = registry_.type(block);
     out->tintSource = static_cast<std::uint8_t>(tintSourceOf(type.name));
+    out->plant = isGroundPlant(type.name);
     out->tintConstant = constantTint(type.name);
     if (type.name == "redstone_wire") {  // RedStoneWireBlock.COLORS: the dust is dark red when it is off and brighter the stronger the signal
         const float f = static_cast<float>(std::atoi(std::string(registry_.get(block, "power")).c_str())) / 15.0f;
