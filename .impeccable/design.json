@@ -1,0 +1,40 @@
+{
+  "tokens": {
+    "color": {
+      "bg": "#0c0708",
+      "rail": "#130a0c",
+      "panel": "#1b0f12",
+      "panel-2": "#251318",
+      "panel-3": "#2f1920",
+      "inset": "#0f0709",
+      "line": "rgba(255,122,132,0.14)",
+      "line-2": "rgba(255,122,132,0.26)",
+      "line-3": "rgba(255,122,132,0.40)",
+      "text": "#f8eef0",
+      "text-2": "#ceb9bd",
+      "muted": "#a48a8f",
+      "crimson": "#8f1a26",
+      "crimson-deep": "#74121c",
+      "brand": "#f04452",
+      "brand-btn": "#d92b39",
+      "brand-btn-hover": "#e83846",
+      "brand-light": "#ff8d97",
+      "nav-active-surface": "#3d141b",
+      "green": "#6fe0a5",
+      "amber": "#f3b866",
+      "red": "#ff8894"
+    },
+    "radius": { "hero": 14, "card": 12, "inset": 10, "control": 9, "pill": 999 },
+    "font": {
+      "display": "Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI, system-ui, sans-serif",
+      "body": "Segoe UI Variable Text, Segoe UI, system-ui, sans-serif",
+      "mono": "Cascadia Mono, Consolas, monospace"
+    },
+    "space": [0, 4, 8, 10, 12, 14, 18, 20, 22, 24, 28]
+  },
+  "components": {
+    "shell": { "titlebarHeight": 44, "sidebarWidth": 232, "sidebarCollapsedWidth": 68, "window": "1100x700" },
+    "surfaces": [".hero", ".page-head", ".card", ".auth-banner", ".setup-banner", ".admonition", ".list-status"],
+    "controls": [".btn", ".btn.brand", ".btn.play", ".btn.on-crimson", ".btn.microsoft", ".nav-btn", ".seg-btn", ".search", ".select", ".switch"]
+  }
+}
