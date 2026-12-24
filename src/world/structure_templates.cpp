@@ -136,20 +136,24 @@ const std::vector<std::string>& coldRuins(bool big, int kind) {
 
 // The nether fossils (NetherFossilPieces.FOSSILS).
 const std::vector<std::string>& netherFossils() {
-    static std::vector<std::string> list;
-    if (list.empty()) {
-        for (int i = 1; i <= 14; ++i) list.push_back("nether_fossils/fossil_" + std::to_string(i));
-    }
+    static const std::vector<std::string> list = [] {
+        std::vector<std::string> out;
+        for (int i = 1; i <= 14; ++i) out.push_back("nether_fossils/fossil_" + std::to_string(i));
+        return out;
+    }();
     return list;
 }
 
 // The ruined portal templates (RuinedPortalStructure.STRUCTURE_LOCATION_PORTALS / _GIANT_PORTALS).
 const std::vector<std::string>& portalTemplates(bool giant) {
-    static std::vector<std::string> small, large;
-    if (small.empty()) {
-        for (int i = 1; i <= 10; ++i) small.push_back("ruined_portal/portal_" + std::to_string(i));
-        for (int i = 1; i <= 3; ++i) large.push_back("ruined_portal/giant_portal_" + std::to_string(i));
-    }
+    static const std::vector<std::string> all = [] {
+        std::vector<std::string> out;
+        for (int i = 1; i <= 10; ++i) out.push_back("ruined_portal/portal_" + std::to_string(i));
+        for (int i = 1; i <= 3; ++i) out.push_back("ruined_portal/giant_portal_" + std::to_string(i));
+        return out;
+    }();
+    static const std::vector<std::string> small(all.begin(), all.begin() + 10);
+    static const std::vector<std::string> large(all.begin() + 10, all.end());
     return giant ? large : small;
 }
 
