@@ -523,6 +523,7 @@ CommandSuggestions suggestCommands(const CommandTree& tree, const CommandContext
     std::vector<Walk> ends;
     walkText(tree, ctx, text, tree.root(), 0, ends);
     out.start = text.size();
+    std::vector<std::pair<std::string, const CommandNode*>> found;
     for (const Walk& w : ends) {
         const std::string partial = text.substr(w.tokenStart);
         const std::string partialLower = lower(partial);
@@ -535,20 +536,24 @@ CommandSuggestions suggestCommands(const CommandTree& tree, const CommandContext
         else from = visibleChildren(tree, *w.parent, ctx.cheats);
         for (const CommandNode* child : from) {
             if (!child->isArgument()) {
-                if (lower(child->name).compare(0, partialLower.size(), partialLower) == 0) out.list.push_back(child->name);
+                if (lower(child->name).compare(0, partialLower.size(), partialLower) == 0) found.push_back({child->name, child});
                 continue;
             }
             const bool names = child->parser == "minecraft:item_stack" || child->parser == "minecraft:block_state" || child->parser == "minecraft:block_predicate" ||
                                child->parser == "minecraft:resource" || child->parser == "minecraft:resource_key" || child->parser == "minecraft:resource_or_tag" ||
                                child->parser == "minecraft:resource_or_tag_key";
             for (const std::string& candidate : argumentCandidates(*child, ctx)) {
-                if (names ? matchesSubStr(partialLower, candidate) : lower(candidate).compare(0, partialLower.size(), partialLower) == 0) out.list.push_back(candidate);
+                if (names ? matchesSubStr(partialLower, candidate) : lower(candidate).compare(0, partialLower.size(), partialLower) == 0) found.push_back({candidate, child});
             }
         }
     }
     // (every ending is the same word being typed, so what a suggestion replaces starts at the same place)
-    std::sort(out.list.begin(), out.list.end(), [](const std::string& a, const std::string& b) { return lower(a) < lower(b); });
-    out.list.erase(std::unique(out.list.begin(), out.list.end()), out.list.end());
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return lower(a.first) < lower(b.first); });
+    for (const auto& entry : found) {
+        if (!out.list.empty() && !(lower(out.list.back()) < lower(entry.first))) continue;  // the same word twice: keep the first
+        out.list.push_back(entry.first);
+        out.nodes.push_back(entry.second);
+    }
     return out;
 }
 

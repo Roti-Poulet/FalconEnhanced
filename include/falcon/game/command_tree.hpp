@@ -78,6 +78,7 @@ struct CommandParse {
 struct CommandSuggestions {
     std::size_t start = 0;               // where in the text the word being typed begins: what a suggestion replaces
     std::vector<std::string> list;       // sorted
+    std::vector<const CommandNode*> nodes;  // the child each suggestion comes from, in the same order (a literal or an argument node)
     const CommandNode* parent = nullptr; // the node the next word follows
 };
 // What could be typed next, given the text up to the cursor (CommandDispatcher.getCompletionSuggestions).

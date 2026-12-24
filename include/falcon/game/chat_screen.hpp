@@ -46,7 +46,7 @@ private:
     // Does what a clicked piece of the log asks for (a link, a command, the clipboard), as the game's handleComponentClicked does.
     void runClick(const ChatClick& click);
     [[nodiscard]] std::string coloredInput() const;
-    [[nodiscard]] std::string coloredSuggestion(std::string_view chosen) const;
+    [[nodiscard]] std::string coloredSuggestion(std::string_view chosen, const CommandNode* node) const;
     [[nodiscard]] std::size_t suggestionStartChars() const;
     [[nodiscard]] std::size_t suggestionEndChars() const;
 

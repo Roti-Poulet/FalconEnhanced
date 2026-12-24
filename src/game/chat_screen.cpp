@@ -318,29 +318,26 @@ std::string ChatScreen::coloredInput() const {
     return out;
 }
 
-std::string ChatScreen::coloredSuggestion(std::string_view chosen) const {
-    if (services_.session == nullptr || input_.empty() || input_[0] != U'/' || chosen.empty()) return std::string(chosen);
+std::string ChatScreen::coloredSuggestion(std::string_view chosen, const CommandNode* node) const {
+    if (services_.session == nullptr || input_.empty() || input_[0] != U'/' || chosen.empty() || node == nullptr || !node->isArgument()) return std::string(chosen);
     const CommandTree* tree = services_.session->commandTree();
     if (tree == nullptr) return std::string(chosen);
+    const CommandContext context = services_.session->commandContext();
     const std::string text = encodeUtf8(input_).substr(1);
-    const CommandParse parse = parseCommand(*tree, services_.session->commandContext(), text);
+    const CommandParse parse = parseCommand(*tree, context, text);
     const std::size_t fromChars = suggestionStartChars();
     const std::size_t encodedFrom = encodeUtf8(input_.substr(0, fromChars)).size();
     const std::size_t fromBytes = encodedFrom > 0 ? encodedFrom - 1 : 0;  // parseCommand sees text without '/'
-    int argument = 0;
-    bool isArgument = false;
+    // How many argument nodes come before the one being completed: for an argument already being typed that is the arguments before
+    // it, and for the word that starts after a space it is every argument parsed so far.
+    int index = 0;
     for (const CommandPart& part : parse.parts) {
-        if (part.node->isArgument()) {
-            if (part.start <= fromBytes && fromBytes <= part.end + 1) {
-                isArgument = true;
-                break;
-            }
-            ++argument;
-        }
+        if (!part.node->isArgument() || part.start >= fromBytes) continue;
+        if (fromBytes <= part.end) break;  // the caret is still in this argument
+        ++index;
     }
-    if (!isArgument) return std::string(chosen);
     static const char kColors[] = {'b', 'e', 'a', 'd', '6'};
-    return std::string(kSection) + kColors[argument % 5] + std::string(chosen) + kSection + "r";
+    return std::string(kSection) + kColors[index % 5] + std::string(chosen) + kSection + "r";
 }
 
 void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime& time) {
@@ -360,6 +357,7 @@ void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime&
                 suggestionLength_ = static_cast<std::size_t>(std::max(0, length));
                 suggestionUnits_ = SuggestionUnits::Utf16CodeUnits;
                 suggestions_.list = std::move(list);
+                suggestions_.nodes.clear();  // a server's answer does not say which node a word belongs to
                 suggestionBase_ = 1;
                 selected_ = 0;
                 firstShown_ = 0;
@@ -435,8 +433,10 @@ void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime&
             if (index >= static_cast<int>(suggestions_.list.size())) break;
             const std::uint32_t fallback = index == selected_ ? kSelectedColor : kListColor;
             float sx = static_cast<float>(x);
-            for (const TextSpan& span : parseLegacyFormatting(coloredSuggestion(suggestions_.list[static_cast<std::size_t>(index)]))) {
-                g.text(span.text, sx, static_cast<float>(top + i * kRowHeight + 2), span.hasColor ? span.rgb : fallback, true, span.underlined, span.bold);
+            const std::size_t row = static_cast<std::size_t>(index);
+            const CommandNode* node = row < suggestions_.nodes.size() ? suggestions_.nodes[row] : nullptr;
+            for (const TextSpan& span : parseLegacyFormatting(coloredSuggestion(suggestions_.list[row], node))) {
+                g.text(span.text, sx, static_cast<float>(top + i * kRowHeight + 2), span.hasColor ? (0xFF000000u | span.rgb) : fallback, true, span.underlined, span.bold);
                 sx += static_cast<float>(g.textWidth(span.text, span.bold));
             }
         }
